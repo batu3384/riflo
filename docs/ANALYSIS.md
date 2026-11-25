@@ -130,3 +130,28 @@ Bilinen sınırlar: FFI kimliği kalıcı değil (keyring'e yazılmıyor), disco
 3. RifloWinUI — .NET SDK yok, doğrulanamaz; doğrulanabilir kısmı Windows rust tarafı tamamlandı
 4. Developer ID imza + notarization (paketleme var, dağıtım hazır değil)
 5. İnsan bloğu: gerçek cihaz doğrulamaları (TCC ekran kaydı, Windows cihaz runtime, iOS cihaz)
+
+
+## Tur kapanışı — H264 codec fallback + test altyapısı izolasyonu (2 commit: fa95e8f, 92e3415)
+
+**Tamamlanan:**
+- **Codec fallback dikeyi uçtan uca tamamlandı**: VideoCodec/CodecParameterSets genelleştirmesi,
+  EncodeEngine/DecodeEngine codec-parametreli, wire format codec-genel extract (H264 sps=7/pps=8),
+  FFI ABI codec taşıyor (frame callback + send_video), HostController caps tabanlı seçim
+  (HEVC öncelikli, H264 fallback), Windows MftDecoder codec-parametreli
+- **E2E doğrulama**: harness --codec h264 + wire codec dağılım assert'i — H264 ve HEVC
+  modlarında 60/60 frame PASS
+- **Kritik test altyapısı bulgusu**: keyring ACL prompt'u headless process'i sonsuz bekletebiliyor;
+  RIFLO_IDENTITY_MEMORY=1 izolasyonu ile FFI testleri 60s+ takılmadan 2.2s'de geçiyor (5/5)
+- **iOS kritik eksik düzeltildi**: ClientSessionController'da keyframe parametre seti beslemesi
+  hiç yoktu — decoder hiç hazır olamazdı
+
+**Doğrulama matrisi:** workspace 96/96, FFI 5/5 (2.2s), E2E H264+HEVC PASS (wire assert'li),
+iOS sim build temiz, Windows cross clippy temiz
+
+**Kalan öncelikler (güncel sıra):**
+1. iOS app bundle (Xcode project — SwiftPM .app üretmez)
+2. RifloWinUI — .NET SDK yok; Windows rust tarafı hazır
+3. Developer ID imza + notarization
+4. AV1 — encode/decode desteği caps'te var ama implementasyon yok (donanım AV1 encode Apple Silicon'da yok; düşük öncelik)
+5. İnsan bloğu: gerçek cihaz doğrulamaları (TCC ekran kaydı, Windows cihaz runtime, iOS cihaz)
