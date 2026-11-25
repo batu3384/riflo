@@ -452,3 +452,16 @@ riflo_wol_send spec kısıtlarıyla (255.255.255.255 ve non-.255 red)
 Magic Packet gönderir. UI yalnızca paket gönderimi yapar — cihazın
 açıldığı sonraki keşifte doğrulanır (spec §12 davranışı). Runtime
 doğrulaması gerçek uyuyan cihaz gerektirir — insan bloğunda.
+
+### Final doğrulama sweep — proje kapanış matrisi
+
+- workspace: 108/108 PASS (21 suite), 0 failed
+- FFI: 6/6 PASS — WoL MAC roundtrip assert'li (advertise→mDNS TXT→discovery parse)
+- E2E loopback: PASS (hevc+h264), latency avg ~5ms
+- XCUITest cross-device: PASS (9 aşama: discovery/pairing/connect/video/input/pano/ses/dosya/imleç)
+- soak 90s: 1787 frame kayıpsız, RSS sabit — sızıntı yok
+
+Ajan-işlenebilir envanter tamamlandı. Kalan doğrulamalar fiziksel donanım
+gerektirir: gerçek WAN (iki ağ), fiziksel migration, TCC ilk-çalıştırma
+izinleri, Windows cihaz+WinUI, notarization, iOS provisioning, QR kamera
+ve WoL runtime (gerçek uyuyan cihaz).

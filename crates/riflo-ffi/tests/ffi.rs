@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -333,13 +333,24 @@ fn ffi_identity_is_persistent_across_handles() {
 static DISCOVERED_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
 static DISCOVERED_NAME: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
+static MAC_SEEN: AtomicBool = AtomicBool::new(false);
+
 extern "C" fn on_discovered(
     _user: *mut core::ffi::c_void,
     _peer_id: *const i8,
     name: *const i8,
     _ip: *const i8,
     port: u16,
+    mac: *const i8,
 ) {
+    if !mac.is_null() {
+        let text = unsafe { std::ffi::CStr::from_ptr(mac) }
+            .to_string_lossy()
+            .to_string();
+        if text == "aabbccddeeff" {
+            MAC_SEEN.store(true, Ordering::SeqCst);
+        }
+    }
     if !name.is_null() {
         let text = unsafe { std::ffi::CStr::from_ptr(name) }
             .to_string_lossy()
@@ -367,7 +378,10 @@ fn ffi_discovery_finds_advertised_host() {
 
     let name = std::ffi::CString::new("riflo-test-host").expect("cstring");
     assert_eq!(
-        unsafe { riflo_ffi::riflo_host_advertise(host, name.as_ptr()) },
+        unsafe {
+            let mac = std::ffi::CString::new("aabbccddeeff").expect("cstring");
+            riflo_ffi::riflo_host_advertise(host, name.as_ptr(), mac.as_ptr())
+        },
         0
     );
 
@@ -392,6 +406,8 @@ fn ffi_discovery_finds_advertised_host() {
         DISCOVERED_PORT.load(Ordering::SeqCst) > 0,
         "mDNS discovery must find the advertised host on LAN loopback"
     );
+    // WoL: advertise edilen MAC discovery TXT parse ile client'a ulaşmalı
+    assert!(MAC_SEEN.load(Ordering::SeqCst), "WoL MAC discovery üzerinden öğrenilemedi");
     assert_eq!(
         DISCOVERED_NAME.lock().expect("name lock").as_str(),
         "riflo-test-host"
