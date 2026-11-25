@@ -23,6 +23,8 @@ public final class ClientSessionController: ObservableObject {
     @Published public private(set) var cursorX: Double = -1
     @Published public private(set) var cursorY: Double = -1
     @Published public private(set) var cursorVisible = false
+    @Published public private(set) var monitors: [RifloMonitorInfo] = []
+    @Published public private(set) var activeMonitor: UInt8 = 0
     @Published public var quality: UInt8 = 1 {
         didSet {
             let value = quality
@@ -191,6 +193,11 @@ public final class ClientSessionController: ObservableObject {
                         self?.incomingOffer = offer
                     }
                 }
+                session.setMonitorListHandler { monitors in
+                    Task { @MainActor [weak self] in
+                        self?.monitors = monitors
+                    }
+                }
                 await MainActor.run {
                     self?.session = session
                     self?.state = .connected
@@ -286,6 +293,15 @@ public final class ClientSessionController: ObservableObject {
                     self.transferProgressText = status == 0 ? "Gönderildi" : "Gönderim başarısız"
                 }
             }
+        }
+    }
+
+    /// Uzak monitör değiştirme — host tarafında display switch tetiklenir.
+    public func selectMonitor(_ monitorId: UInt8) {
+        activeMonitor = monitorId
+        let session = session
+        Task.detached(priority: .userInitiated) {
+            try? session?.selectMonitor(monitorId)
         }
     }
 

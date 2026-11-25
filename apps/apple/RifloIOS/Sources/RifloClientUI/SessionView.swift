@@ -73,6 +73,23 @@ public struct SessionView: View {
                                 .background(.ultraThinMaterial, in: Capsule())
                                 .accessibilityIdentifier("riflo-transfer-progress")
                         }
+                        if controller.monitors.count > 1 {
+                            Menu {
+                                Picker("Monitör", selection: Binding(
+                                    get: { controller.activeMonitor },
+                                    set: { controller.selectMonitor($0) }
+                                )) {
+                                    ForEach(controller.monitors, id: \.monitor_id) { monitor in
+                                        Text("Monitör \(monitor.monitor_id + 1)").tag(monitor.monitor_id)
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: "rectangle.on.rectangle")
+                                    .padding(8)
+                                    .background(.ultraThinMaterial, in: Circle())
+                            }
+                            .accessibilityIdentifier("riflo-monitor-menu")
+                        }
                         Menu {
                             Picker("Kalite", selection: $controller.quality) {
                                 Text("Akıcı").tag(UInt8(0))
