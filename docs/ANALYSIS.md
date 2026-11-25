@@ -421,3 +421,10 @@ iOS'ta onCursor boştu — host imleci hiç render edilmiyordu. Controller state
 ### WAN bağlantısı — peer ID ile relay üzerinden oturum
 
 Remote desktop'un çekirdek senaryosu tamamlandı: discovery LAN-only olduğundan farklı ağlardaki cihazlara bağlanmak imkansızdı. DiscoveredPeer::remote + connect_remote FFI + her iki platformda peer ID giriş UI'ı. Swift connect wrapper'ında ip 0.0.0.0 delegasyonu — controller'lar tek yol kullanıyor. Gerçek WAN doğrulaması (farklı ağlarda iki cihaz) insan bloğuna eklendi.
+
+### SECURITY.md tam denetim turu — §5.2/§9/§10/§11/§13
+
+- **§5.2 QR akışı implement edildi**: spec formatında payload (version+endpoint id+PIN jetonu+LAN addr), macOS host banner'da CoreImage QR gösterimi, iOS VisionKit DataScanner tarama + parse + pairAndConnect zinciri. Kamera doğrulaması insan bloğunda.
+- **§9 lock-guard**: ekran kilitliyken input injection reddediliyor (CGSessionScreenIsLocked merkezi kontrol) — kilit ekranına parola tuşu sızması engellendi.
+- **§10 korumalar**: symlink overwrite reddi (net testiyle kanıtlı — victim içeriği korunuyor) + yazma öncesi disk alanı kontrolü (nix statvfs, deny(unsafe_code) korunarak).
+- **§11/§13 uyumlu çıktı**: parser'da panic yok, unknown type reddediliyor, loglarda hassas içerik yok, zeroize kullanımda.
