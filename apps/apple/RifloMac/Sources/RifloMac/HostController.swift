@@ -170,15 +170,24 @@ final class HostController: NSObject, @unchecked Sendable {
 
     private func monitorInfoList(_ displays: [SCDisplay]) -> [RifloMonitorInfo] {
         displays.enumerated().map { index, display in
-            RifloMonitorInfo(
+            // CoreGraphics gerçek değerleri: SCDisplay yalnızca piksel boyutu verir —
+            // ölçek/yenileme/pozisyon displayID üzerinden CG'den çözülür
+            let displayId = display.displayID
+            let bounds = CGDisplayBounds(displayId)
+            let mode = CGDisplayCopyDisplayMode(displayId)
+            let refreshHz = mode?.refreshRate ?? 0
+            // scale: piksel/puan oranı — Retina'da 2.0, mode çözünürlüğü point bazlı
+            let pointWidth = mode.map { Int($0.width) } ?? display.width
+            let scale = pointWidth > 0 ? Double(display.width) / Double(pointWidth) : 1.0
+            return RifloMonitorInfo(
                 monitor_id: UInt8(clamping: index),
                 width: UInt32(display.width),
                 height: UInt32(display.height),
-                refresh_mhz: 60_000,
-                scale_x100: 200,
-                position_x: 0,
-                position_y: 0,
-                primary: index == 0 ? 1 : 0
+                refresh_mhz: UInt32((refreshHz * 1000).rounded()),
+                scale_x100: UInt16((scale * 100).rounded()),
+                position_x: Int32(bounds.origin.x),
+                position_y: Int32(bounds.origin.y),
+                primary: displayId == CGMainDisplayID() ? 1 : 0
             )
         }
     }
