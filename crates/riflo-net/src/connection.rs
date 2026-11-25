@@ -121,6 +121,7 @@ impl RifloConnection {
     pub fn close(&self, error_code: u32, reason: &[u8]) {
         self.inner.close(VarInt::from_u32(error_code), reason);
     }
+
 }
 
 async fn write_preamble(send: &mut SendStream, kind: StreamKind) -> Result<()> {

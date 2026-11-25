@@ -1422,3 +1422,83 @@ async fn capabilities_flow_both_directions_and_are_queryable() {
     assert_eq!(host_fps, 120, "host max fps");
     assert_eq!(host_w, 5120, "host max width");
 }
+
+
+#[tokio::test]
+async fn connection_close_terminates_writes() {
+    // izole reproduce: close() sonrası write'ların fail olması lazım —
+    // revoke sonrası oturum sonlandırmanın dayandığı temel davranış
+    let pair = endpoint_pair().await;
+    let accept_host = pair.host.clone();
+    let accept_task = tokio::spawn(async move { accept_host.accept().await });
+    let client_conn = pair
+        .client
+        .connect(&pair.host_peer)
+        .await
+        .expect("connect");
+    let host_conn = accept_task.await.expect("accept join").expect("accept");
+
+    host_conn.close(2, b"revoked");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // host perspektifi: local close sonrası datagram write fail etmeli
+    let host_result = host_conn.send_datagram(bytes::Bytes::from_static(b"x"));
+    eprintln!("host datagram after close: {:?}", host_result.is_ok());
+
+    // client perspektifi: close frame yayılımı sonrası client write fail etmeli
+    let client_result = client_conn.send_datagram(bytes::Bytes::from_static(b"x"));
+    eprintln!("client datagram after close: {:?}", client_result.is_ok());
+
+    assert!(host_result.is_err(), "host write after close must fail");
+    assert!(client_result.is_err(), "client write after close must fail");
+}
+
+
+#[tokio::test]
+async fn connection_close_terminates_stream_writes() {
+    // stream write close sonrası davranışı — FFI input/video yolu stream kullanıyor
+    let pair = endpoint_pair().await;
+    let accept_host = pair.host.clone();
+    let accept_task = tokio::spawn(async move { accept_host.accept().await });
+    let client_conn = pair
+        .client
+        .connect(&pair.host_peer)
+        .await
+        .expect("connect");
+    let host_conn = accept_task.await.expect("accept join").expect("accept");
+
+    // stream aç — input kanalı kalıbı
+    let (mut client_send, _recv) = client_conn.open_bi_stream(StreamKind::Input).await.expect("open bi");
+
+    host_conn.close(2, b"revoked");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let write_result = write_frame(&mut client_send, 1, 0, b"input-data").await;
+    eprintln!("stream write after close: ok={}", write_result.is_ok());
+    assert!(write_result.is_err(), "stream write after close must fail");
+}
+
+
+#[tokio::test]
+async fn connection_close_via_clone_terminates_original() {
+    // FFI revoke yolu clone üzerinden close ediyor — clone'lar aynı QUIC
+    // connection'ı paylaşmalı, yoksa active-map tasarımı çalışmaz
+    let pair = endpoint_pair().await;
+    let accept_host = pair.host.clone();
+    let accept_task = tokio::spawn(async move { accept_host.accept().await });
+    let client_conn = pair
+        .client
+        .connect(&pair.host_peer)
+        .await
+        .expect("connect");
+    let host_conn = accept_task.await.expect("accept join").expect("accept");
+
+    let clone = host_conn.clone();
+    clone.close(2, b"revoked");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let result = host_conn.send_datagram(bytes::Bytes::from_static(b"x"));
+    eprintln!("original write after clone-close: ok={}", result.is_ok());
+    assert!(result.is_err(), "clone close must terminate original handle too");
+    let _ = client_conn;
+}

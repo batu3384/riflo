@@ -538,6 +538,39 @@ fn ffi_pairing_establishes_mutual_trust() {
         .to_owned();
     assert!(list_text.contains(&host_peer), "host pubkey listede olmalı");
 
+    // host-revoke oturum sonlandırma — SECURITY.md §6: silme sonrası açık oturum da sonlandırılır.
+    // client'ın peer id'si: host trusted listesindeki tek kayıt pairing sonrası client'tır
+    let mut host_list_buf = [0_i8; 4096];
+    let hl = unsafe {
+        riflo_ffi::riflo_host_trusted_peers(host, host_list_buf.as_mut_ptr(), host_list_buf.len())
+    };
+    assert!(hl > 0, "host trusted listesi dolu olmalı");
+    let host_list = unsafe { std::ffi::CStr::from_ptr(host_list_buf.as_ptr()) }
+        .to_str().expect("host list str").to_owned();
+    let client_peer_hex = host_list.lines().next().expect("ilk kayıt").to_owned();
+    let client_peer_c = std::ffi::CString::new(client_peer_hex.clone()).expect("client peer cstr");
+
+    // revoke öncesi input akıyor — bağlantı canlı
+    let pre_input = unsafe { riflo_ffi::riflo_session_send_key_input(client_session, 30, true) };
+    assert_eq!(pre_input, 0, "revoke öncesi input gönderimi başarılı");
+
+    let host_revoke = unsafe { riflo_ffi::riflo_host_revoke_peer(host, client_peer_c.as_ptr()) };
+    assert_eq!(host_revoke, 0, "host revoke başarılı olmalı");
+
+    // close frame yayılımı için bekleme — iroh relay/direct path propagation
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    // host perspektifi: local close sonrası host'un kendi write'ı hemen fail etmeli —
+    // bu, clone'ların aynı QUIC connection'ı paylaştığını doğrular
+    let dummy = [0u8; 16];
+    let host_video = unsafe {
+        riflo_ffi::riflo_session_send_video(
+            host_session as *mut riflo_ffi::RifloSession,
+            dummy.as_ptr(), dummy.len(), 0, 1, true,
+        )
+    };
+    let post_input = unsafe { riflo_ffi::riflo_session_send_key_input(client_session, 30, true) };
+    assert!(post_input != 0, "revoke sonrası input gönderimi fail etmeli (oturum sonlandı), got {post_input}");
+
     let revoke_status = unsafe { riflo_ffi::riflo_client_revoke_peer(client, host_peer_c.as_ptr()) };
     assert_eq!(revoke_status, 0, "revoke başarılı olmalı");
     let after = unsafe {

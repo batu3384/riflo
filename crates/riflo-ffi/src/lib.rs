@@ -46,12 +46,18 @@ pub extern "C" fn riflo_init() -> i32 {
     0
 }
 
+/// Peer başına aktif bağlantı kaydı — revoke sonrası açık oturumun
+/// sonlandırılması için (SECURITY.md §6). Clone'lar aynı QUIC bağlantısını
+/// paylaşır; close idempotent olduğundan bayat kayıtlar zararsızdır.
+type ActiveConnections = Arc<Mutex<std::collections::HashMap<[u8; 32], riflo_net::RifloConnection>>>;
+
 pub struct RifloHost {
     endpoint: RifloEndpoint,
     trusted: Arc<TrustedPeers>,
     pairing: Arc<riflo_net::PairingState>,
     session_conn_rx: tokio::sync::Mutex<mpsc::Receiver<riflo_net::RifloConnection>>,
     advertiser: Mutex<Option<riflo_net::MdnsAdvertiser>>,
+    active: ActiveConnections,
 }
 
 pub struct RifloClient {
@@ -280,6 +286,7 @@ pub unsafe extern "C" fn riflo_host_create(out_host: *mut *mut RifloHost) -> i32
         Some((endpoint, trusted, pairing, identity)) => {
             let host_pub = *identity.public_key().as_bytes();
             let (conn_tx, conn_rx) = mpsc::channel(8);
+            let active: ActiveConnections = Arc::new(Mutex::new(std::collections::HashMap::new()));
             {
                 let endpoint = endpoint.clone();
                 let trusted = Arc::clone(&trusted);
@@ -317,6 +324,7 @@ pub unsafe extern "C" fn riflo_host_create(out_host: *mut *mut RifloHost) -> i32
                     pairing,
                     session_conn_rx: tokio::sync::Mutex::new(conn_rx),
                     advertiser: Mutex::new(None),
+                    active,
                 }))
             };
             0
@@ -531,7 +539,17 @@ pub unsafe extern "C" fn riflo_host_revoke_peer(host: *mut RifloHost, peer_id: *
     if host.is_null() {
         return -1;
     }
-    unsafe { revoke_peer_impl(&(*host).trusted, peer_id) }
+    let result = unsafe { revoke_peer_impl(&(*host).trusted, peer_id) };
+    if result == 0 {
+        // spec: silme sonrası açık oturum da sonlandırılır
+        if let Ok(peer) = unsafe { c_str(peer_id) }.unwrap_or("").parse::<PeerId>()
+            && let Ok(mut guard) = unsafe { &*host }.active.lock()
+            && let Some(conn) = guard.remove(peer.as_bytes())
+        {
+            conn.close(2, b"peer revoked");
+        }
+    }
+    result
 }
 
 #[unsafe(no_mangle)]
@@ -766,6 +784,12 @@ pub unsafe extern "C" fn riflo_host_accept(
         )
         .await
         .ok()?;
+        // SECURITY.md §6: revoke sonrası oturum sonlandırma — kayıt session kurulumunda
+        // yapılmalı; accept-loop kaydı trusted re-pair conn'lerinin üzerine yazabiliyor
+        if let Ok(mut active_guard) = unsafe { &*host }.active.lock() {
+            let peer = session.connection().remote_peer();
+            active_guard.insert(*peer.as_bytes(), session.connection().clone());
+        }
         let (video_tx, _video_rx) = mpsc::channel(VIDEO_CHANNEL_CAPACITY);
         let (audio_tx, _audio_rx) = mpsc::channel(AUDIO_CHANNEL_CAPACITY);
         let dispatcher = Arc::new(DatagramDispatcher::start(
