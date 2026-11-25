@@ -403,3 +403,9 @@ session kanalını kirletebiliyordu.
 
 **ABR denetimi yanlış alarm çıktı** — telemetry→AbrController→encoder callback→Swift setBitrate/updateFrameRate zinciri tam implementasyonlu ve net testi mevcut (`telemetry_feedback_loop_drives_abr_and_encoder`).
 
+### Denetim notları (kod değişikliği gerektirmeyen bulgular)
+
+- **§11 hata modeli uyumlu**: thiserror tipli hatalar, parse hatası stream'i sonlandırıyor, hot-path'te log yok (bounded gereksinimi moot).
+- **Hello/version negotiation düşük değerli çıktı**: spec §12 uyumsuzluğu ALPN seviyesinde çözüyor (`riflo/2`) — Hello'nun version alanı aynı majör içinde bilgilendirme amaçlı. Caps/name zaten ayrı mesajlarla akıyor.
+- **MonitorList zinciri tam çıktı** (yanlış alarm): host session kabulünde + pipeline kurulumunda sendMonitors çağırıyor; client callback→UI bağlı; SelectMonitor handler'ı host tarafında display switch yapıyor.
+
