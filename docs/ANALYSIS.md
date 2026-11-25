@@ -302,3 +302,25 @@ macOS XCUITest benzeri UI doğrulaması + insan blokları (değişmedi)
 
 **Doğrulama matrisi:** E2E PASS, workspace 21/21, FFI pairing+revoke testli,
 XCUITest ardışık PASS (önceki turdan)
+
+
+## Tur kapanışı — revoke oturum sonlandırma (51f06a5)
+
+**Tamamlanan:** SECURITY.md §6 zorunluluğu — revoke sonrası açık oturum sonlandırılıyor.
+- Sistematik teşhis: net katmanı close semantiği izole testlerle kusursuz çıktı (3 yeni test:
+  datagram/stream/clone-close), FFI'da close edilen conn ile session conn'in farklı olduğu
+  close_reason izlemesiyle kanıtlandı — accept-loop kaydı trusted re-pair conn'inin üzerine
+  yazılabiliyordu; fix: kayıt session kurulumunda
+- FFI pairing testi: revoke sonrası iki tarafın write'ı -3; FFI 5/5, workspace 102/102, E2E PASS
+
+**Yan bulgu (düşük öncelik):** trusted client'ın re-pair conn'i conn_tx session kanalını
+kirletebiliyor — buffer'da bekleyen bayat conn sonraki accept'leri etkileyebilir; single-use
+PIN tasarımında re-pair zaten reddedildiği için pratik etki sınırlı.
+
+**Spec §6 kalan eksikler:**
+1. Kayıt metadata'sı yok (cihaz adı, pairing/son-kullanım zamanı) — keychain format genişletilmeli
+2. Yetkilendirme politikaları yok (her bağlantıda onay, LAN-only kısıt, oturum-sonu kilitleme,
+   acil kesme kısayolu)
+3. Host oturum göstergesi belirsiz
+
+**Doğrulama matrisi:** workspace 102/102 (21 suite), FFI 5/5, E2E PASS, clippy temiz.
