@@ -224,6 +224,12 @@ Faz 1'de gerçeklenenler:
 - `riflo-protocol`: ALPN, stream preamble, frame codec, datagram codec, ping/pong, video/audio fragment başlıkları.
 - `riflo-crypto`: Ed25519 cihaz kimliği, imzalama/doğrulama, keyring tabanlı OS güvenli depolama arayüzü, bellek içi test store.
 - `riflo-net`: iroh/QUIC endpoint, doğrudan LAN bağlantısı, `_riflo._udp.local.` mDNS advertiser/browser, trusted-peer kontrolü, stream yardımcıları, datagram ping/pong RTT ölçümü, WoL Magic Packet.
-- - LAN entegrasyon testleri: karşılıklı Ed25519 kimlik doğrulaması, reliable stream mesajlaşması, datagram RTT ölçümü.
+- LAN entegrasyon testleri: karşılıklı Ed25519 kimlik doğrulaması, reliable stream mesajlaşması, datagram RTT ölçümü.
 
 Medya codec, giriş enjeksiyonu, ses ve UI bu fazın kapsamı dışındadır.
+
+## Faz 2 Durumu
+
+- `riflo-core`: MTU uyumlu video fragmenter, pool tabanlı reassembler (sıfır hot-path heap tahsisi), AIMD tabanlı ABR kontrolcüsü (kayıp/jitter tabanlı, 120/60/30 fps kademeli), oturum durum makinesi, hash önbellekli donanım imleç modeli.
+- `riflo-net::DatagramDispatcher`: tek datagram kanalında ping/pong RTT ölçümü, video fragment ve ses yönlendirmesi; kanal doluyken eski-video düşürme ve gerçek düşme sayaçları. Faz 1'deki tek-tüketici sınırı kaldırıldı.
+- `apps/apple/RifloMedia` (Swift): ScreenCaptureKit yakalama (showsCursor=false, NV12 IOSurface), VideoToolbox HEVC low-latency encode (B-frame kapalı, gerçek zamanlı), VTDecompressionSession decode, Metal NV12→RGB sıfır kopyalı çizim. Donanım encode→decode roundtrip'i sentetik NV12 karelerle test edildi; ekran yakalama yolu sistem izni gerektirdiği için bu ortamda çalıştırma doğrulaması yapılamadı.
