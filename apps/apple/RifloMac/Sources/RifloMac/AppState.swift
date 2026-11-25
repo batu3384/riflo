@@ -80,25 +80,41 @@ final class AppState {
         guard !discoveryStarted else { return }
         discoveryStarted = true
         startNetworkMonitoring()
-        do {
-            // endpoint create öncesi politika uygulanmalı — startup'ta kalıcı tercih yüklenir
-            rifloSetLanOnly(lanOnly)
-            clientHandle = try RifloClientHandle()
-            // pairing isteğinde host'a ilan edilir — spec: kullanıcı cihaz adını görebilmeli
-            try? clientHandle?.setDeviceName(Host.current().localizedName ?? "Riflo Mac")
-            clientPeerId = (try? clientHandle?.peerId) ?? ""
-            try discovery.start { [weak self] device in
-                Task { @MainActor [weak self] in
+        // endpoint create öncesi politika uygulanmalı — startup'ta kalıcı tercih yüklenir
+        rifloSetLanOnly(lanOnly)
+        // keychain erişimi (RifloClientHandle init) ilk açılışta sistem prompt'u gösterir ve
+        // senkron çağrı kullanıcı yanıtına kadar bloklar — ana thread'de yapılırsa pencere
+        // hiç oluşmaz (!cgsConnection). Kimlik yüklemesi arka planda; pencere anında açılır.
+        Task.detached { [weak self] in
+            do {
+                let handle = try RifloClientHandle()
+                // pairing isteğinde host'a ilan edilir — spec: kullanıcı cihaz adını görebilmeli
+                try? handle.setDeviceName(Host.current().localizedName ?? "Riflo Mac")
+                let peerId = (try? handle.peerId) ?? ""
+                await MainActor.run { [weak self] in
                     guard let self else { return }
-                    if let index = self.devices.firstIndex(where: { $0.peerId == device.peerId }) {
-                        self.devices[index] = device
-                    } else if device.peerId != self.hostPeerId {
-                        self.devices.append(device)
+                    self.clientHandle = handle
+                    self.clientPeerId = peerId
+                    do {
+                        try self.discovery.start { [weak self] device in
+                            Task { @MainActor [weak self] in
+                                guard let self else { return }
+                                if let index = self.devices.firstIndex(where: { $0.peerId == device.peerId }) {
+                                    self.devices[index] = device
+                                } else if device.peerId != self.hostPeerId {
+                                    self.devices.append(device)
+                                }
+                            }
+                        }
+                    } catch {
+                        self.hostError = "Keşif başlatılamadı: \(error.localizedDescription)"
                     }
                 }
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.hostError = "Keşif başlatılamadı: \(error.localizedDescription)"
+                }
             }
-        } catch {
-            hostError = "Keşif başlatılamadı: \(error.localizedDescription)"
         }
     }
 
