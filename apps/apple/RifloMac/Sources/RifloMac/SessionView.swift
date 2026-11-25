@@ -86,6 +86,8 @@ struct HudPill: View {
 final class MetalInputView: NSView {
     weak var controller: ClientSessionController?
     private var trackingAreaRef: NSTrackingArea?
+    private var scrollRemainderX: Double = 0
+    private var scrollRemainderY: Double = 0
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -181,9 +183,16 @@ final class MetalInputView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        let dx = Int16(clamping: Int(event.scrollingDeltaX))
-        let dy = Int16(clamping: Int(event.scrollingDeltaY))
-        controller?.sendInput(.scroll(dx: dx, dy: dy))
+        // Trackpad kesirli delta üretir; Int() kesimi küçük kaydırmaları sıfırlardı.
+        // Kesirler akümüle edilip tam satır eşiğinde gönderilir.
+        scrollRemainderX += event.scrollingDeltaX
+        scrollRemainderY += event.scrollingDeltaY
+        let dx = Int(scrollRemainderX.rounded(.towardZero))
+        let dy = Int(scrollRemainderY.rounded(.towardZero))
+        guard dx != 0 || dy != 0 else { return }
+        scrollRemainderX -= Double(dx)
+        scrollRemainderY -= Double(dy)
+        controller?.sendInput(.scroll(dx: Int16(clamping: dx), dy: Int16(clamping: dy)))
     }
 
     private func sendAbsolutePosition(_ point: CGPoint) {
