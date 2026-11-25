@@ -49,9 +49,46 @@ pub enum SessionKind {
     Client(Box<ClientSession>),
 }
 
+type OfferMap = Arc<Mutex<std::collections::HashMap<u32, riflo_net::IncomingOffer>>>;
+type FileOfferSlot = Arc<Mutex<Option<(FileOfferCallbackFfi, UserData)>>>;
+
 pub struct RifloSession {
     kind: Mutex<Option<SessionKind>>,
     dispatcher: Arc<DatagramDispatcher>,
+    pending_offers: OfferMap,
+    file_offer_slot: FileOfferSlot,
+}
+
+type FileOfferCallbackFfi = extern "C" fn(*mut core::ffi::c_void, u32, *const c_char, u64);
+type FileProgressCallbackFfi = extern "C" fn(*mut core::ffi::c_void, u64, u64);
+type FileDoneCallbackFfi = extern "C" fn(*mut core::ffi::c_void, i32);
+
+fn setup_file_receiver(connection: &riflo_net::RifloConnection) -> (OfferMap, FileOfferSlot) {
+    let offers: OfferMap = Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let slot: FileOfferSlot = Arc::new(Mutex::new(None));
+    let offers_clone = Arc::clone(&offers);
+    let slot_clone = Arc::clone(&slot);
+    let conn = connection.clone();
+    let callback: riflo_net::OfferCallback = Arc::new(move |offer| {
+        let transfer_id = offer.transfer_id;
+        let name = offer.name.clone();
+        let size = offer.size;
+        if let Ok(mut guard) = offers_clone.lock() {
+            guard.insert(transfer_id, offer);
+        } else {
+            return;
+        }
+        if let Ok(guard) = slot_clone.lock()
+            && let Some((callback, user_data)) = *guard
+            && let Ok(cname) = std::ffi::CString::new(name)
+        {
+            callback(user_data.ptr(), transfer_id, cname.as_ptr(), size);
+        }
+    });
+    runtime().spawn(async move {
+        riflo_net::file_accept_loop(conn, callback).await;
+    });
+    (offers, slot)
 }
 
 struct FfiEncoderControl {
@@ -364,6 +401,7 @@ pub unsafe extern "C" fn riflo_client_trust_peer(
 struct UserData(*mut core::ffi::c_void);
 
 unsafe impl Send for UserData {}
+unsafe impl Sync for UserData {}
 
 impl UserData {
     const fn ptr(self) -> *mut core::ffi::c_void {
@@ -543,9 +581,12 @@ pub unsafe extern "C" fn riflo_host_accept(
     });
     match result {
         Some((session, dispatcher)) => {
+            let (pending_offers, file_offer_slot) = setup_file_receiver(session.connection());
             let boxed = Box::new(RifloSession {
                 kind: Mutex::new(Some(SessionKind::Host(Box::new(session)))),
                 dispatcher,
+                pending_offers,
+                file_offer_slot,
             });
             unsafe { *out_session = Box::into_raw(boxed) };
             0
@@ -647,9 +688,12 @@ pub unsafe extern "C" fn riflo_client_connect(
     });
     match result {
         Some((session, dispatcher)) => {
+            let (pending_offers, file_offer_slot) = setup_file_receiver(session.connection());
             let boxed = Box::new(RifloSession {
                 kind: Mutex::new(Some(SessionKind::Client(Box::new(session)))),
                 dispatcher,
+                pending_offers,
+                file_offer_slot,
             });
             unsafe { *out_session = Box::into_raw(boxed) };
             0
@@ -1082,4 +1126,141 @@ pub extern "C" fn riflo_input_macos_keycode_to_usage(keycode: u16) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn riflo_input_windows_scancode_to_usage(scancode: u16) -> u32 {
     riflo_input::windows::scancode_to_usage(scancode).unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_session_set_file_offer_callback` requires a valid session handle.
+pub unsafe extern "C" fn riflo_session_set_file_offer_callback(
+    session: *mut RifloSession,
+    callback: Option<FileOfferCallbackFfi>,
+    user_data: *mut core::ffi::c_void,
+) -> i32 {
+    if session.is_null() {
+        return -1;
+    }
+    let Some(callback) = callback else {
+        if let Ok(mut guard) = unsafe { &*session }.file_offer_slot.lock() {
+            *guard = None;
+        }
+        return 0;
+    };
+    if let Ok(mut guard) = unsafe { &*session }.file_offer_slot.lock() {
+        *guard = Some((callback, UserData(user_data)));
+        0
+    } else {
+        -2
+    };
+    // kayıt öncesi gelen offer'lar haritada bekliyor olabilir — yeniden bildir
+    let session_ref = unsafe { &*session };
+    if let Ok(offers) = session_ref.pending_offers.lock() {
+        for (transfer_id, offer) in offers.iter() {
+            if let Ok(cname) = std::ffi::CString::new(offer.name.clone()) {
+                callback(user_data, *transfer_id, cname.as_ptr(), offer.size);
+            }
+        }
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_session_file_accept` requires a valid session handle and null-terminated path.
+pub unsafe extern "C" fn riflo_session_file_accept(
+    session: *mut RifloSession,
+    transfer_id: u32,
+    dest_path: *const c_char,
+) -> i32 {
+    if session.is_null() {
+        return -1;
+    }
+    let Some(path_text) = (unsafe { c_str(dest_path) }) else {
+        return -1;
+    };
+    let offer = {
+        let Ok(mut guard) = unsafe { &*session }.pending_offers.lock() else {
+            return -2;
+        };
+        guard.remove(&transfer_id)
+    };
+    let Some(offer) = offer else {
+        return -4;
+    };
+    let accepted = runtime().block_on(offer.accept(std::path::PathBuf::from(path_text)));
+    if accepted { 0 } else { -3 }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_session_file_reject` requires a valid session handle.
+pub unsafe extern "C" fn riflo_session_file_reject(
+    session: *mut RifloSession,
+    transfer_id: u32,
+) -> i32 {
+    if session.is_null() {
+        return -1;
+    }
+    let offer = {
+        let Ok(mut guard) = unsafe { &*session }.pending_offers.lock() else {
+            return -2;
+        };
+        guard.remove(&transfer_id)
+    };
+    let Some(offer) = offer else {
+        return -4;
+    };
+    let rejected = runtime().block_on(offer.reject());
+    if rejected { 0 } else { -3 }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_session_send_file` requires a valid session handle and null-terminated path.
+/// Transfer arka planda yürür; progress/done callback'leri runtime thread'inden çağrılır.
+pub unsafe extern "C" fn riflo_session_send_file(
+    session: *mut RifloSession,
+    path: *const c_char,
+    progress_callback: Option<FileProgressCallbackFfi>,
+    done_callback: Option<FileDoneCallbackFfi>,
+    user_data: *mut core::ffi::c_void,
+) -> i32 {
+    if session.is_null() {
+        return -1;
+    }
+    let Some(path_text) = (unsafe { c_str(path) }) else {
+        return -1;
+    };
+    let connection = {
+        let guard = unsafe { &*session }.kind.lock();
+        let Ok(guard) = guard else { return -2 };
+        match guard.as_ref() {
+            Some(SessionKind::Host(host)) => host.connection().clone(),
+            Some(SessionKind::Client(client)) => client.connection().clone(),
+            None => return -4,
+        }
+    };
+    let user_data = UserData(user_data);
+    static TRANSFER_COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    let transfer_id = TRANSFER_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pathbuf = std::path::PathBuf::from(path_text);
+    runtime().spawn(async move {
+        let progress: Option<riflo_net::ProgressCallback> = progress_callback.map(|callback| {
+            Arc::new(move |done: u64, total: u64| {
+                callback(user_data.ptr(), done, total);
+            }) as riflo_net::ProgressCallback
+        });
+        let result = riflo_net::send_file(
+            &connection,
+            &pathbuf,
+            transfer_id,
+            riflo_net::DEFAULT_RATE_LIMIT_BYTES_PER_SEC,
+            progress,
+        )
+        .await;
+        if let Some(done_callback) = done_callback {
+            let status = if result.is_ok() { 0 } else { -3 };
+            done_callback(user_data.ptr(), status);
+        }
+    });
+    0
 }

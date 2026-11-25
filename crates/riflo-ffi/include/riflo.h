@@ -156,3 +156,12 @@ uint32_t riflo_input_windows_scancode_to_usage(uint16_t scancode);
 #endif
 
 #endif
+
+typedef void (*RifloFileOfferCallback)(void* user_data, uint32_t transfer_id, const char* name, uint64_t size);
+typedef void (*RifloFileProgressCallback)(void* user_data, uint64_t done, uint64_t total);
+typedef void (*RifloFileDoneCallback)(void* user_data, int32_t status);
+
+int32_t riflo_session_set_file_offer_callback(RifloSession* session, RifloFileOfferCallback callback, void* user_data);
+int32_t riflo_session_file_accept(RifloSession* session, uint32_t transfer_id, const char* dest_path);
+int32_t riflo_session_file_reject(RifloSession* session, uint32_t transfer_id);
+int32_t riflo_session_send_file(RifloSession* session, const char* path, RifloFileProgressCallback progress, RifloFileDoneCallback done, void* user_data);

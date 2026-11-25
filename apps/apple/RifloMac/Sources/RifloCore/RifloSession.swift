@@ -4,6 +4,7 @@ import Foundation
 public final class RifloSession: @unchecked Sendable {
     var handle: OpaquePointer?
     var retainedContext: UnsafeMutableRawPointer?
+    var _fileContext: FileTransferContext?
 
     init(handle: OpaquePointer?, context: UnsafeMutableRawPointer?) {
         self.handle = handle
@@ -56,6 +57,63 @@ public final class RifloSession: @unchecked Sendable {
         var rtt: UInt32 = 0
         guard riflo_session_measure_rtt_us(handle, &rtt) == 0 else { return nil }
         return rtt
+    }
+
+    public struct IncomingFileOffer {
+        public let transferId: UInt32
+        public let name: String
+        public let size: UInt64
+    }
+
+    private static func fileContext(from opaque: UnsafeMutableRawPointer?) -> FileTransferContext? {
+        guard let opaque else { return nil }
+        return Unmanaged<FileTransferContext>.fromOpaque(opaque).takeUnretainedValue()
+    }
+
+    public func setFileOfferHandler(_ handler: @escaping (IncomingFileOffer) -> Void) {
+        let context = ensureFileContext()
+        context.onOffer = handler
+        riflo_session_set_file_offer_callback(handle, fileOfferCCallback, contextOpaque())
+    }
+
+    public func acceptFile(transferId: UInt32, destPath: String) throws {
+        try destPath.withCString { cstr in
+            try require(riflo_session_file_accept(handle, transferId, cstr))
+        }
+    }
+
+    public func rejectFile(transferId: UInt32) throws {
+        try require(riflo_session_file_reject(handle, transferId))
+    }
+
+    public func sendFile(
+        path: String,
+        progress: @escaping (UInt64, UInt64) -> Void = { _, _ in },
+        done: @escaping (Int32) -> Void = { _ in }
+    ) throws {
+        let context = ensureFileContext()
+        context.onProgress = progress
+        context.onDone = done
+        try path.withCString { cstr in
+            try require(riflo_session_send_file(handle, cstr, fileProgressCCallback, fileDoneCCallback, contextOpaque()))
+        }
+    }
+
+    private var fileContextBox: FileTransferContext? {
+        get { objc_sync_enter(self); defer { objc_sync_exit(self) }; return _fileContext }
+        set { objc_sync_enter(self); defer { objc_sync_exit(self) }; _fileContext = newValue }
+    }
+
+    private func ensureFileContext() -> FileTransferContext {
+        if let existing = fileContextBox { return existing }
+        let context = FileTransferContext()
+        fileContextBox = context
+        return context
+    }
+
+    private func contextOpaque() -> UnsafeMutableRawPointer? {
+        guard let context = fileContextBox else { return nil }
+        return Unmanaged.passRetained(context).toOpaque()
     }
 
     public func close() {
@@ -229,4 +287,30 @@ extension RifloClientHandle {
         }
         return RifloSession(handle: session, context: opaque)
     }
+}
+
+
+final class FileTransferContext {
+    var onOffer: (RifloSession.IncomingFileOffer) -> Void = { _ in }
+    var onProgress: (UInt64, UInt64) -> Void = { _, _ in }
+    var onDone: (Int32) -> Void = { _ in }
+}
+
+private let fileOfferCCallback: @convention(c) (UnsafeMutableRawPointer?, UInt32, UnsafePointer<CChar>?, UInt64) -> Void = { userData, transferId, name, size in
+    guard let userData else { return }
+    let context = Unmanaged<FileTransferContext>.fromOpaque(userData).takeUnretainedValue()
+    let nameString = name.map { String(cString: $0) } ?? "dosya"
+    context.onOffer(RifloSession.IncomingFileOffer(transferId: transferId, name: nameString, size: size))
+}
+
+private let fileProgressCCallback: @convention(c) (UnsafeMutableRawPointer?, UInt64, UInt64) -> Void = { userData, done, total in
+    guard let userData else { return }
+    let context = Unmanaged<FileTransferContext>.fromOpaque(userData).takeUnretainedValue()
+    context.onProgress(done, total)
+}
+
+private let fileDoneCCallback: @convention(c) (UnsafeMutableRawPointer?, Int32) -> Void = { userData, status in
+    guard let userData else { return }
+    let context = Unmanaged<FileTransferContext>.fromOpaque(userData).takeUnretainedValue()
+    context.onDone(status)
 }

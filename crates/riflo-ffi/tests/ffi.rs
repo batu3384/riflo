@@ -448,3 +448,241 @@ fn ffi_pairing_establishes_mutual_trust() {
         riflo_ffi::riflo_host_destroy(host);
     }
 }
+
+struct FileOfferState {
+    transfer_id: std::sync::atomic::AtomicU32,
+    name_seen: std::sync::atomic::AtomicBool,
+}
+
+extern "C" fn on_file_offer(
+    user_data: *mut core::ffi::c_void,
+    transfer_id: u32,
+    _name: *const std::ffi::c_char,
+    _size: u64,
+) {
+    let state = unsafe { &*(user_data as *const FileOfferState) };
+    state
+        .transfer_id
+        .store(transfer_id, std::sync::atomic::Ordering::Release);
+    state
+        .name_seen
+        .store(true, std::sync::atomic::Ordering::Release);
+}
+
+extern "C" fn on_file_progress(_user_data: *mut core::ffi::c_void, _done: u64, _total: u64) {}
+
+extern "C" fn on_file_done(user_data: *mut core::ffi::c_void, status: i32) {
+    let flag = unsafe { &*(user_data as *const std::sync::atomic::AtomicI32) };
+    flag.store(status, std::sync::atomic::Ordering::Release);
+}
+
+#[test]
+fn ffi_file_transfer_roundtrip() {
+    let _guard = ENV_LOCK.lock().expect("env lock");
+    assert_eq!(riflo_ffi::riflo_init(), 0);
+
+    let mut host: *mut riflo_ffi::RifloHost = std::ptr::null_mut();
+    let mut client: *mut riflo_ffi::RifloClient = std::ptr::null_mut();
+    unsafe { std::env::set_var("RIFLO_IDENTITY_ACCOUNT", "ft-host-identity") };
+    assert_eq!(unsafe { riflo_ffi::riflo_host_create(&mut host) }, 0);
+    unsafe { std::env::set_var("RIFLO_IDENTITY_ACCOUNT", "ft-client-identity") };
+    assert_eq!(unsafe { riflo_ffi::riflo_client_create(&mut client) }, 0);
+    unsafe { std::env::remove_var("RIFLO_IDENTITY_ACCOUNT") };
+
+    let mut host_peer_buf = [0_i8; 65];
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_host_peer_id(host, host_peer_buf.as_mut_ptr(), 65) },
+        0
+    );
+    let host_peer = unsafe { std::ffi::CStr::from_ptr(host_peer_buf.as_ptr()) }
+        .to_str()
+        .expect("str")
+        .to_owned();
+    let mut client_peer_buf = [0_i8; 65];
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_client_peer_id(client, client_peer_buf.as_mut_ptr(), 65) },
+        0
+    );
+    let client_peer = unsafe { std::ffi::CStr::from_ptr(client_peer_buf.as_ptr()) }
+        .to_str()
+        .expect("str")
+        .to_owned();
+
+    let client_peer_c = std::ffi::CString::new(client_peer).expect("cstring");
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_host_trust_peer(host, client_peer_c.as_ptr()) },
+        0
+    );
+    let host_peer_trust_c = std::ffi::CString::new(host_peer.clone()).expect("cstring");
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_client_trust_peer(client, host_peer_trust_c.as_ptr()) },
+        0
+    );
+
+    let offer_state = Box::leak(Box::new(FileOfferState {
+        transfer_id: std::sync::atomic::AtomicU32::new(0),
+        name_seen: std::sync::atomic::AtomicBool::new(false),
+    }));
+
+    let host_addr = host as usize;
+    let offer_ptr = offer_state as *const FileOfferState as usize;
+    let accept_handle = std::thread::spawn(move || {
+        let host = host_addr as *mut riflo_ffi::RifloHost;
+        let callbacks = riflo_ffi::RifloEncoderCallbacks {
+            user_data: std::ptr::null_mut(),
+            on_keyframe_request: Some(on_keyframe),
+            on_bitrate: Some(on_bitrate),
+            on_fps: Some(on_fps),
+        };
+        let mut session: *mut riflo_ffi::RifloSession = std::ptr::null_mut();
+        let status = unsafe {
+            riflo_ffi::riflo_host_accept(
+                host,
+                callbacks,
+                Some(on_input),
+                std::ptr::null_mut(),
+                Some(on_clipboard),
+                std::ptr::null_mut(),
+                &mut session,
+            )
+        };
+        assert_eq!(status, 0);
+        // gelen dosya callback'ini kaydet
+        assert_eq!(
+            unsafe {
+                riflo_ffi::riflo_session_set_file_offer_callback(
+                    session,
+                    Some(on_file_offer),
+                    offer_ptr as *mut core::ffi::c_void,
+                )
+            },
+            0
+        );
+        (status, session as usize)
+    });
+
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let mut port = 0_u16;
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_host_udp_port(host, &mut port) },
+        0
+    );
+
+    let host_peer_c = std::ffi::CString::new(host_peer).expect("cstring");
+    let ip_c = std::ffi::CString::new("127.0.0.1").expect("cstring");
+    let mut client_session: *mut riflo_ffi::RifloSession = std::ptr::null_mut();
+    assert_eq!(
+        unsafe {
+            riflo_ffi::riflo_client_connect(
+                client,
+                ip_c.as_ptr(),
+                port,
+                host_peer_c.as_ptr(),
+                Some(on_frame),
+                std::ptr::null_mut(),
+                None,
+                std::ptr::null_mut(),
+                None,
+                std::ptr::null_mut(),
+                None,
+                std::ptr::null_mut(),
+                &mut client_session,
+            )
+        },
+        0
+    );
+
+    // 512 KiB test dosyası
+    let dir = std::env::temp_dir().join(format!("riflo-ffi-ft-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let src = dir.join("payload.bin");
+    let mut content = vec![0_u8; 512 * 1024 + 123];
+    for (i, b) in content.iter_mut().enumerate() {
+        *b = ((i * 17 + 3) % 241) as u8;
+    }
+    std::fs::write(&src, &content).expect("write");
+    let dest = dir.join("received.bin");
+
+    let done_flag = Box::leak(Box::new(std::sync::atomic::AtomicI32::new(-99)));
+    let src_c = std::ffi::CString::new(src.to_str().expect("path")).expect("cstring");
+    assert_eq!(
+        unsafe {
+            riflo_ffi::riflo_session_send_file(
+                client_session,
+                src_c.as_ptr(),
+                Some(on_file_progress),
+                Some(on_file_done),
+                done_flag as *const std::sync::atomic::AtomicI32 as *mut core::ffi::c_void,
+            )
+        },
+        0
+    );
+
+    // host tarafında offer gelene dek bekle, sonra kabul et
+    let dest_clone = dest.clone();
+    let accept_thread = std::thread::spawn(move || {
+        for _ in 0..100 {
+            if offer_state
+                .name_seen
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(
+            offer_state
+                .name_seen
+                .load(std::sync::atomic::Ordering::Acquire),
+            "offer must arrive"
+        );
+        let transfer_id = offer_state
+            .transfer_id
+            .load(std::sync::atomic::Ordering::Acquire);
+        (transfer_id, dest_clone)
+    });
+    let (transfer_id, dest_path) = accept_thread.join().expect("join");
+
+    // host session üzerinden accept — host session handle'ı gerekli
+    let (_, host_session) = accept_handle.join().expect("accept join");
+    let dest_c = std::ffi::CString::new(dest_path.to_str().expect("path")).expect("cstring");
+    assert_eq!(
+        unsafe {
+            riflo_ffi::riflo_session_file_accept(
+                host_session as *mut riflo_ffi::RifloSession,
+                transfer_id,
+                dest_c.as_ptr(),
+            )
+        },
+        0
+    );
+
+    // done callback gelene dek bekle
+    for _ in 0..200 {
+        if done_flag.load(std::sync::atomic::Ordering::Acquire) != -99 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(
+        done_flag.load(std::sync::atomic::Ordering::Acquire),
+        0,
+        "transfer must complete"
+    );
+
+    // sha256 receiver tarafında doğrulanıyor; içerik birebir olmalı
+    for _ in 0..40 {
+        if std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0) == content.len() as u64 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let received = std::fs::read(&dest).expect("read dest");
+    assert_eq!(received, content, "ffi file transfer must be byte-exact");
+
+    let _ = std::fs::remove_dir_all(&dir);
+    unsafe {
+        riflo_ffi::riflo_client_destroy(client);
+        riflo_ffi::riflo_host_destroy(host);
+    }
+}
