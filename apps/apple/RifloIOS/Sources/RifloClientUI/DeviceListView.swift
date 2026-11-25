@@ -1,9 +1,13 @@
 #if os(iOS)
+import RifloCore
 import SwiftUI
 
 /// LAN'daki host cihazları listeleyen ana ekran — spec'in compact bar gereksinimine uygun.
 public struct DeviceListView: View {
     @ObservedObject var controller: ClientSessionController
+    @State private var pinTarget: DiscoveredDevice?
+    @State private var pinDigits = ""
+    @State private var pairFailed = false
 
     public init(controller: ClientSessionController) {
         self.controller = controller
@@ -21,12 +25,39 @@ public struct DeviceListView: View {
                 } else {
                     List(controller.devices, id: \.peerId) { device in
                         Button {
-                            controller.connect(to: device)
+                            pairFailed = false
+                            pinDigits = ""
+                            pinTarget = device
                         } label: {
                             Label(device.name, systemImage: "desktopcomputer")
                         }
                     }
                 }
+            }
+            .alert("Eşleştirme PIN'i", isPresented: Binding(
+                get: { pinTarget != nil },
+                set: { if !$0 { pinTarget = nil } }
+            )) {
+                TextField("6 haneli PIN", text: $pinDigits)
+                    .keyboardType(.numberPad)
+                Button("Bağlan") {
+                    guard let device = pinTarget else { return }
+                    let pin = pinDigits
+                    pinTarget = nil
+                    controller.pair(to: device, pin: pin) { ok in
+                        if ok {
+                            controller.connect(to: device)
+                        } else {
+                            pairFailed = true
+                        }
+                    }
+                }
+                .disabled(pinDigits.count != 6)
+                Button("Vazgeç", role: .cancel) { pinTarget = nil }
+            } message: {
+                Text(pairFailed
+                    ? "Eşleştirme başarısız — host ekranındaki PIN'i kontrol edin"
+                    : "Host ekranında gösterilen PIN'i girin")
             }
             .navigationTitle("Riflo")
             .navigationDestination(isPresented: .constant(controller.state == .connected)) {

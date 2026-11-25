@@ -5,6 +5,7 @@ import RifloCore
 #if os(iOS)
 import RifloMedia
 import RifloTouch
+import UIKit
 
 /// iOS istemci oturum denetleyicisi — discovery, bağlantı, decode/render zinciri.
 /// Gesture motorundan gelen input event'leri wire formatına çevirip gönderir.
@@ -25,6 +26,7 @@ public final class ClientSessionController: ObservableObject {
     private var discovery: RifloDiscoveryService?
     private var session: RifloSession?
     private let decodeEngine = DecodeEngine()
+    private let audioPlayback = AudioPlaybackEngine()
     public let metalRenderer: MetalRenderer
 
     public init() throws {
@@ -60,7 +62,9 @@ public final class ClientSessionController: ObservableObject {
     public func connect(to device: DiscoveredDevice) {
         state = .connecting
         errorMessage = nil
+        audioPlayback.start()
         let decoder = decodeEngine
+        let playback = audioPlayback
         Task.detached { [weak self] in
             do {
                 let session = try self?.client.connect(
@@ -80,8 +84,13 @@ public final class ClientSessionController: ObservableObject {
                         }
                     },
                     onCursor: { _ in },
-                    onClipboard: { _ in },
-                    onAudio: { _ in }
+                    onClipboard: { text in
+                        // iOS pano senkronu — host'tan gelen metni sistem panosuna uygula
+                        UIPasteboard.general.string = text
+                    },
+                    onAudio: { pcm in
+                        playback.enqueuePcm(pcm)
+                    }
                 )
                 if let self { self.decodeEngine.output = self }
                 await MainActor.run {
@@ -93,6 +102,21 @@ public final class ClientSessionController: ObservableObject {
                     self?.state = .failed(error.localizedDescription)
                     self?.errorMessage = error.localizedDescription
                 }
+            }
+        }
+    }
+
+    /// Host'a pairing PIN'i ile güven kur — başarılıysa connect edilebilir hale gelir.
+    /// Arka planda çalışır; sonuç completion'a MainActor'da düşer.
+    public func pair(to device: DiscoveredDevice, pin: String, completion: @escaping @MainActor (Bool) -> Void) {
+        let client = client
+        Task.detached {
+            do {
+                try client.pair(ip: device.ip, port: device.port, peerId: device.peerId, pin: pin)
+                await MainActor.run { completion(true) }
+            } catch {
+                print("riflo-ios: pair hatası: \(error)")
+                await MainActor.run { completion(false) }
             }
         }
     }
