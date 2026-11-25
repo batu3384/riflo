@@ -110,6 +110,7 @@ public final class ClientSessionController: ObservableObject {
                     self?.session = session
                     self?.state = .connected
                     self?.startClipboardPolling()
+                    self?.startDisconnectWatch()
                 }
             } catch {
                 await MainActor.run {
@@ -131,6 +132,28 @@ public final class ClientSessionController: ObservableObject {
             } catch {
                 print("riflo-ios: pair hatası: \(error)")
                 await MainActor.run { completion(false) }
+            }
+        }
+    }
+
+    private var disconnectWatchTask: Task<Void, Never>?
+
+    /// Bağlantı kaybı izleme — kopma anında video donar; kullanıcı bilgilendirilip
+    /// discovery'ye dönüş imkânı verilir (yeniden bağlanma discovery listesinden).
+    private func startDisconnectWatch() {
+        disconnectWatchTask?.cancel()
+        disconnectWatchTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                if self.state == .connected {
+                    // isClosed non-blocking FFI okuması — MainActor'da çağrı güvenli
+                    if self.session?.isClosed ?? true {
+                        self.state = .failed("Bağlantı koptu — yeniden bağlanabilirsiniz")
+                        self.errorMessage = "Bağlantı koptu"
+                        return
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(500))
             }
         }
     }

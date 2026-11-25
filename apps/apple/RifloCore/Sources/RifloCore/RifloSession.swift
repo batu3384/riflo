@@ -204,6 +204,13 @@ public final class RifloSession: @unchecked Sendable {
         return Unmanaged.passRetained(context).toOpaque()
     }
 
+    /// Bağlantı kaybı algılama — QUIC bağlantısı kapandıysa true.
+    /// UI polling ile kullanılır; kopma anında video donar, kullanıcı bilgilendirilmeli.
+    public var isClosed: Bool {
+        guard let handle else { return true }
+        return riflo_session_is_closed(handle) == 1
+    }
+
     public func close() {
         guard let handle else { return }
         self.handle = nil

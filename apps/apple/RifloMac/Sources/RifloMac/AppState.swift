@@ -233,6 +233,17 @@ final class AppState {
         openWindow(device.peerId)
     }
 
+    /// Bağlantı kopması sonrası yeniden bağlanma — eski controller'ı kapatıp taze oturum açar.
+    /// Trusted peer için pairing gerekmez; doğrudan QUIC connect yeterli.
+    func reconnect(device: DiscoveredDevice) {
+        sessionControllers[device.peerId]?.stop()
+        sessionControllers.removeValue(forKey: device.peerId)
+        guard let clientHandle else { return }
+        let controller = ClientSessionController(device: device, client: clientHandle)
+        sessionControllers[device.peerId] = controller
+        controller.start()
+    }
+
     func disconnect(peerId: String) {
         sessionControllers[peerId]?.stop()
         sessionControllers.removeValue(forKey: peerId)

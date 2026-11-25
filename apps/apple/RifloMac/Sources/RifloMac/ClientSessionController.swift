@@ -74,6 +74,7 @@ final class ClientSessionController {
     let device: DiscoveredDevice
     private(set) var renderer: MetalRenderer?
     var connected = false
+    var disconnected = false
     var errorMessage: String?
     var rttText: String?
     var latencyText: String?
@@ -229,6 +230,15 @@ final class ClientSessionController {
         telemetryTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
+                // bağlantı kaybı algılama — kopma sonrası video donar; kullanıcı bilgilendirilmeli
+                let closed = await Task.detached(priority: .utility) {
+                    box.session?.isClosed ?? true
+                }.value
+                if closed, self.connected, !self.disconnected {
+                    self.disconnected = true
+                    self.connected = false
+                    self.errorMessage = "Bağlantı koptu — yeniden bağlanabilirsiniz"
+                }
                 let rtt = await Task.detached(priority: .utility) {
                     box.session?.measureRtt()
                 }.value

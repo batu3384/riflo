@@ -12,6 +12,32 @@ struct SessionView: View {
             MetalSessionView(controller: controller)
                 .background(Color.black)
 
+            if controller.disconnected {
+                Color.black.opacity(0.72).ignoresSafeArea()
+                VStack(spacing: 16) {
+                    Image(systemName: "network.slash")
+                        .font(.system(size: 40))
+                        .foregroundStyle(.red)
+                    Text("Bağlantı koptu")
+                        .font(.headline)
+                    Text("Ağ değişikliği veya karşı tarafın kapanması bağlantıyı sonlandırdı.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                    HStack(spacing: 12) {
+                        Button("Yeniden Bağlan") {
+                            appState.reconnect(device: controller.device)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Button("Kapat") {
+                            appState.disconnect(peerId: controller.device.peerId)
+                        }
+                    }
+                }
+                .padding(28)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            }
+
             if controller.cursorVisible {
                 GeometryReader { geometry in
                     RemoteCursorView()

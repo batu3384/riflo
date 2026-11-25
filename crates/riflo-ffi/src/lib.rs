@@ -1231,6 +1231,25 @@ pub unsafe extern "C" fn riflo_client_connect(
 
 #[unsafe(no_mangle)]
 /// # Safety
+/// `riflo_session_is_closed` requires a valid session handle — bağlantı koptuğunda 1 döner.
+/// Client tarafında bağlantı kaybını algılamanın tek güvenilir yolu; UI polling ile kullanır.
+pub unsafe extern "C" fn riflo_session_is_closed(session: *mut RifloSession) -> i32 {
+    if session.is_null() {
+        return -1;
+    }
+    let guard = match unsafe { (*session).kind.lock() } {
+        Ok(guard) => guard,
+        Err(_) => return -2,
+    };
+    match guard.as_ref() {
+        Some(SessionKind::Host(host)) => i32::from(host.connection().is_closed()),
+        Some(SessionKind::Client(client)) => i32::from(client.connection().is_closed()),
+        None => 1,
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
 /// `riflo_session_send_video` requires valid non-null handles obtained from the corresponding create function;
 /// out pointers must be writable, input pointers readable for their documented length.
 pub unsafe extern "C" fn riflo_session_send_video(
