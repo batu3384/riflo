@@ -282,3 +282,23 @@ testli, E2E/DISCOVERY PASS.
 
 **Kalan işler:** macOS monitör bilgisi gerçek değerler, QUIC reconnect/migration,
 macOS XCUITest benzeri UI doğrulaması + insan blokları (değişmedi)
+
+
+## Tur kapanışı — trust persistence + revoke, monitör gerçek değerler (cc88a18)
+
+**Tamamlanan:**
+- SECURITY.md §6 spec uyumu: keychain-backed trusted peer persistence (memory-only'ydi,
+  her restart'ta trust uçuyordu) + revoke FFI/Swift/macOS UI — kullanıcı listeyi görüp silebiliyor
+- FFI regression: pairing akışında listeleme+revoke assert'leri
+- macOS monitör bilgisi gerçek değerler (CG displayID çözümü) — shortcut kapandı
+
+**Spec §6 kalan eksikler:**
+1. Revoke sırasında açık oturum sonlandırılmıyor (spec zorunlu) — oturum-kayıt eşleşmesi lazım
+2. Kayıt metadata'sı yok (cihaz adı, pairing/son-kullanım zamanı, iptal durumu) — format
+   genişletilmeli
+3. Yetkilendirme politikaları yok (her bağlantıda onay, LAN-only, oturum-sonu kilitleme,
+   acil kesme kısayolu)
+4. Oturum göstergesi host tarafında belirsiz
+
+**Doğrulama matrisi:** E2E PASS, workspace 21/21, FFI pairing+revoke testli,
+XCUITest ardışık PASS (önceki turdan)
