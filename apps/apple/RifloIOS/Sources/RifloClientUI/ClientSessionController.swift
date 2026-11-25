@@ -6,6 +6,7 @@ import RifloCore
 import RifloMedia
 import RifloTouch
 import UIKit
+import Network
 
 /// iOS istemci oturum denetleyicisi — discovery, bağlantı, decode/render zinciri.
 /// Gesture motorundan gelen input event'leri wire formatına çevirip gönderir.
@@ -62,6 +63,20 @@ public final class ClientSessionController: ObservableObject {
             print("riflo-ios: metal init hatası: \(error)")
             throw error
         }
+    }
+
+    private var pathMonitor: NWPathMonitor?
+
+    /// WiFi↔hücresel/VPN geçişlerinde iroh'u besle — QUIC connection migration
+    /// oturumun ağ geçişinde hayatta kalmasını sağlar. iroh masaüstünde otomatik
+    /// algılasa da iOS native tarafında bu sinyal güvenilir değil.
+    public func startNetworkMonitoring() {
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] _ in
+            self?.client.notifyNetworkChange()
+        }
+        monitor.start(queue: DispatchQueue(label: "riflo-path-monitor"))
+        pathMonitor = monitor
     }
 
     public func startDiscovery() {

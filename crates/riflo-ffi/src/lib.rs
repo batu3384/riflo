@@ -1231,6 +1231,37 @@ pub unsafe extern "C" fn riflo_client_connect(
 
 #[unsafe(no_mangle)]
 /// # Safety
+/// `riflo_host_network_change` requires a valid host handle.
+/// Ağ değişiminde (WiFi↔hücresel, VPN açılışı) çağrılmalı — iroh migration'ı tetikler.
+/// Çoğu sistemde iroh otomatik algılar ama mobil platformlarda native erişim sınırlıdır;
+/// çağırmak zararsızdır.
+pub unsafe extern "C" fn riflo_host_network_change(host: *mut RifloHost) -> i32 {
+    if host.is_null() {
+        return -1;
+    }
+    let endpoint = unsafe { &*host }.endpoint.clone();
+    runtime().spawn(async move {
+        endpoint.network_change_notify().await;
+    });
+    0
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_client_network_change` requires a valid client handle.
+pub unsafe extern "C" fn riflo_client_network_change(client: *mut RifloClient) -> i32 {
+    if client.is_null() {
+        return -1;
+    }
+    let endpoint = unsafe { &*client }.endpoint.clone();
+    runtime().spawn(async move {
+        endpoint.network_change_notify().await;
+    });
+    0
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
 /// `riflo_session_is_closed` requires a valid session handle — bağlantı koptuğunda 1 döner.
 /// Client tarafında bağlantı kaybını algılamanın tek güvenilir yolu; UI polling ile kullanır.
 pub unsafe extern "C" fn riflo_session_is_closed(session: *mut RifloSession) -> i32 {

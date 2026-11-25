@@ -53,6 +53,11 @@ final class HostController: NSObject, @unchecked Sendable {
         thread.start()
     }
 
+    /// Ağ değişiminde iroh migration tetikler — AppState path monitor'dan çağrılır.
+    func notifyNetworkChange() {
+        handle?.notifyNetworkChange()
+    }
+
     func beginPairing() throws -> String {
         guard let handle else { throw RifloError.operationFailed("host başlatılmadı") }
         return try handle.beginPairing(ttl: 120)

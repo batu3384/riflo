@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Observation
 import RifloCore
 
@@ -57,9 +58,28 @@ final class AppState {
     private var clientHandle: RifloClientHandle?
     private var discoveryStarted = false
 
+    private var pathMonitor: NWPathMonitor?
+
+    /// Ağ değişimlerinde iroh'u besle — QUIC migration oturumun WiFi↔ethernet/VPN
+    /// geçişinde hayatta kalmasını sağlar. iroh çoğu sistemde otomatik algılar ama
+    /// bildirmek zararsızdır ve algılamadığı durumlarda tek koruma budur.
+    func startNetworkMonitoring() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.clientHandle?.notifyNetworkChange()
+                self?.host?.notifyNetworkChange()
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "riflo-path-monitor"))
+        pathMonitor = monitor
+    }
+
     func startDiscoveryIfNeeded() {
         guard !discoveryStarted else { return }
         discoveryStarted = true
+        startNetworkMonitoring()
         do {
             // endpoint create öncesi politika uygulanmalı — startup'ta kalıcı tercih yüklenir
             rifloSetLanOnly(lanOnly)

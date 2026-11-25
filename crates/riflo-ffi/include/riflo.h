@@ -119,6 +119,10 @@ int32_t riflo_host_resolve_approval(RifloHost* host, uint32_t request_id, int32_
 /* SECURITY.md §7: nonzero = yalnızca yerel ağ (relay kapalı). create öncesi çağrılmalı. */
 void riflo_set_lan_only(int32_t lan_only);
 
+/* Ağ değişimi bildirimi — iroh connection migration'ı tetikler. */
+int32_t riflo_host_network_change(RifloHost* host);
+int32_t riflo_client_network_change(RifloClient* client);
+
 /* Bağlantı kaybı algılama — session bağlantısı kapandıysa 1, açıksa 0. */
 int32_t riflo_session_is_closed(RifloSession* session);
 

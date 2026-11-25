@@ -114,6 +114,12 @@ public struct TrustedPeer: Sendable, Identifiable {
 public final class RifloHostHandle: @unchecked Sendable {
     var handle: OpaquePointer?
 
+    /// Ağ değişiminde çağrılmalı — iroh connection migration'ı tetikler.
+    public func notifyNetworkChange() {
+        guard let handle else { return }
+        _ = riflo_host_network_change(handle)
+    }
+
     public init() throws {
         _ = RifloRuntime.shared
         var host: OpaquePointer?
@@ -229,6 +235,13 @@ public final class RifloHostHandle: @unchecked Sendable {
 
 public final class RifloClientHandle: @unchecked Sendable {
     var handle: OpaquePointer?
+
+    /// Ağ değişiminde çağrılmalı — iroh connection migration'ı tetikler.
+    /// Çoğu sistemde otomatik algılanır; mobil platformlarda NWPathMonitor ile beslenmeli.
+    public func notifyNetworkChange() {
+        guard let handle else { return }
+        _ = riflo_client_network_change(handle)
+    }
 
     public init() throws {
         _ = RifloRuntime.shared

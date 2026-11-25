@@ -63,7 +63,10 @@ public struct DeviceListView: View {
                 SessionView(controller: controller)
             }
         }
-        .onAppear { controller.startDiscovery() }
+        .onAppear {
+            controller.startDiscovery()
+            controller.startNetworkMonitoring()
+        }
     }
 }
 #endif
