@@ -234,7 +234,14 @@ private struct ConnectDetail: View {
     /// AnyDesk-tarzı hero: bu cihazın kimliği — büyük, tek tıkla kopyalanır.
     private var ownIdHero: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionLabel("Bu Cihazın Kimliği")
+            HStack {
+                SectionLabel("Bu Cihazın Kimliği")
+                Spacer()
+                if appState.hostEnabled {
+                    Circle().fill(RifloTheme.online).frame(width: 6, height: 6)
+                    Text("Paylaşım açık").font(.system(size: 10)).foregroundStyle(RifloTheme.online)
+                }
+            }
             let peerId = appState.hostPeerId.isEmpty ? appState.clientPeerId : appState.hostPeerId
             HStack(spacing: 8) {
                 Text(peerId.isEmpty ? "…" : peerId)
