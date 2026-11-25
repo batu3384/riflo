@@ -1,5 +1,7 @@
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
+static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 static FRAME_LEN: AtomicUsize = AtomicUsize::new(0);
 static KEYFRAME_REQUESTS: AtomicU32 = AtomicU32::new(0);
 static INPUT_KIND: AtomicU32 = AtomicU32::new(0);
@@ -29,12 +31,16 @@ extern "C" fn on_input(_user: *mut core::ffi::c_void, kind: i32, a: i32, _b: i32
 
 #[test]
 fn ffi_host_client_video_and_input_roundtrip() {
+    let _guard = ENV_LOCK.lock().expect("env lock");
     assert_eq!(riflo_ffi::riflo_init(), 0);
 
     let mut host: *mut riflo_ffi::RifloHost = std::ptr::null_mut();
     let mut client: *mut riflo_ffi::RifloClient = std::ptr::null_mut();
+    unsafe { std::env::set_var("RIFLO_IDENTITY_ACCOUNT", "test-host-identity") };
     assert_eq!(unsafe { riflo_ffi::riflo_host_create(&mut host) }, 0);
+    unsafe { std::env::set_var("RIFLO_IDENTITY_ACCOUNT", "test-client-identity") };
     assert_eq!(unsafe { riflo_ffi::riflo_client_create(&mut client) }, 0);
+    unsafe { std::env::remove_var("RIFLO_IDENTITY_ACCOUNT") };
 
     let mut host_peer_buf = [0_i8; 65];
     assert_eq!(
@@ -181,5 +187,36 @@ fn ffi_host_client_video_and_input_roundtrip() {
         riflo_ffi::riflo_session_close(host_session);
         riflo_ffi::riflo_host_destroy(host);
         riflo_ffi::riflo_client_destroy(client);
+    }
+}
+
+#[test]
+fn ffi_identity_is_persistent_across_handles() {
+    let _guard = ENV_LOCK.lock().expect("env lock");
+    unsafe { std::env::remove_var("RIFLO_IDENTITY_ACCOUNT") };
+    assert_eq!(riflo_ffi::riflo_init(), 0);
+    let mut first: *mut riflo_ffi::RifloClient = std::ptr::null_mut();
+    let mut second: *mut riflo_ffi::RifloClient = std::ptr::null_mut();
+    assert_eq!(unsafe { riflo_ffi::riflo_client_create(&mut first) }, 0);
+    assert_eq!(unsafe { riflo_ffi::riflo_client_create(&mut second) }, 0);
+    let mut a = [0_i8; 65];
+    let mut b = [0_i8; 65];
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_client_peer_id(first, a.as_mut_ptr(), 65) },
+        0
+    );
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_client_peer_id(second, b.as_mut_ptr(), 65) },
+        0
+    );
+    let a = unsafe { std::ffi::CStr::from_ptr(a.as_ptr()) }.to_owned();
+    let b = unsafe { std::ffi::CStr::from_ptr(b.as_ptr()) }.to_owned();
+    assert_eq!(
+        a, b,
+        "keyring-backed identity must be stable across handles"
+    );
+    unsafe {
+        riflo_ffi::riflo_client_destroy(first);
+        riflo_ffi::riflo_client_destroy(second);
     }
 }

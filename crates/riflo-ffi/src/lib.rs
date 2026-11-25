@@ -99,7 +99,13 @@ unsafe fn c_str<'a>(ptr: *const c_char) -> Option<&'a str> {
 }
 
 fn identity() -> Option<DeviceIdentity> {
-    DeviceIdentity::generate().ok()
+    use riflo_crypto::{IdentityStore, KeyringIdentityStore};
+    // RIFLO_IDENTITY_ACCOUNT overrides the keyring account; used by loopback tests
+    // where host and client share one machine but must have distinct identities.
+    let account =
+        std::env::var("RIFLO_IDENTITY_ACCOUNT").unwrap_or_else(|_| "device-identity".into());
+    let store = KeyringIdentityStore::new("ai.riflo", account).ok()?;
+    store.load_or_create().ok()
 }
 
 fn endpoint_with_identity() -> Option<(RifloEndpoint, Arc<TrustedPeers>)> {
