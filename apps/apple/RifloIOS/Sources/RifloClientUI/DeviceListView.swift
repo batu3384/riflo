@@ -2,7 +2,7 @@
 import RifloCore
 import SwiftUI
 
-/// LAN'daki host cihazları listeleyen ana ekran — Aurora tasarım dili.
+/// LAN'daki host cihazları listeleyen ana ekran — v3 disiplini (macOS ile aynı dil).
 /// XCUITest kısıtları: cihaz butonu identifier'ı cihaz adıdır; PIN alert
 /// akışı ve "Bağlan"/"Vazgeç"/"Kabul" buton adları korunur.
 public struct DeviceListView: View {
@@ -22,7 +22,7 @@ public struct DeviceListView: View {
     public var body: some View {
         NavigationStack {
             ZStack {
-                RifloTheme.AuroraBackground()
+                RifloTheme.canvas.ignoresSafeArea()
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
@@ -31,8 +31,10 @@ public struct DeviceListView: View {
                         if controller.devices.isEmpty {
                             searchingCard
                         } else {
-                            ForEach(controller.devices, id: \.peerId) { device in
-                                deviceCard(device)
+                            VStack(spacing: 8) {
+                                ForEach(controller.devices, id: \.peerId) { device in
+                                    deviceCard(device)
+                                }
                             }
                         }
 
@@ -126,43 +128,31 @@ public struct DeviceListView: View {
     // MARK: Bölümler
 
     private var header: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 11)
-                    .fill(RifloTheme.accentGradient)
-                    .frame(width: 40, height: 40)
-                    .shadow(color: RifloTheme.accent.opacity(0.5), radius: 8)
-                Image(systemName: "display")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Riflo")
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
-                Text("Bir cihaza bağlan")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+        HStack(spacing: 10) {
+            Text("Riflo")
+                .font(.system(size: 26, weight: .bold))
+                .foregroundStyle(RifloTheme.textPrimary)
             Spacer()
         }
-        .padding(.top, 6)
+        .padding(.top, 4)
     }
 
     private var searchingCard: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             ProgressView()
-                .tint(RifloTheme.accent)
-            VStack(alignment: .leading, spacing: 2) {
+                .tint(RifloTheme.textSecondary)
+            VStack(alignment: .leading, spacing: 1) {
                 Text("Cihaz aranıyor…")
-                    .font(.callout.weight(.medium))
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(RifloTheme.textPrimary)
                 Text("Aynı ağda Riflo açık bir Mac otomatik belirir")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12))
+                    .foregroundStyle(RifloTheme.textSecondary)
             }
             Spacer()
         }
-        .padding(16)
-        .rifloGlass()
+        .padding(14)
+        .rifloCard()
     }
 
     private func deviceCard(_ device: DiscoveredDevice) -> some View {
@@ -171,58 +161,41 @@ public struct DeviceListView: View {
             pinDigits = ""
             pinTarget = device
         } label: {
-            HStack(spacing: 13) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(RifloTheme.iconTileGradient(for: device.platformIcon))
-                        .frame(width: 46, height: 46)
-                        .shadow(color: RifloTheme.accent.opacity(0.35), radius: 6)
-                    Image(systemName: device.platformIcon)
-                        .font(.system(size: 20, weight: .medium))
-                        .foregroundStyle(.white)
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    RifloTheme.OnlineDot(size: 11)
-                        .offset(x: 3, y: 3)
+            HStack(spacing: 12) {
+                ZStack(alignment: .bottomTrailing) {
+                    RifloTheme.IconTile(systemName: device.platformIcon, size: 44)
+                    RifloTheme.StatusDot(size: 9)
+                        .offset(x: 2, y: 2)
                 }
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(device.name)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.primary)
+                VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 7) {
-                        Text(device.ip)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        Text(device.name)
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(RifloTheme.textPrimary)
                         if controller.trustedPeers.contains(where: { $0.id == device.peerId }) {
-                            HStack(spacing: 3) {
-                                Image(systemName: "checkmark.shield.fill")
-                                    .font(.system(size: 8))
-                                Text("Güvenilen")
-                                    .font(.caption2.weight(.semibold))
-                            }
-                            .foregroundStyle(RifloTheme.online)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(RifloTheme.online.opacity(0.14), in: Capsule())
-                            .overlay(Capsule().strokeBorder(RifloTheme.online.opacity(0.3), lineWidth: 0.5))
+                            Text("Güvenilen")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(RifloTheme.online)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(RifloTheme.online.opacity(0.12), in: Capsule())
                         }
                     }
+                    Text(device.ip)
+                        .font(.system(size: 12))
+                        .foregroundStyle(RifloTheme.textTertiary)
                 }
 
                 Spacer()
 
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(RifloTheme.accent)
-                    .padding(8)
-                    .background {
-                        Circle().fill(RifloTheme.accent.opacity(0.14))
-                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(RifloTheme.textTertiary)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 13)
-            .rifloGlass()
+            .padding(.vertical, 12)
+            .rifloCard()
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -232,56 +205,50 @@ public struct DeviceListView: View {
 
     private var wanCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Uzak Cihaz", systemImage: "globe")
-                .font(.callout.weight(.semibold))
-            Text("Farklı ağdaki bir cihaza peer kimliğiyle bağlan")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            HStack(spacing: 8) {
-                Image(systemName: "key.fill")
-                    .foregroundStyle(.secondary)
-                    .font(.caption)
+            Text("UZAK CİHAZ")
+                .font(.system(size: 11, weight: .semibold))
+                .tracking(0.6)
+                .foregroundStyle(RifloTheme.textTertiary)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Farklı ağdaki bir cihaza peer kimliğiyle bağlan")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(RifloTheme.textSecondary)
                 TextField("Peer kimliği", text: $remotePeerId)
                     .font(.system(size: 13, design: .monospaced))
+                    .foregroundStyle(RifloTheme.textPrimary)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 10)
-            .background {
-                RoundedRectangle(cornerRadius: 9)
-                    .fill(.black.opacity(0.18))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 9)
-                            .strokeBorder(Color.white.opacity(0.1), lineWidth: 1)
-                    }
-            }
-            Button {
-                let device = DiscoveredDevice(
-                    peerId: remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines),
-                    name: "Uzak cihaz", ip: "0.0.0.0", port: 0
-                )
-                remotePeerId = ""
-                // trusted peer ise pairing'siz doğrudan bağlanır;
-                // değilse connect hatası gösterilir (WAN'da PIN host ekranından okunamaz)
-                controller.connect(to: device)
-            } label: {
-                Text("Bağlan")
-                    .font(.callout.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 9)
                     .background {
-                        Capsule().fill(RifloTheme.accentGradient)
-                            .shadow(color: RifloTheme.accent.opacity(0.45), radius: 6)
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(RifloTheme.canvas)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 8)
+                                    .strokeBorder(RifloTheme.hairline, lineWidth: 1)
+                            }
                     }
+                Button {
+                    let device = DiscoveredDevice(
+                        peerId: remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines),
+                        name: "Uzak cihaz", ip: "0.0.0.0", port: 0
+                    )
+                    remotePeerId = ""
+                    // trusted peer ise pairing'siz doğrudan bağlanır;
+                    // değilse connect hatası gösterilir (WAN'da PIN host ekranından okunamaz)
+                    controller.connect(to: device)
+                } label: {
+                    Text("Bağlan")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(RifloTheme.PrimaryButtonStyle(
+                    enabled: remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines).count >= 32
+                ))
+                .disabled(remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines).count < 32)
             }
-            .buttonStyle(.plain)
-            .disabled(remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines).count < 32)
-            .opacity(remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines).count < 32 ? 0.5 : 1)
+            .padding(14)
+            .rifloCard()
         }
-        .padding(15)
-        .rifloGlass()
     }
 }
 

@@ -1,150 +1,180 @@
 import SwiftUI
 
-/// Riflo "Aurora" tasarım dili — premium dark glassmorphism.
-/// Derin lacivert zemin üzerinde teal/cyan mesh ışıması; glass kartlar,
-/// glow durumları, digit-box PIN. Muadil uzak masaüstü araçlarının
-/// (Parsec/Screens) koyu premium dilini SwiftUI materyalleriyle taşır.
-/// Light mode desteklenir ama deneyim dark-first tasarlanmıştır.
+/// Riflo tasarım sistemi v3 — Raycast/Linear disiplini.
+///
+/// Araştırma sentezi (muadil analizi + Apple Liquid Glass HIG + Raycast DESIGN.md):
+/// - Dekorasyon yok: gradyan zemin, glow, mesh, her yerde cam — hepsi kaldırıldı.
+///   Apple'ın 2025 kuralı: materyal yalnızca fonksiyonel katmanda, içerikte değil.
+/// - Derinlik surface ladder'dan gelir: canvas → surface → elevated → card,
+///   her katman birkaç % daha açık. Hairline border'lar yapıyı çizer.
+/// - Renk yalnızca anlam taşıdığında: tek accent etkileşim için,
+///   yeşil/kırmızı/amber/mavi yalnızca semantik durum için.
+/// - Primary CTA beyaz pill (siyah metin) — Raycast imzası; koyu zeminde
+///   en güçlü kontrast, renk gürültüsü yaratmaz.
 enum RifloTheme {
-    // MARK: Marka renkleri
+    // MARK: Surface ladder (dark-first; light adaptif)
 
-    /// Canlı teal — ana marka vurgusu
+    /// En arka zemin
+    static let canvas = dynamicColor(
+        light: NSColor(red: 0.965, green: 0.969, blue: 0.976, alpha: 1),
+        dark: NSColor(red: 0.027, green: 0.031, blue: 0.039, alpha: 1) // #07080A
+    )
+    /// Sidebar gibi yapısal yüzeyler
+    static let surface = dynamicColor(
+        light: NSColor(red: 0.945, green: 0.949, blue: 0.957, alpha: 1),
+        dark: NSColor(red: 0.051, green: 0.051, blue: 0.051, alpha: 1) // #0D0D0D
+    )
+    /// Kart zeminleri
+    static let card = dynamicColor(
+        light: NSColor.white,
+        dark: NSColor(red: 0.071, green: 0.071, blue: 0.071, alpha: 1) // #121212
+    )
+    /// Hover / raised yüzeyler
+    static let elevated = dynamicColor(
+        light: NSColor.white,
+        dark: NSColor(red: 0.094, green: 0.094, blue: 0.094, alpha: 1) // #181818
+    )
+
+    // MARK: Hairline
+
+    static let hairline = dynamicColor(
+        light: NSColor.black.withAlphaComponent(0.09),
+        dark: NSColor.white.withAlphaComponent(0.08)
+    )
+    static let hairlineStrong = dynamicColor(
+        light: NSColor.black.withAlphaComponent(0.16),
+        dark: NSColor.white.withAlphaComponent(0.16)
+    )
+
+    // MARK: Accent — tek vurgu, yalnızca etkileşim/birincil anlam
+
     static let accent = dynamicColor(
-        light: NSColor(red: 0.047, green: 0.553, blue: 0.510, alpha: 1),
+        light: NSColor(red: 0.039, green: 0.518, blue: 0.478, alpha: 1), // #0A847A — light'ta koyulaşmış (4.5:1)
         dark: NSColor(red: 0.176, green: 0.831, blue: 0.749, alpha: 1) // #2DD4BF
     )
-    /// Cyan — accent gradyanının ikinci durağı
-    static let cyan = dynamicColor(
-        light: NSColor(red: 0.024, green: 0.510, blue: 0.631, alpha: 1),
-        dark: NSColor(red: 0.133, green: 0.827, blue: 0.933, alpha: 1) // #22D3EE
-    )
-    /// Amber — birincil eylem/CTA kontrastı
-    static let cta = dynamicColor(
-        light: NSColor(red: 0.851, green: 0.467, blue: 0.024, alpha: 1),
-        dark: NSColor(red: 0.984, green: 0.573, blue: 0.235, alpha: 1) // #FB923C
-    )
-    /// Çevrimiçi/güvenilen durumu
+    /// Accent'in yumuşak zemin varyantı — seçim durumları, rozet zeminleri
+    static var accentSoft: Color { accent.opacity(0.15) }
+
+    // MARK: Semantik — yalnızca durum anlamı
+
     static let online = dynamicColor(
-        light: NSColor(red: 0.086, green: 0.639, blue: 0.290, alpha: 1),
-        dark: NSColor(red: 0.290, green: 0.871, blue: 0.502, alpha: 1) // #4ADE80
+        light: NSColor(red: 0.133, green: 0.545, blue: 0.286, alpha: 1),
+        dark: NSColor(red: 0.349, green: 0.831, blue: 0.600, alpha: 1) // #59D499
+    )
+    static let warning = dynamicColor(
+        light: NSColor(red: 0.780, green: 0.494, blue: 0.047, alpha: 1),
+        dark: NSColor(red: 1.0, green: 0.773, blue: 0.200, alpha: 1) // #FFC533
+    )
+    static let danger = dynamicColor(
+        light: NSColor(red: 0.820, green: 0.208, blue: 0.208, alpha: 1),
+        dark: NSColor(red: 1.0, green: 0.380, blue: 0.380, alpha: 1) // #FF6161
     )
 
-    /// Accent gradyanı — butonlar, seçili durumlar, brand anları
-    static var accentGradient: LinearGradient {
-        LinearGradient(colors: [accent, cyan], startPoint: .topLeading, endPoint: .bottomTrailing)
-    }
+    // MARK: Metin skalası
 
-    // MARK: Aurora zemin
-
-    /// Derin zemin rengi — aurora lekelerinin üzerine aktığı taban
-    static let ground = dynamicColor(
-        light: NSColor(red: 0.957, green: 0.969, blue: 0.976, alpha: 1), // #F4F7F9
-        dark: NSColor(red: 0.027, green: 0.043, blue: 0.078, alpha: 1) // #070B14
+    static let textPrimary = dynamicColor(
+        light: NSColor(red: 0.10, green: 0.10, blue: 0.11, alpha: 1),
+        dark: NSColor(red: 0.957, green: 0.957, blue: 0.965, alpha: 1) // #F4F4F6
+    )
+    static let textSecondary = dynamicColor(
+        light: NSColor(red: 0.38, green: 0.39, blue: 0.40, alpha: 1),
+        dark: NSColor(red: 0.612, green: 0.612, blue: 0.616, alpha: 1) // #9C9C9D
+    )
+    static let textTertiary = dynamicColor(
+        light: NSColor(red: 0.55, green: 0.56, blue: 0.57, alpha: 1),
+        dark: NSColor(red: 0.416, green: 0.420, blue: 0.424, alpha: 1) // #6A6B6C
     )
 
-    /// Aurora mesh arka plan — köşelerden süzülen teal/cyan/indigo ışıma.
-    /// Performanslı native radial gradyan katmanları; animasyonsuz, her boyutta çalışır.
-    struct AuroraBackground: View {
-        @Environment(\.colorScheme) private var scheme
+    // MARK: Yapı taşları
 
-        var body: some View {
-            ZStack {
-                ground.ignoresSafeArea()
-                if scheme == .dark {
-                    RadialGradient(
-                        colors: [Color(red: 0.078, green: 0.722, blue: 0.651).opacity(0.22), .clear],
-                        center: .topLeading, startRadius: 0, endRadius: 520
-                    )
-                    RadialGradient(
-                        colors: [Color(red: 0.133, green: 0.827, blue: 0.933).opacity(0.14), .clear],
-                        center: .bottomTrailing, startRadius: 0, endRadius: 560
-                    )
-                    RadialGradient(
-                        colors: [Color(red: 0.345, green: 0.396, blue: 0.878).opacity(0.12), .clear],
-                        center: .bottomLeading, startRadius: 0, endRadius: 460
-                    )
-                } else {
-                    RadialGradient(
-                        colors: [Color(red: 0.176, green: 0.831, blue: 0.749).opacity(0.16), .clear],
-                        center: .topLeading, startRadius: 0, endRadius: 480
-                    )
-                    RadialGradient(
-                        colors: [Color(red: 0.133, green: 0.827, blue: 0.933).opacity(0.12), .clear],
-                        center: .bottomTrailing, startRadius: 0, endRadius: 520
-                    )
-                }
-            }
-        }
-    }
-
-    // MARK: Glass yüzeyler
-
-    /// Glass kart — material + ince ışıklı kenar + soft shadow
-    struct GlassCard: ViewModifier {
-        var cornerRadius: CGFloat = 14
-        @Environment(\.colorScheme) private var scheme
+    /// Kart yüzeyi — card zemini + hairline border. Gölge yok: derinlik ladder'dan.
+    struct CardSurface: ViewModifier {
+        var cornerRadius: CGFloat = 10
+        var hovering: Bool = false
 
         func body(content: Content) -> some View {
             content
                 .background {
                     RoundedRectangle(cornerRadius: cornerRadius)
-                        .fill(.ultraThinMaterial)
-                        .overlay {
-                            RoundedRectangle(cornerRadius: cornerRadius)
-                                .fill(scheme == .dark ? Color.white.opacity(0.05) : Color.white.opacity(0.6))
-                        }
+                        .fill(hovering ? elevated : card)
                 }
                 .overlay {
                     RoundedRectangle(cornerRadius: cornerRadius)
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [
-                                    Color.white.opacity(scheme == .dark ? 0.14 : 0.5),
-                                    Color.white.opacity(scheme == .dark ? 0.04 : 0.2),
-                                ],
-                                startPoint: .topLeading, endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 1
-                        )
+                        .strokeBorder(hovering ? hairlineStrong : hairline, lineWidth: 1)
                 }
-                .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.08), radius: 12, y: 4)
+                .animation(.easeOut(duration: 0.15), value: hovering)
         }
     }
 
-    static func glass(cornerRadius: CGFloat = 14) -> GlassCard {
-        GlassCard(cornerRadius: cornerRadius)
-    }
+    /// Beyaz primary buton — koyu zeminde en güçlü kontrast, Raycast imzası
+    struct PrimaryButtonStyle: ButtonStyle {
+        var enabled: Bool = true
+        @Environment(\.colorScheme) private var scheme
 
-    // MARK: Platform tile'ları
-
-    /// Platform ikon tile gradyanı — kartların renkli kimliği
-    static func iconTileGradient(for platform: String) -> LinearGradient {
-        let base: [Color]
-        switch platform {
-        case "iphone":
-            base = [Color(red: 0.545, green: 0.608, blue: 0.976), Color(red: 0.396, green: 0.329, blue: 0.918)] // indigo-violet
-        case "ipad":
-            base = [Color(red: 0.478, green: 0.745, blue: 0.976), Color(red: 0.290, green: 0.478, blue: 0.925)] // sky-blue
-        default:
-            base = [Color(red: 0.176, green: 0.831, blue: 0.749), Color(red: 0.047, green: 0.475, blue: 0.443)] // teal
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(scheme == .dark ? Color.black : Color.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 6)
+                .background {
+                    Capsule().fill(scheme == .dark ? Color.white : Color(white: 0.13))
+                }
+                .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.35)
+                .scaleEffect(configuration.isPressed ? 0.97 : 1)
+                .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
         }
-        return LinearGradient(colors: base, startPoint: .topLeading, endPoint: .bottomTrailing)
     }
 
-    /// Çevrimiçi glow noktası — halo'lu canlılık işareti
-    struct OnlineDot: View {
-        var size: CGFloat = 10
+    /// Ghost/secondary buton — hairline bordered
+    struct SecondaryButtonStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(textPrimary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background {
+                    Capsule()
+                        .fill(card)
+                        .overlay(Capsule().strokeBorder(hairlineStrong, lineWidth: 1))
+                }
+                .opacity(configuration.isPressed ? 0.7 : 1)
+        }
+    }
+
+    /// Çevrimiçi nokta — sade, gölgesiz
+    struct StatusDot: View {
+        var color: Color = online
+        var size: CGFloat = 8
 
         var body: some View {
-            Circle()
-                .fill(online)
-                .frame(width: size, height: size)
-                .shadow(color: online.opacity(0.9), radius: 4)
-                .overlay(Circle().strokeBorder(Color.black.opacity(0.25), lineWidth: 1.5))
+            Circle().fill(color).frame(width: size, height: size)
         }
     }
 
-    // MARK: Yardımcı
+    /// Platform ikon tile — sade yüzey, renkli değil: ikon kendisi konuşur.
+    /// Raycast kuralı: doygun renk yalnızca kategori anlamı taşıyan illüstrasyonda.
+    struct IconTile: View {
+        let systemName: String
+        var size: CGFloat = 40
+        var tint: Color = textSecondary
+
+        var body: some View {
+            ZStack {
+                RoundedRectangle(cornerRadius: size * 0.24)
+                    .fill(elevated)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: size * 0.24)
+                            .strokeBorder(hairline, lineWidth: 1)
+                    }
+                Image(systemName: systemName)
+                    .font(.system(size: size * 0.44, weight: .medium))
+                    .foregroundStyle(tint)
+            }
+            .frame(width: size, height: size)
+        }
+    }
 
     private static func dynamicColor(light: NSColor, dark: NSColor) -> Color {
         Color(nsColor: NSColor(name: nil, dynamicProvider: { appearance in
@@ -154,8 +184,7 @@ enum RifloTheme {
 }
 
 extension View {
-    /// Glass kart yüzeyi — RifloTheme.glass kısayolu
-    func rifloGlass(cornerRadius: CGFloat = 14) -> some View {
-        modifier(RifloTheme.GlassCard(cornerRadius: cornerRadius))
+    func rifloCard(cornerRadius: CGFloat = 10, hovering: Bool = false) -> some View {
+        modifier(RifloTheme.CardSurface(cornerRadius: cornerRadius, hovering: hovering))
     }
 }

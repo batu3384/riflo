@@ -8,9 +8,10 @@ struct RifloMacApp: App {
         WindowGroup("Riflo", id: "main") {
             DeviceCenterView()
                 .environment(appState)
-                
+
         }
-        .defaultSize(width: 700, height: 500)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 780, height: 520)
 
         WindowGroup(id: "session", for: String.self) { $peerId in
             if let peerId,

@@ -13,11 +13,23 @@ private extension DiscoveredDevice {
     }
 }
 
-// MARK: - Ana görünüm — custom sidebar + aurora detail
+// MARK: - Ana görünüm — sidebar + içerik
 
 struct DeviceCenterView: View {
     @Environment(AppState.self) private var appState
+    #if DEBUG
+    // UI test otomasyonu: -uitest-section <ad> ile başlangıç sekmesi seçilir
+    @State private var selection: SidebarItem = {
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "-uitest-section"), i + 1 < args.count,
+           let item = SidebarItem(rawValue: args[i + 1]) {
+            return item
+        }
+        return .connect
+    }()
+    #else
     @State private var selection: SidebarItem = .connect
+    #endif
 
     enum SidebarItem: String, CaseIterable, Identifiable {
         case connect = "Bağlan"
@@ -39,98 +51,92 @@ struct DeviceCenterView: View {
     var body: some View {
         HStack(spacing: 0) {
             sidebar
-            Divider().opacity(0.3)
+            Rectangle().fill(RifloTheme.hairline).frame(width: 1)
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(RifloTheme.AuroraBackground())
+                .background(RifloTheme.canvas)
         }
-        .frame(minWidth: 680, idealWidth: 760, minHeight: 480)
+        .background(RifloTheme.canvas)
+        #if DEBUG
+        // UI test otomasyonu: -uitest-light light mode zorlar
+        .preferredColorScheme(CommandLine.arguments.contains("-uitest-light") ? .light : nil)
+        #endif
+        .frame(minWidth: 680, idealWidth: 780, minHeight: 480)
         .onAppear {
             appState.startDiscoveryIfNeeded()
             appState.refreshTrustedPeers()
             appState.refreshActiveSessionCount()
+            #if DEBUG
+            // UI test otomasyonu: -uitest-pairing host'u açıp eşleştirme başlatır
+            if CommandLine.arguments.contains("-uitest-pairing") {
+                if !appState.hostEnabled { appState.toggleHost() }
+                if appState.pairingPin == nil { appState.togglePairing() }
+            }
+            #endif
         }
         .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
             appState.refreshActiveSessionCount()
         }
     }
 
-    // MARK: Sidebar
+    // MARK: Sidebar — surface, hairline ritmi, tek accent gösterge
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            // Brand
-            HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 9)
-                        .fill(RifloTheme.accentGradient)
-                        .frame(width: 32, height: 32)
-                        .shadow(color: RifloTheme.accent.opacity(0.5), radius: 6)
-                    Image(systemName: "display")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                Text("Riflo")
-                    .font(.system(size: 17, weight: .bold, design: .rounded))
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 16)
-            .padding(.bottom, 18)
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Riflo")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(RifloTheme.textPrimary)
+                .padding(.horizontal, 16)
+                .padding(.top, 34)
+                .padding(.bottom, 12)
 
             ForEach(SidebarItem.allCases) { item in
                 Button {
                     selection = item
                 } label: {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 9) {
                         Image(systemName: item.icon)
-                            .font(.system(size: 13, weight: .medium))
-                            .frame(width: 20)
+                            .font(.system(size: 12.5, weight: .medium))
+                            .frame(width: 18)
+                            .foregroundStyle(selection == item ? RifloTheme.accent : RifloTheme.textTertiary)
                         Text(item.rawValue)
-                            .font(.system(size: 13, weight: selection == item ? .semibold : .regular))
+                            .font(.system(size: 13, weight: selection == item ? .medium : .regular))
+                            .foregroundStyle(selection == item ? RifloTheme.textPrimary : RifloTheme.textSecondary)
                         Spacer()
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .foregroundStyle(selection == item ? .white : .primary)
+                    .padding(.vertical, 6)
                     .background {
                         if selection == item {
-                            RoundedRectangle(cornerRadius: 8)
-                                .fill(RifloTheme.accentGradient)
-                                .shadow(color: RifloTheme.accent.opacity(0.4), radius: 5)
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(RifloTheme.elevated)
                         }
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(item.rawValue)
                 .padding(.horizontal, 8)
             }
 
             Spacer()
 
-            // Host durum özeti — sidebar altında canlılık işareti
-            HStack(spacing: 8) {
-                if appState.hostEnabled {
-                    RifloTheme.OnlineDot(size: 8)
-                    Text("Paylaşım açık")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    Circle()
-                        .fill(.secondary.opacity(0.5))
-                        .frame(width: 8, height: 8)
-                    Text("Paylaşım kapalı")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+            // Host durumu — sidebar altı, tek satır canlı bilgi
+            HStack(spacing: 7) {
+                RifloTheme.StatusDot(
+                    color: appState.hostEnabled ? RifloTheme.online : RifloTheme.textTertiary,
+                    size: 7
+                )
+                Text(appState.hostEnabled ? "Paylaşım açık" : "Paylaşım kapalı")
+                    .font(.system(size: 11))
+                    .foregroundStyle(RifloTheme.textTertiary)
             }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 14)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
         }
-        .frame(width: 188)
-        .background(.ultraThinMaterial)
+        .frame(width: 180)
+        .background(RifloTheme.surface)
     }
-
-    // MARK: Detail
 
     @ViewBuilder
     private var detail: some View {
@@ -150,18 +156,35 @@ private struct PageHeader: View {
     let subtitle: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(.system(size: 24, weight: .bold, design: .rounded))
+                .font(.system(size: 21, weight: .semibold))
+                .foregroundStyle(RifloTheme.textPrimary)
             Text(subtitle)
-                .font(.callout)
-                .foregroundStyle(.secondary)
+                .font(.system(size: 13))
+                .foregroundStyle(RifloTheme.textSecondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
-// MARK: - Bağlan — LAN cihazları + uzak bağlantı
+/// Bölüm etiketi — uppercase caption ritmi
+private struct SectionLabel: View {
+    let title: String
+
+    var body: some View {
+        Text(title.uppercased())
+            .font(.system(size: 11, weight: .semibold))
+            .tracking(0.6)
+            .foregroundStyle(RifloTheme.textTertiary)
+    }
+
+    init(_ title: String) {
+        self.title = title
+    }
+}
+
+// MARK: - Bağlan
 
 private struct ConnectDetail: View {
     @Environment(AppState.self) private var appState
@@ -171,95 +194,84 @@ private struct ConnectDetail: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 24) {
                 PageHeader(title: "Bağlan", subtitle: "Ağındaki ya da uzaktaki bir cihaza eriş")
 
                 ApprovalCard()
                 ActiveSessionCard()
 
-                // LAN cihazları
-                VStack(alignment: .leading, spacing: 12) {
-                    Label("Ağdaki Cihazlar", systemImage: "antenna.radiowaves.left.and.right")
-                        .font(.headline)
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionLabel("Ağdaki Cihazlar")
                     if appState.devices.isEmpty {
-                        HStack(spacing: 12) {
-                            ProgressView().controlSize(.small)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Cihaz aranıyor…")
-                                    .font(.callout.weight(.medium))
-                                Text("Aynı ağda Riflo açık bir Mac ya da telefon otomatik belirir")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                        }
-                        .padding(16)
-                        .rifloGlass()
+                        searchingState
                     } else {
-                        ForEach(appState.devices) { device in
-                            DeviceCard(device: device, trusted: appState.trustedPeerIds.contains(device.peerId)) {
-                                appState.connect(to: device) { peerId in
-                                    openWindow(id: "session", value: peerId)
+                        VStack(spacing: 8) {
+                            ForEach(appState.devices) { device in
+                                DeviceCard(device: device, trusted: appState.trustedPeerIds.contains(device.peerId)) {
+                                    appState.connect(to: device) { peerId in
+                                        openWindow(id: "session", value: peerId)
+                                    }
+                                } onPair: { pin, completion in
+                                    appState.pair(device, pin: pin, completion: completion)
                                 }
-                            } onPair: { pin, completion in
-                                appState.pair(device, pin: pin, completion: completion)
                             }
                         }
                     }
                 }
 
-                // WAN uzak bağlantı
-                VStack(alignment: .leading, spacing: 12) {
-                    Label("Uzak Cihaz", systemImage: "globe")
-                        .font(.headline)
-                    VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionLabel("Uzak Cihaz")
+                    VStack(alignment: .leading, spacing: 12) {
                         Text("Farklı ağdaki bir cihaza peer kimliğiyle bağlan")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(RifloTheme.textSecondary)
                         HStack(spacing: 8) {
-                            Image(systemName: "key.fill")
-                                .foregroundStyle(.secondary)
-                                .font(.caption)
                             TextField("Peer kimliği", text: $remotePeerId)
                                 .textFieldStyle(.plain)
-                                .font(.system(.callout, design: .monospaced))
+                                .font(.system(size: 12.5, design: .monospaced))
+                                .foregroundStyle(RifloTheme.textPrimary)
                                 .focused($remoteFocused)
                                 .onSubmit(connectRemote)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .background {
-                            RoundedRectangle(cornerRadius: 9)
-                                .fill(.black.opacity(0.18))
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 9)
-                                        .strokeBorder(Color.white.opacity(0.1), lineWidth: 1)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .background {
+                                    RoundedRectangle(cornerRadius: 7)
+                                        .fill(RifloTheme.canvas)
+                                        .overlay {
+                                            RoundedRectangle(cornerRadius: 7)
+                                                .strokeBorder(
+                                                    remoteFocused ? RifloTheme.accent.opacity(0.6) : RifloTheme.hairline,
+                                                    lineWidth: 1
+                                                )
+                                        }
                                 }
-                        }
-                        HStack {
-                            Spacer()
-                            Button(action: connectRemote) {
-                                Label("Bağlan", systemImage: "arrow.right.circle.fill")
-                                    .font(.callout.weight(.semibold))
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 7)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.white)
-                            .background {
-                                Capsule().fill(RifloTheme.accentGradient)
-                                    .shadow(color: RifloTheme.accent.opacity(0.45), radius: 6)
-                            }
-                            .disabled(remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines).count < 32)
-                            .opacity(remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines).count < 32 ? 0.5 : 1)
+                            Button("Bağlan", action: connectRemote)
+                                .buttonStyle(RifloTheme.PrimaryButtonStyle(
+                                    enabled: remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines).count >= 32
+                                ))
+                                .disabled(remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines).count < 32)
                         }
                     }
                     .padding(14)
-                    .rifloGlass()
+                    .rifloCard()
                 }
             }
-            .padding(26)
+            .padding(28)
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private var searchingState: some View {
+        HStack(spacing: 10) {
+            ProgressView().controlSize(.small)
+            Text("Yerel ağda cihaz aranıyor…")
+                .font(.system(size: 12.5))
+                .foregroundStyle(RifloTheme.textSecondary)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .rifloCard()
     }
 
     private func connectRemote() {
@@ -270,7 +282,7 @@ private struct ConnectDetail: View {
     }
 }
 
-// MARK: - Cihaz kartı
+// MARK: - Cihaz kartı — bilgi hiyerarşisi: ikon, isim, durum, aksiyon
 
 private struct DeviceCard: View {
     let device: DiscoveredDevice
@@ -285,43 +297,31 @@ private struct DeviceCard: View {
     @State private var pinRejected = false
 
     var body: some View {
-        HStack(spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(RifloTheme.iconTileGradient(for: device.platformIcon))
-                    .frame(width: 48, height: 48)
-                    .shadow(color: RifloTheme.accent.opacity(0.35), radius: 6)
-                Image(systemName: device.platformIcon)
-                    .font(.system(size: 21, weight: .medium))
-                    .foregroundStyle(.white)
-            }
-            .overlay(alignment: .bottomTrailing) {
-                RifloTheme.OnlineDot()
-                    .offset(x: 3, y: 3)
+        HStack(spacing: 12) {
+            ZStack(alignment: .bottomTrailing) {
+                RifloTheme.IconTile(systemName: device.platformIcon, size: 40)
+                RifloTheme.StatusDot(size: 8)
+                    .offset(x: 2, y: 2)
             }
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(device.name.isEmpty ? "İsimsiz cihaz" : device.name)
-                    .font(.system(size: 15, weight: .semibold))
-                HStack(spacing: 8) {
-                    Text(device.ip)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 7) {
+                    Text(device.name.isEmpty ? "İsimsiz cihaz" : device.name)
+                        .font(.system(size: 13.5, weight: .medium))
+                        .foregroundStyle(RifloTheme.textPrimary)
                     if trusted {
-                        HStack(spacing: 3) {
-                            Image(systemName: "checkmark.shield.fill")
-                                .font(.system(size: 8))
-                            Text("Güvenilen")
-                                .font(.caption2.weight(.semibold))
-                        }
-                        .foregroundStyle(RifloTheme.online)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(RifloTheme.online.opacity(0.14), in: Capsule())
-                        .overlay(Capsule().strokeBorder(RifloTheme.online.opacity(0.3), lineWidth: 0.5))
+                        Text("Güvenilen")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(RifloTheme.online)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(RifloTheme.online.opacity(0.12), in: Capsule())
                     }
                 }
-                .accessibilityIdentifier("riflo-device-ip")
+                Text(device.ip)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(RifloTheme.textTertiary)
+                    .accessibilityIdentifier("riflo-device-ip")
             }
 
             Spacer()
@@ -336,28 +336,13 @@ private struct DeviceCard: View {
                 }
             } label: {
                 Text(trusted ? "Bağlan" : "Eşleştir ve Bağlan")
-                    .font(.callout.weight(.semibold))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.white)
-            .background {
-                Capsule().fill(RifloTheme.accentGradient)
-                    .shadow(color: RifloTheme.accent.opacity(0.45), radius: 6)
-            }
+            .buttonStyle(RifloTheme.PrimaryButtonStyle())
             .accessibilityIdentifier("riflo-device-connect")
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .rifloGlass()
-        .overlay {
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(RifloTheme.accent.opacity(hovering ? 0.45 : 0), lineWidth: 1.5)
-        }
-        .scaleEffect(hovering ? 1.012 : 1)
-        .shadow(color: RifloTheme.accent.opacity(hovering ? 0.18 : 0), radius: 14)
-        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: hovering)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .rifloCard(hovering: hovering)
         .onHover { hovering = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("riflo-device-\(device.peerId)")
@@ -388,7 +373,7 @@ private struct DeviceCard: View {
     }
 }
 
-// MARK: - PIN giriş sheet'i — digit-box görsel dili
+// MARK: - PIN giriş sheet'i — key-cap digit kutuları
 
 private struct PinEntrySheet: View {
     let deviceName: String
@@ -400,42 +385,34 @@ private struct PinEntrySheet: View {
 
     var body: some View {
         VStack(spacing: 18) {
-            ZStack {
-                Circle()
-                    .fill(RifloTheme.accentGradient)
-                    .frame(width: 54, height: 54)
-                    .shadow(color: RifloTheme.accent.opacity(0.5), radius: 10)
-                Image(systemName: "lock.shield.fill")
-                    .font(.system(size: 22))
-                    .foregroundStyle(.white)
-            }
-            .padding(.top, 6)
-
-            VStack(spacing: 4) {
+            VStack(spacing: 5) {
                 Text("\(deviceName) ile eşleştir")
-                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(RifloTheme.textPrimary)
                 Text("Karşı cihazın ekranındaki 6 haneli PIN'i gir")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12))
+                    .foregroundStyle(RifloTheme.textSecondary)
             }
+            .padding(.top, 4)
 
-            // Görsel digit-box göstergesi — girilen haneler kutularda belirir
-            HStack(spacing: 8) {
+            // Key-cap digit kutuları — girilen haneler belirir, aktif kutu accent kenarlıklı
+            HStack(spacing: 7) {
                 ForEach(0..<6, id: \.self) { index in
                     ZStack {
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(.black.opacity(0.22))
+                        RoundedRectangle(cornerRadius: 7)
+                            .fill(RifloTheme.card)
                             .overlay {
-                                RoundedRectangle(cornerRadius: 8)
+                                RoundedRectangle(cornerRadius: 7)
                                     .strokeBorder(
-                                        index < pin.count ? RifloTheme.accent.opacity(0.8) : Color.white.opacity(0.12),
-                                        lineWidth: 1.5
+                                        index == pin.count ? RifloTheme.accent.opacity(0.7) : RifloTheme.hairlineStrong,
+                                        lineWidth: 1
                                     )
                             }
-                            .frame(width: 34, height: 44)
+                            .frame(width: 34, height: 42)
                         if index < pin.count {
                             Text(String(pin[pin.index(pin.startIndex, offsetBy: index)]))
-                                .font(.system(size: 20, weight: .bold, design: .monospaced))
+                                .font(.system(size: 19, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(RifloTheme.textPrimary)
                         }
                     }
                 }
@@ -459,13 +436,14 @@ private struct PinEntrySheet: View {
 
             if rejected {
                 Label("PIN reddedildi — yeniden dene", systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.red)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(RifloTheme.danger)
                     .accessibilityIdentifier("riflo-pin-rejected")
             }
 
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 Button("Vazgeç", action: onCancel)
+                    .buttonStyle(RifloTheme.SecondaryButtonStyle())
                     .keyboardShortcut(.cancelAction)
                 Button {
                     onSubmit()
@@ -477,62 +455,54 @@ private struct PinEntrySheet: View {
                             Text("Eşleştir")
                         }
                     }
-                    .font(.callout.weight(.semibold))
-                    .frame(width: 70, height: 22)
+                    .frame(minWidth: 56)
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.white)
-                .background {
-                    Capsule().fill(RifloTheme.accentGradient)
-                }
+                .buttonStyle(RifloTheme.PrimaryButtonStyle(enabled: pin.count == 6 && !pairing))
                 .keyboardShortcut(.defaultAction)
                 .disabled(pin.count != 6 || pairing)
-                .opacity(pin.count != 6 ? 0.5 : 1)
                 .accessibilityIdentifier("riflo-pin-submit")
             }
         }
-        .padding(26)
-        .frame(width: 340)
+        .padding(24)
+        .frame(width: 320)
     }
 }
 
-// MARK: - Aktif oturum / onay kartları
+// MARK: - Durum kartları — semantik renk yalnızca burada
 
 private struct ActiveSessionCard: View {
     @Environment(AppState.self) private var appState
 
     var body: some View {
         if appState.activeHostSessionCount > 0 {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(Color.red.opacity(0.18))
-                        .frame(width: 38, height: 38)
-                    Image(systemName: "display.trianglebadge.exclamationmark")
-                        .font(.system(size: 15))
-                        .foregroundStyle(.red)
-                }
-                VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 11) {
+                Image(systemName: "display.trianglebadge.exclamationmark")
+                    .font(.system(size: 15))
+                    .foregroundStyle(RifloTheme.danger)
+                VStack(alignment: .leading, spacing: 1) {
                     Text(appState.activeHostSessionCount == 1 ? "Uzak oturum aktif" : "\(appState.activeHostSessionCount) uzak oturum aktif")
-                        .font(.callout.weight(.semibold))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(RifloTheme.textPrimary)
                     Text("Birisi şu anda bu Mac'i izliyor")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(RifloTheme.textSecondary)
                 }
                 Spacer()
-                Button("Tümünü Kes", role: .destructive) {
+                Button("Tümünü Kes") {
                     appState.terminateAllSessions()
                 }
-                .buttonStyle(.bordered)
+                .buttonStyle(RifloTheme.SecondaryButtonStyle())
+                .foregroundStyle(RifloTheme.danger)
                 .accessibilityIdentifier("riflo-terminate-all")
             }
-            .padding(14)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
             .background {
-                RoundedRectangle(cornerRadius: 14)
-                    .fill(Color.red.opacity(0.08))
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(RifloTheme.danger.opacity(0.08))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 14)
-                            .strokeBorder(Color.red.opacity(0.35), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 10)
+                            .strokeBorder(RifloTheme.danger.opacity(0.25), lineWidth: 1)
                     }
             }
         }
@@ -544,74 +514,68 @@ private struct ApprovalCard: View {
 
     var body: some View {
         if let pending = appState.pendingApproval {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(RifloTheme.cta.opacity(0.18))
-                        .frame(width: 38, height: 38)
-                    Image(systemName: "person.crop.circle.badge.questionmark")
-                        .font(.system(size: 15))
-                        .foregroundStyle(RifloTheme.cta)
-                }
-                VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 11) {
+                Image(systemName: "person.crop.circle.badge.questionmark")
+                    .font(.system(size: 15))
+                    .foregroundStyle(RifloTheme.warning)
+                VStack(alignment: .leading, spacing: 1) {
                     Text("Bağlantı isteği")
-                        .font(.callout.weight(.semibold))
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(RifloTheme.textPrimary)
                     Text("\(pending.peerName) bu Mac'e bağlanmak istiyor")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(RifloTheme.textSecondary)
                 }
                 Spacer()
                 Button("Reddet") { appState.resolveApproval(approved: false) }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(RifloTheme.SecondaryButtonStyle())
                 Button("İzin Ver") { appState.resolveApproval(approved: true) }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.green)
+                    .buttonStyle(RifloTheme.PrimaryButtonStyle())
                     .accessibilityIdentifier("riflo-approval-allow")
             }
-            .padding(14)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
             .background {
-                RoundedRectangle(cornerRadius: 14)
-                    .fill(RifloTheme.cta.opacity(0.08))
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(RifloTheme.warning.opacity(0.08))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 14)
-                            .strokeBorder(RifloTheme.cta.opacity(0.35), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 10)
+                            .strokeBorder(RifloTheme.warning.opacity(0.25), lineWidth: 1)
                     }
             }
         }
     }
 }
 
-// MARK: - Bu Mac — host paylaşımı + pairing
+// MARK: - Bu Mac
 
 private struct ThisMacDetail: View {
     @Environment(AppState.self) private var appState
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 24) {
                 PageHeader(title: "Bu Mac", subtitle: "Ekran paylaşımı ve cihaz eşleştirme")
 
                 ActiveSessionCard()
                 ApprovalCard()
 
                 // Paylaşım anahtarı
-                HStack(spacing: 14) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 11)
-                            .fill(appState.hostEnabled ? RifloTheme.accentGradient : LinearGradient(colors: [.gray.opacity(0.4)], startPoint: .top, endPoint: .bottom))
-                            .frame(width: 42, height: 42)
-                        Image(systemName: "display")
-                            .font(.system(size: 17, weight: .medium))
-                            .foregroundStyle(.white)
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 12) {
+                    RifloTheme.IconTile(
+                        systemName: "display",
+                        size: 38,
+                        tint: appState.hostEnabled ? RifloTheme.accent : RifloTheme.textTertiary
+                    )
+                    VStack(alignment: .leading, spacing: 1) {
                         Text("Ekran Paylaşımı")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(RifloTheme.textPrimary)
                         Text(appState.hostEnabled
                              ? "Güvenilen cihazlar bu Mac'e bağlanabilir"
-                             : "Açıldığında güvenilen cihazlar bu Mac'e erişebilir")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                             : "Açıldığında güvenilen cihazlar erişebilir")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(RifloTheme.textSecondary)
                     }
                     Spacer()
                     Toggle("", isOn: Binding(
@@ -623,195 +587,160 @@ private struct ThisMacDetail: View {
                     .tint(RifloTheme.accent)
                     .accessibilityIdentifier("riflo-host-toggle")
                 }
-                .padding(16)
-                .rifloGlass()
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .rifloCard()
 
                 if let error = appState.hostError {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.red)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(RifloTheme.danger)
                         .lineLimit(3)
                 }
 
-                // Eşleştirme — hero panel
-                if let pin = appState.pairingPin {
-                    pairingHero(pin: pin)
-                } else {
-                    pairingIdle
+                // Eşleştirme
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionLabel("Yeni Cihaz Eşleştir")
+                    if let pin = appState.pairingPin {
+                        pairingActive(pin: pin)
+                    } else {
+                        pairingIdle
+                    }
                 }
 
                 // Kimlik
                 VStack(alignment: .leading, spacing: 10) {
-                    Label("Bu Mac'in Kimliği", systemImage: "person.text.rectangle")
-                        .font(.headline)
-                    Text("Uzak ağdan bağlanmak isteyenler bu kimliği kullanır")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    HStack(spacing: 8) {
-                        Text(appState.hostPeerId.isEmpty ? "—" : appState.hostPeerId)
-                            .font(.system(.caption, design: .monospaced))
-                            .textSelection(.enabled)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background {
-                                RoundedRectangle(cornerRadius: 8)
-                                    .fill(.black.opacity(0.18))
+                    SectionLabel("Bu Mac'in Kimliği")
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Uzak ağdan bağlanmak isteyenler bu kimliği kullanır")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(RifloTheme.textSecondary)
+                        HStack(spacing: 8) {
+                            Text(appState.hostPeerId.isEmpty ? "—" : appState.hostPeerId)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundStyle(RifloTheme.textPrimary)
+                                .textSelection(.enabled)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background {
+                                    RoundedRectangle(cornerRadius: 7)
+                                        .fill(RifloTheme.canvas)
+                                        .overlay {
+                                            RoundedRectangle(cornerRadius: 7)
+                                                .strokeBorder(RifloTheme.hairline, lineWidth: 1)
+                                        }
+                                }
+                            Button {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(appState.hostPeerId, forType: .string)
+                            } label: {
+                                Image(systemName: "doc.on.doc")
+                                    .font(.system(size: 12))
                             }
-                        Button {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(appState.hostPeerId, forType: .string)
-                        } label: {
-                            Image(systemName: "doc.on.doc")
-                                .font(.callout)
-                                .padding(8)
+                            .buttonStyle(RifloTheme.SecondaryButtonStyle())
+                            .help("Kopyala")
+                            .disabled(appState.hostPeerId.isEmpty)
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(RifloTheme.accent)
-                        .background {
-                            RoundedRectangle(cornerRadius: 8)
-                                .fill(RifloTheme.accent.opacity(0.14))
-                        }
-                        .help("Kopyala")
-                        .disabled(appState.hostPeerId.isEmpty)
                     }
+                    .padding(14)
+                    .rifloCard()
                 }
-                .padding(16)
-                .rifloGlass()
             }
-            .padding(26)
+            .padding(28)
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    // Eşleştirme aktif — QR + digit-box PIN hero paneli
-    private func pairingHero(pin: String) -> some View {
-        HStack(alignment: .center, spacing: 24) {
+    // Eşleştirme aktif — QR + key-cap PIN; bilgi kendisi görsel, dekorasyona gerek yok
+    private func pairingActive(pin: String) -> some View {
+        HStack(alignment: .center, spacing: 22) {
             if let payload = appState.pairingQrPayload, let qr = Self.qrImage(from: payload) {
                 Image(nsImage: qr)
                     .resizable()
                     .interpolation(.none)
-                    .frame(width: 132, height: 132)
-                    .padding(10)
+                    .frame(width: 124, height: 124)
+                    .padding(9)
                     .background(Color.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
-                    .shadow(color: RifloTheme.cyan.opacity(0.35), radius: 12)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10)
+                            .strokeBorder(RifloTheme.hairlineStrong, lineWidth: 1)
+                    }
                     .accessibilityIdentifier("riflo-pairing-qr")
             }
-            VStack(alignment: .leading, spacing: 10) {
-                Text("iOS uygulamasıyla QR'ı tara")
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.9))
-                Text("ya da PIN'i gir")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.65))
+            VStack(alignment: .leading, spacing: 9) {
+                Text("iOS uygulamasıyla QR'ı tara ya da PIN'i gir")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(RifloTheme.textSecondary)
 
-                // digit-box PIN — her hane glass kutuda
                 HStack(spacing: 6) {
                     ForEach(0..<6, id: \.self) { index in
                         Text(String(pin[pin.index(pin.startIndex, offsetBy: index)]))
-                            .font(.system(size: 24, weight: .bold, design: .monospaced))
-                            .foregroundStyle(.white)
-                            .frame(width: 34, height: 44)
+                            .font(.system(size: 20, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(RifloTheme.textPrimary)
+                            .frame(width: 32, height: 40)
                             .background {
-                                RoundedRectangle(cornerRadius: 9)
-                                    .fill(.white.opacity(0.12))
+                                RoundedRectangle(cornerRadius: 7)
+                                    .fill(RifloTheme.canvas)
                                     .overlay {
-                                        RoundedRectangle(cornerRadius: 9)
-                                            .strokeBorder(.white.opacity(0.3), lineWidth: 1)
+                                        RoundedRectangle(cornerRadius: 7)
+                                            .strokeBorder(RifloTheme.hairlineStrong, lineWidth: 1)
                                     }
                             }
                     }
                 }
                 .accessibilityIdentifier("riflo-pin-display")
 
-                Text("2 dakika geçerli · tek kullanımlık")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.6))
-                Button("İptal Et") {
-                    appState.togglePairing()
-                }
-                .buttonStyle(.plain)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.9))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .background {
-                    Capsule().fill(.white.opacity(0.14))
-                        .overlay(Capsule().strokeBorder(.white.opacity(0.25), lineWidth: 0.5))
+                HStack(spacing: 12) {
+                    Text("2 dakika geçerli · tek kullanımlık")
+                        .font(.system(size: 11))
+                        .foregroundStyle(RifloTheme.textTertiary)
+                    Button("İptal Et") {
+                        appState.togglePairing()
+                    }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(RifloTheme.accent)
+                    .buttonStyle(.plain)
                 }
             }
             Spacer()
-        }
-        .padding(18)
-        .background {
-            RoundedRectangle(cornerRadius: 16)
-                .fill(LinearGradient(
-                    colors: [
-                        Color(red: 0.043, green: 0.380, blue: 0.361),
-                        Color(red: 0.024, green: 0.235, blue: 0.271),
-                    ],
-                    startPoint: .topLeading, endPoint: .bottomTrailing
-                ))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 16)
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [RifloTheme.cyan.opacity(0.5), RifloTheme.accent.opacity(0.15)],
-                                startPoint: .topLeading, endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 1.5
-                        )
-                }
-        }
-        .shadow(color: RifloTheme.accent.opacity(0.25), radius: 18, y: 6)
-    }
-
-    // Eşleştirme kapalı — davet kartı
-    private var pairingIdle: some View {
-        HStack(spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 11)
-                    .fill(RifloTheme.cta.opacity(0.16))
-                    .frame(width: 42, height: 42)
-                Image(systemName: "qrcode")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(RifloTheme.cta)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Yeni Cihaz Eşleştir")
-                    .font(.system(size: 15, weight: .semibold))
-                Text(appState.hostEnabled
-                     ? "QR ya da PIN ile güvenli eşleştirme başlat"
-                     : "Eşleştirme için önce ekran paylaşımını aç")
-                    .font(.caption)
-                    .foregroundStyle(appState.hostEnabled ? .secondary : RifloTheme.cta)
-            }
-            Spacer()
-            Button {
-                appState.togglePairing()
-            } label: {
-                Text("Eşleştirme Başlat")
-                    .font(.callout.weight(.semibold))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.white)
-            .background {
-                Capsule().fill(LinearGradient(
-                    colors: [RifloTheme.cta, Color(red: 0.918, green: 0.345, blue: 0.047)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing
-                ))
-                .shadow(color: RifloTheme.cta.opacity(0.45), radius: 6)
-            }
-            .disabled(!appState.hostEnabled)
-            .opacity(appState.hostEnabled ? 1 : 0.5)
-            .accessibilityIdentifier("riflo-start-pairing")
         }
         .padding(16)
-        .rifloGlass()
+        .rifloCard()
+    }
+
+    private var pairingIdle: some View {
+        HStack(spacing: 12) {
+            RifloTheme.IconTile(systemName: "qrcode", size: 38)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("QR ya da PIN ile güvenli eşleştirme")
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(RifloTheme.textPrimary)
+                if !appState.hostEnabled {
+                    Text("Eşleştirme için önce ekran paylaşımını aç")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(RifloTheme.warning)
+                } else {
+                    Text("Yeni bir cihazın bu Mac'e erişmesine izin ver")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(RifloTheme.textSecondary)
+                }
+            }
+            Spacer()
+            Button("Eşleştirme Başlat") {
+                appState.togglePairing()
+            }
+            .buttonStyle(RifloTheme.PrimaryButtonStyle(enabled: appState.hostEnabled))
+            .disabled(!appState.hostEnabled)
+            .accessibilityIdentifier("riflo-start-pairing")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .rifloCard()
     }
 
     private static func qrImage(from payload: String) -> NSImage? {
@@ -834,117 +763,107 @@ private struct TrustedDetail: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 24) {
                 PageHeader(title: "Güvenilen Cihazlar", subtitle: "Bu Mac'e bağlanma yetkisi olan cihazlar")
 
                 if appState.trustedPeers.isEmpty {
-                    VStack(spacing: 14) {
-                        ZStack {
-                            Circle()
-                                .fill(RifloTheme.accent.opacity(0.12))
-                                .frame(width: 64, height: 64)
-                            Image(systemName: "lock.shield")
-                                .font(.system(size: 26))
-                                .foregroundStyle(RifloTheme.accent)
-                        }
-                        VStack(spacing: 4) {
-                            Text("Henüz güvenilen cihaz yok")
-                                .font(.callout.weight(.semibold))
-                            Text("Bir cihazla eşleştirme yaptığında burada listelenir")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 44)
-                    .rifloGlass()
+                    emptyState
                 } else {
-                    Text("Erişimi istediğin zaman kaldırabilirsin — kaldırılan cihaz anında bağlantısı kesilir")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-
-                    ForEach(appState.trustedPeers) { peer in
-                        HStack(spacing: 12) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 10)
-                                    .fill(RifloTheme.online.opacity(0.14))
-                                    .frame(width: 40, height: 40)
-                                Image(systemName: "checkmark.shield.fill")
-                                    .font(.system(size: 16))
-                                    .foregroundStyle(RifloTheme.online)
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(peer.name.isEmpty ? "İsimsiz cihaz" : peer.name)
-                                    .font(.system(size: 14, weight: .semibold))
-                                Text(String(peer.id.prefix(20)) + "…")
-                                    .font(.system(.caption2, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                if let lastUsed = peer.lastUsed {
-                                    Text("Son kullanım: " + lastUsed.formatted(date: .abbreviated, time: .shortened))
-                                        .font(.caption2)
-                                        .foregroundStyle(.tertiary)
-                                }
-                            }
-                            Spacer()
-                            if RifloHostHandle.cachedWolMac(peerId: peer.id) != nil {
-                                Button {
-                                    appState.wakeDevice(peerId: peer.id)
-                                } label: {
-                                    Image(systemName: "bolt.fill")
-                                        .font(.callout)
-                                        .foregroundStyle(RifloTheme.cta)
-                                        .padding(8)
-                                        .background {
-                                            Circle().fill(RifloTheme.cta.opacity(0.14))
-                                        }
-                                }
-                                .buttonStyle(.plain)
-                                .help("Wake-on-LAN ile uyandır")
-                            }
-                            Button(role: .destructive) {
-                                appState.revokeTrustedPeer(peer.id)
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.callout.weight(.semibold))
-                                    .foregroundStyle(.red.opacity(0.9))
-                                    .padding(8)
-                                    .background {
-                                        Circle().fill(Color.red.opacity(0.12))
-                                    }
-                            }
-                            .buttonStyle(.plain)
-                            .help("Erişimi kaldır")
-                            .accessibilityIdentifier("riflo-revoke-\(peer.id.prefix(8))")
+                    VStack(spacing: 8) {
+                        ForEach(appState.trustedPeers) { peer in
+                            trustedRow(peer)
                         }
-                        .padding(14)
-                        .rifloGlass()
                     }
                 }
             }
-            .padding(26)
+            .padding(28)
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .onAppear { appState.refreshTrustedPeers() }
     }
+
+    private var emptyState: some View {
+        VStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill(RifloTheme.card)
+                    .overlay(Circle().strokeBorder(RifloTheme.hairlineStrong, lineWidth: 1))
+                    .frame(width: 52, height: 52)
+                Image(systemName: "lock.shield")
+                    .font(.system(size: 20))
+                    .foregroundStyle(RifloTheme.textTertiary)
+            }
+            Text("Henüz güvenilen cihaz yok")
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(RifloTheme.textPrimary)
+            Text("Bir cihazla eşleştirme yaptığında burada listelenir")
+                .font(.system(size: 12))
+                .foregroundStyle(RifloTheme.textSecondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 44)
+    }
+
+    private func trustedRow(_ peer: TrustedPeer) -> some View {
+        HStack(spacing: 12) {
+            RifloTheme.IconTile(systemName: "checkmark.shield", size: 38, tint: RifloTheme.online)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(peer.name.isEmpty ? "İsimsiz cihaz" : peer.name)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(RifloTheme.textPrimary)
+                HStack(spacing: 8) {
+                    Text(String(peer.id.prefix(16)) + "…")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(RifloTheme.textTertiary)
+                    if let lastUsed = peer.lastUsed {
+                        Text("· " + lastUsed.formatted(date: .abbreviated, time: .shortened))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(RifloTheme.textTertiary)
+                    }
+                }
+            }
+            Spacer()
+            if RifloHostHandle.cachedWolMac(peerId: peer.id) != nil {
+                Button {
+                    appState.wakeDevice(peerId: peer.id)
+                } label: {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 11))
+                }
+                .buttonStyle(RifloTheme.SecondaryButtonStyle())
+                .help("Wake-on-LAN ile uyandır")
+            }
+            Button {
+                appState.revokeTrustedPeer(peer.id)
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .buttonStyle(RifloTheme.SecondaryButtonStyle())
+            .help("Erişimi kaldır")
+            .accessibilityIdentifier("riflo-revoke-\(peer.id.prefix(8))")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .rifloCard()
+    }
 }
 
-// MARK: - Ayarlar
+// MARK: - Ayarlar — gruplu kart satırları
 
 private struct SettingsDetail: View {
     @Environment(AppState.self) private var appState
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
+            VStack(alignment: .leading, spacing: 24) {
                 PageHeader(title: "Ayarlar", subtitle: "Güvenlik ve ağ davranışı")
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("GÜVENLİK")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 4)
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionLabel("Güvenlik")
                     VStack(spacing: 0) {
                         settingsRow(
-                            icon: "checkmark.bubble", color: RifloTheme.cta,
                             title: "Her bağlantıda onay iste",
                             subtitle: "Güvenilen cihazlar bile her bağlantıda onay bekler",
                             isOn: Binding(
@@ -952,9 +871,8 @@ private struct SettingsDetail: View {
                                 set: { _ in appState.toggleRequireApproval() }
                             )
                         )
-                        Divider().opacity(0.15).padding(.leading, 52)
+                        rowDivider
                         settingsRow(
-                            icon: "lock.display", color: RifloTheme.accent,
                             title: "Son oturum bitince ekranı kilitle",
                             subtitle: "Uzak oturum kapandığında Mac otomatik kilitlenir",
                             isOn: Binding(
@@ -963,17 +881,13 @@ private struct SettingsDetail: View {
                             )
                         )
                     }
-                    .rifloGlass()
+                    .rifloCard()
                 }
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("AĞ")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 4)
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionLabel("Ağ")
                     VStack(spacing: 0) {
                         settingsRow(
-                            icon: "network", color: Color(red: 0.478, green: 0.545, blue: 0.976),
                             title: "Yalnızca yerel ağ",
                             subtitle: "İnternet üzerinden bağlantı kurulamaz; yalnızca LAN",
                             isOn: Binding(
@@ -982,29 +896,31 @@ private struct SettingsDetail: View {
                             )
                         )
                     }
-                    .rifloGlass()
+                    .rifloCard()
                 }
             }
-            .padding(26)
+            .padding(28)
+            .frame(maxWidth: 640)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private func settingsRow(icon: String, color: Color, title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 9)
-                    .fill(color.opacity(0.16))
-                    .frame(width: 34, height: 34)
-                Image(systemName: icon)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(color)
-            }
-            VStack(alignment: .leading, spacing: 2) {
+    private var rowDivider: some View {
+        Rectangle()
+            .fill(RifloTheme.hairline)
+            .frame(height: 1)
+            .padding(.leading, 14)
+    }
+
+    private func settingsRow(title: String, subtitle: String, isOn: Binding<Bool>) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(RifloTheme.textPrimary)
                 Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(RifloTheme.textSecondary)
             }
             Spacer()
             Toggle("", isOn: isOn)
@@ -1013,6 +929,6 @@ private struct SettingsDetail: View {
                 .tint(RifloTheme.accent)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.vertical, 11)
     }
 }
