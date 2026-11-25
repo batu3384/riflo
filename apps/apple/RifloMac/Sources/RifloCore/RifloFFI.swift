@@ -53,7 +53,7 @@ public final class RifloRuntime: @unchecked Sendable {
     }
 }
 
-public final class RifloHostHandle {
+public final class RifloHostHandle: @unchecked Sendable {
     var handle: OpaquePointer?
 
     public init() throws {
@@ -96,7 +96,7 @@ public final class RifloHostHandle {
     }
 }
 
-public final class RifloClientHandle {
+public final class RifloClientHandle: @unchecked Sendable {
     var handle: OpaquePointer?
 
     public init() throws {

@@ -66,6 +66,7 @@ final class ClientSessionController {
     private let decoder = DecodeEngine()
     private let sessionBox = SessionBox()
     private let rendererStorage = RendererStorage()
+    fileprivate var clipboardSync: ClipboardSync?
     private var connectThread: Thread?
     private var telemetryTask: Task<Void, Never>?
     private var stopped = false
@@ -96,12 +97,20 @@ final class ClientSessionController {
                 client: client,
                 device: device,
                 decoder: decoderRef,
-                box: box
-            ) { _ in
+                box: box,
+                weakBox: weakBox
+            ) { session in
                 Task { @MainActor in
                     guard let controller = weakBox.controller else { return }
                     controller.connected = true
                     controller.startTelemetry()
+                    let sync = ClipboardSync { text in
+                        Task.detached {
+                            try? session.sendClipboardText(text)
+                        }
+                    }
+                    controller.clipboardSync = sync
+                    sync.start()
                 }
             } onError: { error in
                 Task { @MainActor in
@@ -120,6 +129,7 @@ final class ClientSessionController {
         device: DiscoveredDevice,
         decoder: DecodeEngine,
         box: SessionBox,
+        weakBox: WeakControllerBox,
         onConnected: @escaping @Sendable (RifloSession) -> Void,
         onError: @escaping @Sendable (any Error) -> Void
     ) {
@@ -137,7 +147,12 @@ final class ClientSessionController {
                         decoder.decode(accessUnit: data, presentationTimeNs: pts)
                     }
                 },
-                onCursor: { _ in }
+                onCursor: { _ in },
+                onClipboard: { text in
+                    Task { @MainActor in
+                        weakBox.controller?.clipboardSync?.applyRemote(text)
+                    }
+                }
             )
             box.set(session)
             onConnected(session)
@@ -211,6 +226,8 @@ final class ClientSessionController {
         guard !stopped else { return }
         stopped = true
         telemetryTask?.cancel()
+        clipboardSync?.stop()
+        clipboardSync = nil
         sessionBox.close()
         decoder.stop()
     }

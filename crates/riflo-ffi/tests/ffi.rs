@@ -24,6 +24,14 @@ extern "C" fn on_keyframe(_user: *mut core::ffi::c_void) {
 extern "C" fn on_bitrate(_user: *mut core::ffi::c_void, _bitrate: u32) {}
 extern "C" fn on_fps(_user: *mut core::ffi::c_void, _fps: u16) {}
 
+static CLIPBOARD_LEN: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" fn on_clipboard(_user: *mut core::ffi::c_void, kind: i32, _data: *const u8, len: usize) {
+    if kind == 1 {
+        CLIPBOARD_LEN.store(len, Ordering::SeqCst);
+    }
+}
+
 extern "C" fn on_input(_user: *mut core::ffi::c_void, kind: i32, a: i32, _b: i32, _c: i64) {
     INPUT_KIND.store(kind as u32, Ordering::SeqCst);
     INPUT_A.store(a as u32, Ordering::SeqCst);
@@ -88,6 +96,8 @@ fn ffi_host_client_video_and_input_roundtrip() {
                 callbacks,
                 Some(on_input),
                 std::ptr::null_mut(),
+                Some(on_clipboard),
+                std::ptr::null_mut(),
                 &mut session,
             )
         };
@@ -113,6 +123,8 @@ fn ffi_host_client_video_and_input_roundtrip() {
             port,
             host_peer_c.as_ptr(),
             Some(on_frame),
+            std::ptr::null_mut(),
+            None,
             std::ptr::null_mut(),
             None,
             std::ptr::null_mut(),
@@ -173,6 +185,21 @@ fn ffi_host_client_video_and_input_roundtrip() {
     assert!(
         KEYFRAME_REQUESTS.load(Ordering::SeqCst) >= 1,
         "keyframe request must reach host encoder callback"
+    );
+
+    let clip = std::ffi::CString::new("pano-testi").expect("cstring");
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_session_send_clipboard_text(client_session, clip.as_ptr()) },
+        0
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while CLIPBOARD_LEN.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        CLIPBOARD_LEN.load(Ordering::SeqCst),
+        "pano-testi".len(),
+        "clipboard text must reach host through ffi"
     );
 
     let mut rtt = 0_u32;

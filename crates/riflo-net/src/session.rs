@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 use bytes::{Bytes, BytesMut};
 use riflo_core::{AbrConfig, AbrController, CompletedFrame, ReassemblerConfig};
 use riflo_protocol::{
-    Codec, ControlMessage, InputMessage, StreamKind, decode_input_message, encode_input_frame,
+    ClipboardMessage, Codec, ControlMessage, InputMessage, StreamKind, decode_clipboard_message,
+    decode_input_message, encode_clipboard_frame, encode_input_frame,
 };
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio::task::JoinHandle;
@@ -18,12 +19,14 @@ use crate::{
 pub const CONTROL_STREAM_INTERVAL_MS: u64 = 150;
 pub type SharedControlSend = Arc<AsyncMutex<iroh::endpoint::SendStream>>;
 pub type FrameCallback = Box<dyn FnMut(CompletedFrame, &[u8]) + Send>;
+pub type ClipboardCallback = Box<dyn FnMut(ClipboardMessage) + Send>;
 pub type InputCallback = Box<dyn FnMut(InputMessage) + Send>;
 
 pub struct HostSession {
     connection: RifloConnection,
     media_sender: Mutex<MediaSender>,
     input_send: AsyncMutex<iroh::endpoint::SendStream>,
+    clipboard_send: AsyncMutex<iroh::endpoint::SendStream>,
     control_send: SharedControlSend,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -33,6 +36,7 @@ impl HostSession {
         connection: RifloConnection,
         encoder: Arc<dyn EncoderControl>,
         input_callback: InputCallback,
+        clipboard_callback: ClipboardCallback,
         fragment_payload: usize,
     ) -> Result<Self> {
         let (control_kind, control_send, mut control_recv) = connection.accept_bi_stream().await?;
@@ -45,6 +49,13 @@ impl HostSession {
         if input_kind != StreamKind::Input {
             return Err(NetError::StreamOpen(
                 "expected input stream second".to_string(),
+            ));
+        }
+        let (clipboard_kind, clipboard_send, mut clipboard_recv) =
+            connection.accept_bi_stream().await?;
+        if clipboard_kind != StreamKind::Clipboard {
+            return Err(NetError::StreamOpen(
+                "expected clipboard stream third".to_string(),
             ));
         }
         let control_send: SharedControlSend = Arc::new(AsyncMutex::new(control_send));
@@ -94,13 +105,37 @@ impl HostSession {
             }
         }));
 
+        tasks.push(tokio::spawn(async move {
+            let mut clipboard_callback = clipboard_callback;
+            let mut scratch = Vec::new();
+            loop {
+                let header = match read_frame_into(&mut clipboard_recv, &mut scratch).await {
+                    Ok(header) => header,
+                    Err(_) => break,
+                };
+                if let Ok(message) =
+                    decode_clipboard_message(header.message_type, &scratch[..header.payload_len])
+                {
+                    clipboard_callback(message);
+                }
+            }
+        }));
+
         Ok(Self {
             connection,
             media_sender: Mutex::new(MediaSender::new(fragment_payload)?),
             input_send: AsyncMutex::new(input_send),
+            clipboard_send: AsyncMutex::new(clipboard_send),
             control_send,
             tasks,
         })
+    }
+
+    pub async fn send_clipboard(&self, message: &ClipboardMessage) -> Result<()> {
+        let mut wire = BytesMut::new();
+        encode_clipboard_frame(message, &mut wire)?;
+        let mut guard = self.clipboard_send.lock().await;
+        write_encoded_frame(&mut guard, &wire).await
     }
 
     pub fn send_video_frame(
@@ -151,6 +186,7 @@ impl HostSession {
 pub struct ClientSession {
     connection: RifloConnection,
     input_send: AsyncMutex<iroh::endpoint::SendStream>,
+    clipboard_send: AsyncMutex<iroh::endpoint::SendStream>,
     control_send: SharedControlSend,
     tasks: Vec<JoinHandle<()>>,
 }
@@ -162,10 +198,13 @@ impl ClientSession {
         mut video_rx: mpsc::Receiver<Bytes>,
         mut frame_callback: FrameCallback,
         cursor_callback: InputCallback,
+        clipboard_callback: ClipboardCallback,
         reassembler_config: ReassemblerConfig,
     ) -> Result<Self> {
         let (control_send, _control_recv) = connection.open_bi_stream(StreamKind::Control).await?;
         let (input_send, mut input_recv) = connection.open_bi_stream(StreamKind::Input).await?;
+        let (clipboard_send, mut clipboard_recv) =
+            connection.open_bi_stream(StreamKind::Clipboard).await?;
         let control_send: SharedControlSend = Arc::new(AsyncMutex::new(control_send));
 
         let mut tasks = Vec::new();
@@ -243,12 +282,35 @@ impl ClientSession {
                 }
             }
         }));
+        tasks.push(tokio::spawn(async move {
+            let mut clipboard_callback = clipboard_callback;
+            let mut scratch = Vec::new();
+            loop {
+                let header = match read_frame_into(&mut clipboard_recv, &mut scratch).await {
+                    Ok(header) => header,
+                    Err(_) => break,
+                };
+                if let Ok(message) =
+                    decode_clipboard_message(header.message_type, &scratch[..header.payload_len])
+                {
+                    clipboard_callback(message);
+                }
+            }
+        }));
         Ok(Self {
             connection,
             input_send: AsyncMutex::new(input_send),
+            clipboard_send: AsyncMutex::new(clipboard_send),
             control_send,
             tasks,
         })
+    }
+
+    pub async fn send_clipboard(&self, message: &ClipboardMessage) -> Result<()> {
+        let mut wire = BytesMut::new();
+        encode_clipboard_frame(message, &mut wire)?;
+        let mut guard = self.clipboard_send.lock().await;
+        write_encoded_frame(&mut guard, &wire).await
     }
 
     pub async fn send_input(&self, message: InputMessage) -> Result<()> {

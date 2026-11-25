@@ -12,6 +12,7 @@ final class HostController: NSObject, @unchecked Sendable {
     private let injector = InputInjector()
     private var acceptThread: Thread?
     private var session: RifloSession?
+    private var clipboardSync: ClipboardSync?
     private var running = false
     private let lock = NSLock()
     private weak var appState: AppState?
@@ -56,11 +57,22 @@ final class HostController: NSObject, @unchecked Sendable {
                     onFps: { _ in },
                     onInput: { [weak self] event in
                         self?.injectInput(event)
+                    },
+                    onClipboard: { [weak self] text in
+                        self?.clipboardSync?.applyRemote(text)
                     }
                 )
                 lock.lock()
                 self.session = session
                 lock.unlock()
+                let sync = ClipboardSync { [weak session] text in
+                    guard let session else { return }
+                    Task.detached {
+                        try? session.sendClipboardText(text)
+                    }
+                }
+                self.clipboardSync = sync
+                sync.start()
                 startMediaPipeline()
                 return
             } catch {
@@ -133,6 +145,8 @@ final class HostController: NSObject, @unchecked Sendable {
 
     func stop() {
         running = false
+        clipboardSync?.stop()
+        clipboardSync = nil
         session?.close()
         session = nil
         let capture = self.capture

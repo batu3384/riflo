@@ -74,6 +74,24 @@ impl EncoderControl for FfiEncoderControl {
 
 type FrameCallback = extern "C" fn(*mut core::ffi::c_void, u64, bool, *const u8, usize);
 type InputCallbackFfi = extern "C" fn(*mut core::ffi::c_void, i32, i32, i32, i64);
+type ClipboardCallbackFfi = extern "C" fn(*mut core::ffi::c_void, i32, *const u8, usize);
+
+fn clipboard_cb(
+    callback: Option<ClipboardCallbackFfi>,
+    user_data: UserData,
+) -> riflo_net::ClipboardCallback {
+    Box::new(move |message| {
+        let Some(callback) = callback else { return };
+        match &message {
+            riflo_protocol::ClipboardMessage::Text(text) => {
+                callback(user_data.ptr(), 1, text.as_ptr(), text.len());
+            }
+            riflo_protocol::ClipboardMessage::ImagePng(data) => {
+                callback(user_data.ptr(), 2, data.as_ptr(), data.len());
+            }
+        }
+    })
+}
 
 #[repr(C)]
 pub struct RifloEncoderCallbacks {
@@ -333,6 +351,8 @@ pub unsafe extern "C" fn riflo_host_accept(
     encoder_callbacks: RifloEncoderCallbacks,
     input_callback: Option<InputCallbackFfi>,
     input_user_data: *mut core::ffi::c_void,
+    clipboard_callback: Option<ClipboardCallbackFfi>,
+    clipboard_user_data: *mut core::ffi::c_void,
     out_session: *mut *mut RifloSession,
 ) -> i32 {
     if host.is_null() || out_session.is_null() {
@@ -359,7 +379,8 @@ pub unsafe extern "C" fn riflo_host_accept(
     });
     let result = runtime().block_on(async {
         let connection = unsafe { (*host).endpoint.accept() }.await.ok()?;
-        let session = HostSession::new(connection, encoder, input_cb, 1100)
+        let clipboard_cb = clipboard_cb(clipboard_callback, UserData(clipboard_user_data));
+        let session = HostSession::new(connection, encoder, input_cb, clipboard_cb, 1100)
             .await
             .ok()?;
         let (video_tx, _video_rx) = mpsc::channel(VIDEO_CHANNEL_CAPACITY);
@@ -397,6 +418,8 @@ pub unsafe extern "C" fn riflo_client_connect(
     frame_user_data: *mut core::ffi::c_void,
     cursor_callback: Option<InputCallbackFfi>,
     cursor_user_data: *mut core::ffi::c_void,
+    clipboard_callback: Option<ClipboardCallbackFfi>,
+    clipboard_user_data: *mut core::ffi::c_void,
     out_session: *mut *mut RifloSession,
 ) -> i32 {
     if client.is_null() || out_session.is_null() {
@@ -447,12 +470,14 @@ pub unsafe extern "C" fn riflo_client_connect(
             video_tx,
             audio_tx,
         ));
+        let clipboard_cb = clipboard_cb(clipboard_callback, UserData(clipboard_user_data));
         let session = ClientSession::new(
             connection,
             Arc::clone(&dispatcher),
             video_rx,
             frame_cb,
             cursor_cb,
+            clipboard_cb,
             ReassemblerConfig::default(),
         )
         .await
@@ -699,6 +724,36 @@ pub unsafe extern "C" fn riflo_session_close(session: *mut RifloSession) {
     }
 }
 
+/// Sends clipboard text on an established session.
+/// # Safety
+/// Requires a valid session handle; `text` must be a valid null-terminated UTF-8 string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn riflo_session_send_clipboard_text(
+    session: *mut RifloSession,
+    text: *const c_char,
+) -> i32 {
+    if session.is_null() {
+        return -1;
+    }
+    let Some(text) = (unsafe { c_str(text) }) else {
+        return -1;
+    };
+    let message = riflo_protocol::ClipboardMessage::Text(text.to_owned());
+    let guard = match unsafe { (*session).kind.lock() } {
+        Ok(guard) => guard,
+        Err(_) => return -2,
+    };
+    let result = match guard.as_ref() {
+        Some(SessionKind::Host(host)) => runtime().block_on(host.send_clipboard(&message)),
+        Some(SessionKind::Client(client)) => runtime().block_on(client.send_clipboard(&message)),
+        None => return -4,
+    };
+    match result {
+        Ok(()) => 0,
+        Err(_) => -3,
+    }
+}
+
 type DiscoveryCallbackFfi =
     extern "C" fn(*mut core::ffi::c_void, *const c_char, *const c_char, *const c_char, u16);
 
@@ -761,9 +816,8 @@ pub unsafe extern "C" fn riflo_discovery_start(
         let task = tokio::spawn(async move {
             while let Ok(peer) = browser.next_peer().await {
                 let id = std::ffi::CString::new(peer.peer_id.to_string()).unwrap_or_default();
-                let name =
-                    std::ffi::CString::new(peer.device_name.clone().unwrap_or_default())
-                        .unwrap_or_default();
+                let name = std::ffi::CString::new(peer.device_name.clone().unwrap_or_default())
+                    .unwrap_or_default();
                 let (ip, port) = peer
                     .direct_addrs
                     .first()

@@ -1,7 +1,7 @@
 import CRiflo
 import Foundation
 
-public final class RifloSession {
+public final class RifloSession: @unchecked Sendable {
     var handle: OpaquePointer?
     var retainedContext: UnsafeMutableRawPointer?
 
@@ -28,6 +28,12 @@ public final class RifloSession {
             try require(riflo_session_send_scroll(handle, dx, dy))
         case .cursorPosition, .cursorShape:
             break
+        }
+    }
+
+    public func sendClipboardText(_ text: String) throws {
+        try text.withCString { cstr in
+            try require(riflo_session_send_clipboard_text(handle, cstr))
         }
     }
 
@@ -61,6 +67,7 @@ final class HostAcceptContext {
     var onBitrate: (UInt32) -> Void = { _ in }
     var onFps: (UInt16) -> Void = { _ in }
     var onInput: (InputEvent) -> Void = { _ in }
+    var onClipboard: (String) -> Void = { _ in }
 }
 
 private func inputEventFrom(kind: Int32, a: Int32, b: Int32, c: Int64) -> InputEvent? {
@@ -100,18 +107,38 @@ private let hostInputCallback: @convention(c) (UnsafeMutableRawPointer?, Int32, 
     context.onInput(event)
 }
 
+private let hostClipboardCallback: @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<UInt8>?, UInt) -> Void = { userData, kind, data, len in
+    guard kind == 1, let userData, let data, len > 0 else { return }
+    let context = Unmanaged<HostAcceptContext>.fromOpaque(userData).takeUnretainedValue()
+    let bytes = UnsafeBufferPointer(start: data, count: Int(len))
+    if let text = String(bytes: bytes, encoding: .utf8) {
+        context.onClipboard(text)
+    }
+}
+
+private let clientClipboardCallback: @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<UInt8>?, UInt) -> Void = { userData, kind, data, len in
+    guard kind == 1, let userData, let data, len > 0 else { return }
+    let context = Unmanaged<ClientConnectContext>.fromOpaque(userData).takeUnretainedValue()
+    let bytes = UnsafeBufferPointer(start: data, count: Int(len))
+    if let text = String(bytes: bytes, encoding: .utf8) {
+        context.onClipboard(text)
+    }
+}
+
 extension RifloHostHandle {
     public func acceptSession(
         onKeyframeRequest: @escaping () -> Void,
         onBitrate: @escaping (UInt32) -> Void,
         onFps: @escaping (UInt16) -> Void,
-        onInput: @escaping (InputEvent) -> Void
+        onInput: @escaping (InputEvent) -> Void,
+        onClipboard: @escaping (String) -> Void = { _ in }
     ) throws -> RifloSession {
         let context = HostAcceptContext()
         context.onKeyframeRequest = onKeyframeRequest
         context.onBitrate = onBitrate
         context.onFps = onFps
         context.onInput = onInput
+        context.onClipboard = onClipboard
         let opaque = Unmanaged.passRetained(context).toOpaque()
 
         var callbacks = RifloEncoderCallbacks()
@@ -121,7 +148,7 @@ extension RifloHostHandle {
         callbacks.on_fps = hostFpsCallback
 
         var session: OpaquePointer?
-        let status = riflo_host_accept(handle, callbacks, hostInputCallback, opaque, &session)
+        let status = riflo_host_accept(handle, callbacks, hostInputCallback, opaque, hostClipboardCallback, opaque, &session)
         if status != 0 {
             Unmanaged<HostAcceptContext>.fromOpaque(opaque).release()
             throw RifloError(status: status)
@@ -133,6 +160,7 @@ extension RifloHostHandle {
 final class ClientConnectContext {
     var onFrame: (UInt64, Bool, UnsafeRawBufferPointer) -> Void = { _, _, _ in }
     var onCursor: (InputEvent) -> Void = { _ in }
+    var onClipboard: (String) -> Void = { _ in }
 }
 
 private let clientFrameCallback: @convention(c) (UnsafeMutableRawPointer?, UInt64, Bool, UnsafePointer<UInt8>?, UInt) -> Void = { userData, pts, keyframe, data, len in
@@ -152,11 +180,13 @@ extension RifloClientHandle {
     public func connect(
         to device: DiscoveredDevice,
         onFrame: @escaping (UInt64, Bool, UnsafeRawBufferPointer) -> Void,
-        onCursor: @escaping (InputEvent) -> Void
+        onCursor: @escaping (InputEvent) -> Void,
+        onClipboard: @escaping (String) -> Void = { _ in }
     ) throws -> RifloSession {
         let context = ClientConnectContext()
         context.onFrame = onFrame
         context.onCursor = onCursor
+        context.onClipboard = onClipboard
         let opaque = Unmanaged.passRetained(context).toOpaque()
 
         var session: OpaquePointer?
@@ -166,6 +196,7 @@ extension RifloClientHandle {
                     handle, ipC, device.port, peerC,
                     clientFrameCallback, opaque,
                     clientCursorCallback, opaque,
+                    clientClipboardCallback, opaque,
                     &session
                 )
             }

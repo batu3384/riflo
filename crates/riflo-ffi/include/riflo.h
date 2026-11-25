@@ -46,6 +46,7 @@ typedef void (*RifloInputCallback)(
     int64_t c
 );
 
+typedef void (*RifloClipboardCallback)(void* user_data, int32_t kind, const uint8_t* data, uintptr_t len);
 typedef void (*RifloKeyframeRequestCallback)(void* user_data);
 typedef void (*RifloBitrateCallback)(void* user_data, uint32_t bitrate);
 typedef void (*RifloFpsCallback)(void* user_data, uint16_t fps);
@@ -107,6 +108,8 @@ int32_t riflo_client_connect(
     void* frame_user_data,
     RifloInputCallback cursor_callback,
     void* cursor_user_data,
+    RifloClipboardCallback clipboard_callback,
+    void* clipboard_user_data,
     RifloSession** out_session
 );
 int32_t riflo_host_accept(
@@ -114,6 +117,8 @@ int32_t riflo_host_accept(
     RifloEncoderCallbacks encoder_callbacks,
     RifloInputCallback input_callback,
     void* input_user_data,
+    RifloClipboardCallback clipboard_callback,
+    void* clipboard_user_data,
     RifloSession** out_session
 );
 
@@ -129,6 +134,7 @@ int32_t riflo_session_send_mouse_move(RifloSession* session, bool relative, int3
 int32_t riflo_session_send_mouse_button(RifloSession* session, uint8_t button, bool down);
 int32_t riflo_session_send_scroll(RifloSession* session, int16_t dx, int16_t dy);
 int32_t riflo_session_request_keyframe(RifloSession* session);
+int32_t riflo_session_send_clipboard_text(RifloSession* session, const char* text);
 int32_t riflo_session_telemetry(RifloSession* session, RifloTelemetry* out_telemetry);
 int32_t riflo_session_measure_rtt_us(RifloSession* session, uint32_t* out_rtt_us);
 void riflo_session_close(RifloSession* session);

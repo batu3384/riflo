@@ -628,11 +628,15 @@ async fn full_session_video_input_cursor_and_telemetry() {
     let input_cb = Box::new(move |message: InputMessage| {
         let _ = input_tx.try_send(message);
     });
+    let (host_clip_tx, mut host_clip_rx) = mpsc::channel(4);
+    let host_clip_cb = Box::new(move |message: riflo_protocol::ClipboardMessage| {
+        let _ = host_clip_tx.try_send(message);
+    });
 
     let host_task = tokio::spawn({
         let encoder = Arc::clone(&encoder);
         async move {
-            HostSession::new(host_conn, encoder, input_cb, 1100)
+            HostSession::new(host_conn, encoder, input_cb, host_clip_cb, 1100)
                 .await
                 .expect("host session")
         }
@@ -646,12 +650,17 @@ async fn full_session_video_input_cursor_and_telemetry() {
     let cursor_cb = Box::new(move |message: InputMessage| {
         let _ = cursor_tx.try_send(message);
     });
+    let (client_clip_tx, mut client_clip_rx) = mpsc::channel(4);
+    let client_clip_cb = Box::new(move |message: riflo_protocol::ClipboardMessage| {
+        let _ = client_clip_tx.try_send(message);
+    });
     let client_session = ClientSession::new(
         client_conn,
         Arc::clone(&client_dispatch),
         cv_rx,
         frame_cb,
         cursor_cb,
+        client_clip_cb,
         ReassemblerConfig {
             fragment_stride: 1100,
             ..ReassemblerConfig::default()
@@ -700,6 +709,36 @@ async fn full_session_video_input_cursor_and_telemetry() {
         .expect("cursor timeout")
         .expect("channel open");
     assert_eq!(cursor, InputMessage::CursorPosition { x: 512, y: 384 });
+
+    client_session
+        .send_clipboard(&riflo_protocol::ClipboardMessage::Text(
+            "client-clip".to_string(),
+        ))
+        .await
+        .expect("send client clipboard");
+    let host_got = timeout(Duration::from_secs(5), host_clip_rx.recv())
+        .await
+        .expect("host clipboard timeout")
+        .expect("channel open");
+    assert_eq!(
+        host_got,
+        riflo_protocol::ClipboardMessage::Text("client-clip".to_string())
+    );
+
+    host_session
+        .send_clipboard(&riflo_protocol::ClipboardMessage::Text(
+            "host-clip".to_string(),
+        ))
+        .await
+        .expect("send host clipboard");
+    let client_got = timeout(Duration::from_secs(5), client_clip_rx.recv())
+        .await
+        .expect("client clipboard timeout")
+        .expect("channel open");
+    assert_eq!(
+        client_got,
+        riflo_protocol::ClipboardMessage::Text("host-clip".to_string())
+    );
 
     client_session.request_keyframe().await.expect("keyframe");
     timeout(Duration::from_secs(5), async {
