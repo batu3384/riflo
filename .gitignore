@@ -5,3 +5,4 @@
 apps/apple/**/.build/
 apps/apple/RifloIOS/.build
 .xwin-cache/
+dist/
