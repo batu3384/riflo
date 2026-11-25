@@ -101,6 +101,11 @@ int32_t riflo_discovery_start(RifloDiscoveredCallback callback, void* user_data,
 void riflo_discovery_stop(RifloDiscovery* discovery);
 int32_t riflo_client_trust_peer(RifloClient* client, const char* peer_id);
 int32_t riflo_host_trust_peer(RifloHost* host, const char* peer_id);
+/* SECURITY.md §6: pairing'de karşı tarafa ilan edilen cihaz adı — kullanıcı trusted
+ * listesinde cihazları isimleriyle görebilmeli. 64 karakterle sınırlı. */
+int32_t riflo_host_set_device_name(RifloHost* host, const char* name);
+int32_t riflo_client_set_device_name(RifloClient* client, const char* name);
+
 int32_t riflo_client_revoke_peer(RifloClient* client, const char* peer_id);
 int32_t riflo_host_revoke_peer(RifloHost* host, const char* peer_id);
 /* Trusted peer pubkey'leri hex satirlari halinde buf'a yazilir (newline ayrimli, null-terminated).

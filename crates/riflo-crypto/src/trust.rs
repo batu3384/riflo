@@ -1,4 +1,4 @@
-use std::{collections::HashSet, sync::RwLock};
+use std::{collections::HashMap, sync::RwLock};
 
 use crate::{CryptoError, DevicePublicKey, Result};
 
@@ -9,16 +9,46 @@ use keyring_core::Entry;
 
 const TRUSTED_SERVICE: &str = "com.riflo.trusted-peers";
 
+/// SECURITY.md §6 zorunlu alanları — cihaz adı kullanıcıya gösterilir,
+/// paired/last_used unix saniye, revoked kayıtlar bağlanamaz ama listede görünür.
+#[derive(Debug, Clone, Default)]
+pub struct PeerMetadata {
+    pub name: String,
+    pub paired_at: u64,
+    pub last_used: u64,
+    pub revoked: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct TrustedPeerRecord {
+    pub public_key: DevicePublicKey,
+    pub metadata: PeerMetadata,
+}
+
+fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|dur| dur.as_secs())
+        .unwrap_or(0)
+}
+
+/// Metadata alanlarında TAB/newline kullanılamaz — satır formatını bozar.
+fn sanitize_name(name: &str) -> String {
+    name.chars()
+        .map(|ch| if ch == '\t' || ch == '\n' || ch == '\r' { ' ' } else { ch })
+        .collect()
+}
+
 #[derive(Debug, Default)]
 pub struct TrustedPeers {
-    peers: RwLock<HashSet<DevicePublicKey>>,
+    peers: RwLock<HashMap<DevicePublicKey, PeerMetadata>>,
     account: Option<String>,
 }
 
 impl TrustedPeers {
     pub fn new() -> Self {
         Self {
-            peers: RwLock::new(HashSet::new()),
+            peers: RwLock::new(HashMap::new()),
             account: None,
         }
     }
@@ -31,7 +61,7 @@ impl TrustedPeers {
             return Self::new();
         }
         Self {
-            peers: RwLock::new(HashSet::new()),
+            peers: RwLock::new(HashMap::new()),
             account: Some(account.to_owned()),
         }
     }
@@ -50,18 +80,29 @@ impl TrustedPeers {
         let entry = entry?;
         let Ok(secret) = entry.get_secret() else { return Ok(()) };
         let Ok(text) = String::from_utf8(secret) else { return Ok(()) };
-        let mut loaded = HashSet::new();
+        let mut loaded = HashMap::new();
         for line in text.lines() {
-            let line = line.trim();
-            if line.len() != 64 {
+            let line = line.trim_end_matches('\n');
+            if line.is_empty() {
                 continue;
             }
-            let Ok(bytes) = hex_decode(line) else { continue };
+            let mut fields = line.split('\t');
+            let Some(hex_part) = fields.next() else { continue };
+            if hex_part.len() != 64 {
+                continue;
+            }
+            let Ok(bytes) = hex_decode(hex_part) else { continue };
             let mut raw = [0_u8; 32];
             raw.copy_from_slice(&bytes);
-            if let Ok(key) = DevicePublicKey::from_bytes(&raw) {
-                loaded.insert(key);
-            }
+            let Ok(key) = DevicePublicKey::from_bytes(&raw) else { continue };
+            // eski format: sadece hex — metadata alanları yok sayılır
+            let metadata = PeerMetadata {
+                name: fields.next().unwrap_or("").to_owned(),
+                paired_at: fields.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+                last_used: fields.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+                revoked: fields.next().is_some_and(|v| v == "revoked"),
+            };
+            loaded.insert(key, metadata);
         }
         let mut peers = self.peers.write().map_err(|_| CryptoError::StorePoisoned)?;
         *peers = loaded;
@@ -74,7 +115,17 @@ impl TrustedPeers {
         let peers = self.peers.read().map_err(|_| CryptoError::StorePoisoned)?;
         let mut lines: Vec<String> = peers
             .iter()
-            .map(|key| hex_encode(key.as_bytes()))
+            .map(|(key, meta)| {
+                let flags = if meta.revoked { "revoked" } else { "" };
+                format!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    hex_encode(key.as_bytes()),
+                    sanitize_name(&meta.name),
+                    meta.paired_at,
+                    meta.last_used,
+                    flags
+                )
+            })
             .collect();
         lines.sort();
         entry
@@ -83,9 +134,28 @@ impl TrustedPeers {
     }
 
     pub fn trust(&self, peer: DevicePublicKey) -> Result<bool> {
+        self.trust_with_name(peer, "")
+    }
+
+    /// İsimli trust — pairing anında peer cihaz adı biliniyorsa.
+    pub fn trust_with_name(&self, peer: DevicePublicKey, name: &str) -> Result<bool> {
         let inserted = {
             let mut peers = self.peers.write().map_err(|_| CryptoError::StorePoisoned)?;
-            peers.insert(peer)
+            if peers.contains_key(&peer) {
+                false
+            } else {
+                let now = now_unix();
+                peers.insert(
+                    peer,
+                    PeerMetadata {
+                        name: sanitize_name(name),
+                        paired_at: now,
+                        last_used: now,
+                        revoked: false,
+                    },
+                );
+                true
+            }
         };
         if inserted {
             self.persist()?;
@@ -93,10 +163,69 @@ impl TrustedPeers {
         Ok(inserted)
     }
 
+    /// Mevcut kaydın cihaz adını günceller — pairing anında trust isimsiz oluşabilir,
+    /// isim wire'dan sonra gelir. Kayıt yoksa no-op false döner.
+    pub fn set_name(&self, peer: &DevicePublicKey, name: &str) -> Result<bool> {
+        let updated = {
+            let mut peers = self.peers.write().map_err(|_| CryptoError::StorePoisoned)?;
+            if let Some(meta) = peers.get_mut(peer) {
+                meta.name = sanitize_name(name);
+                true
+            } else {
+                false
+            }
+        };
+        if updated {
+            self.persist()?;
+        }
+        Ok(updated)
+    }
+
+    /// Son kullanım zamanını günceller — oturum kurulumunda çağrılır (spec: son kullanım).
+    /// Persist yazımı batchelenmez; oturum sıklığı düşük olduğundan kabul edilebilir.
+    pub fn touch(&self, peer: &DevicePublicKey) -> Result<()> {
+        {
+            let mut peers = self.peers.write().map_err(|_| CryptoError::StorePoisoned)?;
+            let Some(meta) = peers.get_mut(peer) else { return Ok(()) };
+            meta.last_used = now_unix();
+        }
+        self.persist()
+    }
+
+    /// Revoked flag'i ayrı tutulur — spec: iptal edilmiş/inaktif durumu kayda yazılır.
+    /// `revoke` kaydı tamamen siler; bu API inaktif işaretleme içindir.
+    pub fn mark_revoked(&self, peer: &DevicePublicKey) -> Result<bool> {
+        let marked = {
+            let mut peers = self.peers.write().map_err(|_| CryptoError::StorePoisoned)?;
+            if let Some(meta) = peers.get_mut(peer) {
+                meta.revoked = true;
+                true
+            } else {
+                false
+            }
+        };
+        if marked {
+            self.persist()?;
+        }
+        Ok(marked)
+    }
+
+    /// Kayıtları metadata ile döner — yönetim arayüzü listelemesi için.
+    pub fn records(&self) -> Result<Vec<TrustedPeerRecord>> {
+        let peers = self.peers.read().map_err(|_| CryptoError::StorePoisoned)?;
+        Ok(peers
+            .iter()
+            .map(|(key, metadata)| TrustedPeerRecord {
+                public_key: *key,
+                metadata: metadata.clone(),
+            })
+            .collect())
+    }
+
     pub fn revoke(&self, peer: &DevicePublicKey) -> Result<bool> {
         let removed = {
             let mut peers = self.peers.write().map_err(|_| CryptoError::StorePoisoned)?;
-            peers.remove(peer)
+            peers.remove(peer).is_some()
         };
         if removed {
             self.persist()?;
@@ -107,13 +236,18 @@ impl TrustedPeers {
     pub fn contains(&self, peer: &DevicePublicKey) -> bool {
         self.peers
             .read()
-            .map(|peers| peers.contains(peer))
+            .map(|peers| peers.get(peer).is_some_and(|meta| !meta.revoked))
             .unwrap_or(false)
     }
 
+    /// Aktif (revoke edilmemiş) peer anahtarları — trust policy kontrolü için.
     pub fn snapshot(&self) -> Result<Vec<DevicePublicKey>> {
         let peers = self.peers.read().map_err(|_| CryptoError::StorePoisoned)?;
-        Ok(peers.iter().copied().collect())
+        Ok(peers
+            .iter()
+            .filter(|(_, meta)| !meta.revoked)
+            .map(|(key, _)| *key)
+            .collect())
     }
 }
 
@@ -135,6 +269,36 @@ fn hex_decode(text: &str) -> std::result::Result<Vec<u8>, ()> {
 mod tests {
     use super::*;
     use crate::DeviceIdentity;
+
+    #[test]
+    fn metadata_lifecycle() {
+        // SECURITY.md §6: cihaz adı, pairing zamanı, son kullanım, iptal durumu
+        let peers = TrustedPeers::new();
+        let identity = DeviceIdentity::generate().expect("identity");
+        let key = identity.public_key();
+
+        peers.trust_with_name(key, "Batu iPad\t injection").expect("trust");
+        let records = peers.records().expect("records");
+        assert_eq!(records.len(), 1);
+        let meta = &records[0].metadata;
+        // sanitize: tab injection temizlenmiş olmalı
+        assert_eq!(meta.name, "Batu iPad  injection");
+        assert!(meta.paired_at > 0, "pairing zamanı yazılmalı");
+        assert!(!meta.revoked);
+
+        // touch: son kullanım güncellenir
+        let before = meta.last_used;
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        peers.touch(&key).expect("touch");
+        let after = peers.records().expect("records2")[0].metadata.last_used;
+        assert!(after >= before, "last_used monotonic güncellenmeli");
+
+        // mark_revoked: kayıt kalır ama contains false döner (spec: iptal durumu)
+        assert!(peers.mark_revoked(&key).expect("mark"));
+        assert!(!peers.contains(&key), "revoked peer bağlanamaz");
+        assert!(peers.snapshot().expect("snap").is_empty(), "snapshot revoked'u filtreler");
+        assert_eq!(peers.records().expect("records3").len(), 1, "kayıt listede kalır");
+    }
 
     #[test]
     fn trust_revoke_and_fail_closed_lookup() {

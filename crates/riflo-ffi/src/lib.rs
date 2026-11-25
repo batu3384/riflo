@@ -1,7 +1,7 @@
 use std::ffi::{CStr, c_char};
 use std::net::{IpAddr, SocketAddr};
 use std::ptr;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use riflo_core::ReassemblerConfig;
 use riflo_crypto::{DeviceIdentity, TrustedPeers};
@@ -58,6 +58,7 @@ pub struct RifloHost {
     session_conn_rx: tokio::sync::Mutex<mpsc::Receiver<riflo_net::RifloConnection>>,
     advertiser: Mutex<Option<riflo_net::MdnsAdvertiser>>,
     active: ActiveConnections,
+    device_name: Arc<RwLock<String>>,
 }
 
 pub struct RifloClient {
@@ -65,6 +66,7 @@ pub struct RifloClient {
     trusted: Arc<TrustedPeers>,
     pairing: Arc<riflo_net::PairingState>,
     identity: DeviceIdentity,
+    device_name: RwLock<String>,
 }
 
 pub enum SessionKind {
@@ -287,10 +289,12 @@ pub unsafe extern "C" fn riflo_host_create(out_host: *mut *mut RifloHost) -> i32
             let host_pub = *identity.public_key().as_bytes();
             let (conn_tx, conn_rx) = mpsc::channel(8);
             let active: ActiveConnections = Arc::new(Mutex::new(std::collections::HashMap::new()));
+            let device_name: Arc<RwLock<String>> = Arc::new(RwLock::new(String::new()));
             {
                 let endpoint = endpoint.clone();
                 let trusted = Arc::clone(&trusted);
                 let pairing = Arc::clone(&pairing);
+                let device_name = Arc::clone(&device_name);
                 runtime().spawn(async move {
                     loop {
                         let Ok(candidate) = endpoint.accept().await else {
@@ -307,8 +311,12 @@ pub unsafe extern "C" fn riflo_host_create(out_host: *mut *mut RifloHost) -> i32
                             continue;
                         }
                         if pairing.is_armed() {
+                            let name = device_name
+                                .read()
+                                .map(|guard| guard.clone())
+                                .unwrap_or_default();
                             let _ = riflo_net::handle_pairing_connection(
-                                &candidate, &pairing, &trusted, &host_pub,
+                                &candidate, &pairing, &trusted, &host_pub, &name,
                             )
                             .await;
                             continue;
@@ -325,6 +333,7 @@ pub unsafe extern "C" fn riflo_host_create(out_host: *mut *mut RifloHost) -> i32
                     session_conn_rx: tokio::sync::Mutex::new(conn_rx),
                     advertiser: Mutex::new(None),
                     active,
+                    device_name,
                 }))
             };
             0
@@ -349,6 +358,7 @@ pub unsafe extern "C" fn riflo_client_create(out_client: *mut *mut RifloClient) 
                     trusted,
                     pairing,
                     identity,
+                    device_name: RwLock::new(String::new()),
                 }))
             };
             0
@@ -484,12 +494,20 @@ fn trusted_peers_impl(trusted: &TrustedPeers, buf: *mut c_char, buf_len: usize) 
     if buf.is_null() || buf_len == 0 {
         return -1;
     }
-    let Ok(peers) = trusted.snapshot() else {
+    let Ok(records) = trusted.records() else {
         return -2;
     };
-    let mut lines: Vec<String> = peers
+    let mut lines: Vec<String> = records
         .iter()
-        .map(|key| key.as_bytes().iter().map(|b| format!("{b:02x}")).collect())
+        .map(|rec| {
+            format!(
+                "{}\t{}\t{}\t{}",
+                rec.public_key.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>(),
+                rec.metadata.name,
+                rec.metadata.paired_at,
+                rec.metadata.last_used
+            )
+        })
         .collect();
     lines.sort();
     let text = lines.join("\n");
@@ -659,6 +677,43 @@ pub unsafe extern "C" fn riflo_host_pairing_begin(
 
 #[unsafe(no_mangle)]
 /// # Safety
+/// `riflo_host_set_device_name` requires a valid host handle and null-terminated string.
+/// Pairing yanıtında karşı tarafa ilan edilen cihaz adını ayarlar (SECURITY.md §6).
+pub unsafe extern "C" fn riflo_host_set_device_name(host: *mut RifloHost, name: *const c_char) -> i32 {
+    if host.is_null() {
+        return -1;
+    }
+    let Some(text) = (unsafe { c_str(name) }) else {
+        return -1;
+    };
+    if let Ok(mut guard) = unsafe { &*host }.device_name.write() {
+        *guard = text.chars().take(64).collect();
+        0
+    } else {
+        -2
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_client_set_device_name` requires a valid client handle and null-terminated string.
+pub unsafe extern "C" fn riflo_client_set_device_name(client: *mut RifloClient, name: *const c_char) -> i32 {
+    if client.is_null() {
+        return -1;
+    }
+    let Some(text) = (unsafe { c_str(name) }) else {
+        return -1;
+    };
+    if let Ok(mut guard) = unsafe { &*client }.device_name.write() {
+        *guard = text.chars().take(64).collect();
+        0
+    } else {
+        -2
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
 /// `riflo_host_pairing_end` requires a valid host handle.
 pub unsafe extern "C" fn riflo_host_pairing_end(host: *mut RifloHost) {
     if !host.is_null() {
@@ -704,12 +759,22 @@ pub unsafe extern "C" fn riflo_client_pair(
             client_ref.pairing.set_open(false);
         }
         let connection = connection?;
-        let accepted = riflo_net::client_pair(&connection, &client_ref.identity, pin_text)
+        let local_name = client_ref
+            .device_name
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        let outcome = riflo_net::client_pair(&connection, &client_ref.identity, pin_text, &local_name)
             .await
             .ok()?;
+        let accepted = outcome.accepted;
         if accepted {
             let key = riflo_crypto::DevicePublicKey::from_bytes(peer.as_bytes()).ok()?;
             client_ref.trusted.trust(key).ok()?;
+            // spec: kullanıcı host cihaz adını trusted listesinde görebilmeli
+            if !outcome.host_name.is_empty() {
+                let _ = client_ref.trusted.set_name(&key, &outcome.host_name);
+            }
         }
         connection.close(0, b"pairing done");
         client_ref.pairing.set_open(false);
@@ -788,7 +853,12 @@ pub unsafe extern "C" fn riflo_host_accept(
         // yapılmalı; accept-loop kaydı trusted re-pair conn'lerinin üzerine yazabiliyor
         if let Ok(mut active_guard) = unsafe { &*host }.active.lock() {
             let peer = session.connection().remote_peer();
-            active_guard.insert(*peer.as_bytes(), session.connection().clone());
+            let peer_bytes = *peer.as_bytes();
+            active_guard.insert(peer_bytes, session.connection().clone());
+            // spec: son kullanım zamanı oturum kurulumunda güncellenir
+            if let Ok(key) = riflo_crypto::DevicePublicKey::from_bytes(&peer_bytes) {
+                let _ = unsafe { &*host }.trusted.touch(&key);
+            }
         }
         let (video_tx, _video_rx) = mpsc::channel(VIDEO_CHANNEL_CAPACITY);
         let (audio_tx, _audio_rx) = mpsc::channel(AUDIO_CHANNEL_CAPACITY);
@@ -932,6 +1002,10 @@ pub unsafe extern "C" fn riflo_client_connect(
         )
         .await
         .ok()?;
+        // spec: son kullanım zamanı oturum kurulumunda güncellenir
+        if let Ok(key) = riflo_crypto::DevicePublicKey::from_bytes(peer.as_bytes()) {
+            let _ = unsafe { &*client }.trusted.touch(&key);
+        }
         Some((session, dispatcher))
     });
     match result {

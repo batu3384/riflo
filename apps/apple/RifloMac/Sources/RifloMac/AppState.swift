@@ -11,6 +11,7 @@ final class AppState {
     var hostError: String?
     var devices: [DiscoveredDevice] = []
     var trustedPeerIds: Set<String> = []
+    var trustedPeers: [TrustedPeer] = []
     var sessionControllers: [String: ClientSessionController] = [:]
     var hostPeerId: String = ""
     var clientPeerId: String = ""
@@ -29,6 +30,8 @@ final class AppState {
         discoveryStarted = true
         do {
             clientHandle = try RifloClientHandle()
+            // pairing isteğinde host'a ilan edilir — spec: kullanıcı cihaz adını görebilmeli
+            try? clientHandle?.setDeviceName(Host.current().localizedName ?? "Riflo Mac")
             clientPeerId = (try? clientHandle?.peerId) ?? ""
             try discovery.start { [weak self] device in
                 Task { @MainActor [weak self] in
@@ -51,6 +54,7 @@ final class AppState {
     func refreshTrustedPeers() {
         guard let host else { return }
         trustedPeerIds = Set(host.handleTrustedPeerIds)
+        trustedPeers = host.handleTrustedPeers
     }
 
     func revokeTrustedPeer(_ peerId: String) {

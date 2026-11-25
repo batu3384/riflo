@@ -36,6 +36,7 @@ public final class ClientSessionController: ObservableObject {
     public init() throws {
         do {
             client = try RifloClientHandle()
+            try? client.setDeviceName(UIDevice.current.name)
         } catch {
             print("riflo-ios: client init hatası: \(error)")
             throw error

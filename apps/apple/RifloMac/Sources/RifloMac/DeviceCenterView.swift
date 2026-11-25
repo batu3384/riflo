@@ -108,16 +108,24 @@ struct DeviceCenterView: View {
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(.white.opacity(0.5))
                         .padding(.horizontal, 14)
-                    ForEach(Array(appState.trustedPeerIds).sorted(), id: \.self) { peerId in
+                    ForEach(appState.trustedPeers) { peer in
                         HStack(spacing: 8) {
                             Image(systemName: "lock.shield")
                                 .font(.system(size: 9))
                                 .foregroundStyle(.green.opacity(0.8))
-                            Text(String(peerId.prefix(12)) + "…")
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.75))
+                            VStack(alignment: .leading, spacing: 1) {
+                                // spec: kullanıcı cihaz adını görebilmeli — isim yoksa key kısaltması
+                                Text(peer.name.isEmpty ? String(peer.id.prefix(12)) + "…" : peer.name)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.85))
+                                if let lastUsed = peer.lastUsed {
+                                    Text("son: " + lastUsed.formatted(date: .abbreviated, time: .shortened))
+                                        .font(.system(size: 8))
+                                        .foregroundStyle(.white.opacity(0.4))
+                                }
+                            }
                             Spacer()
-                            Button(action: { appState.revokeTrustedPeer(peerId) }) {
+                            Button(action: { appState.revokeTrustedPeer(peer.id) }) {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.system(size: 11))
                                     .foregroundStyle(.red.opacity(0.7))

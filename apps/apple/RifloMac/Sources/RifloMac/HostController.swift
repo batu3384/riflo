@@ -34,7 +34,10 @@ final class HostController: NSObject, @unchecked Sendable {
             try? handle.trustPeer(trusted)
         }
 
-        try handle.advertise(deviceName: Host.current().localizedName ?? "Riflo Mac")
+        let deviceName = Host.current().localizedName ?? "Riflo Mac"
+        // pairing yanıtında karşıya ilan edilir — spec: kullanıcı cihaz adını görebilmeli
+        try? handle.setDeviceName(deviceName)
+        try handle.advertise(deviceName: deviceName)
 
         if !InputInjector.accessibilityPermissionGranted() {
             _ = InputInjector.requestAccessibilityPermission()
@@ -61,6 +64,10 @@ final class HostController: NSObject, @unchecked Sendable {
 
     var handleTrustedPeerIds: [String] {
         handle?.trustedPeerIds ?? []
+    }
+
+    var handleTrustedPeers: [TrustedPeer] {
+        handle?.trustedPeers ?? []
     }
 
     func revokePeer(_ peerId: String) throws {

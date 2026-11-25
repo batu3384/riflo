@@ -857,7 +857,7 @@ async fn pairing_flow_establishes_trust() {
         let host_peers = Arc::clone(&host_peers);
         async move {
             let conn = host.accept().await.expect("accept pairing conn");
-            handle_pairing_connection(&conn, &pairing, &host_peers, &host_pub)
+            handle_pairing_connection(&conn, &pairing, &host_peers, &host_pub, "test-host")
                 .await
                 .expect("handle pairing")
         }
@@ -869,12 +869,13 @@ async fn pairing_flow_establishes_trust() {
         .expect("connect pairing");
     let accepted = timeout(
         Duration::from_secs(5),
-        client_pair(&conn, &client_identity, &pin),
+        client_pair(&conn, &client_identity, &pin, "test-client"),
     )
     .await
     .expect("pair timeout")
     .expect("pair exchange");
-    assert!(accepted, "correct pin must be accepted");
+    assert!(accepted.accepted, "correct pin must be accepted");
+    assert_eq!(accepted.host_name, "test-host", "host ismi response'da taşınmalı");
 
     let host_outcome = timeout(Duration::from_secs(5), host_accept)
         .await
@@ -886,6 +887,14 @@ async fn pairing_flow_establishes_trust() {
         host_peers.contains(&client_identity.public_key()),
         "host must trust client key after pairing"
     );
+    let client_record = host_peers
+        .records()
+        .expect("records")
+        .into_iter()
+        .find(|rec| rec.public_key == client_identity.public_key())
+        .expect("client record");
+    assert_eq!(client_record.metadata.name, "test-client", "client ismi host kaydına yazılmalı");
+    assert!(client_record.metadata.paired_at > 0, "pairing zamanı kaydedilmeli");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -939,7 +948,7 @@ async fn pairing_wrong_pin_rejected() {
         let host_peers = Arc::clone(&host_peers);
         async move {
             let conn = host.accept().await.expect("accept");
-            handle_pairing_connection(&conn, &pairing, &host_peers, &host_pub)
+            handle_pairing_connection(&conn, &pairing, &host_peers, &host_pub, "test-host")
                 .await
                 .expect("handle")
         }
@@ -951,12 +960,12 @@ async fn pairing_wrong_pin_rejected() {
         .expect("connect");
     let accepted = timeout(
         Duration::from_secs(5),
-        client_pair(&conn, &client_identity, &wrong),
+        client_pair(&conn, &client_identity, &wrong, "test-client"),
     )
     .await
     .expect("pair timeout")
     .expect("pair exchange");
-    assert!(!accepted, "wrong pin must be rejected");
+    assert!(!accepted.accepted, "wrong pin must be rejected");
     let host_outcome = timeout(Duration::from_secs(5), host_accept)
         .await
         .expect("timeout")

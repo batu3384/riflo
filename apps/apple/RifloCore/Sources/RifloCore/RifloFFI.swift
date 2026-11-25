@@ -74,6 +74,32 @@ public final class RifloRuntime: @unchecked Sendable {
     }
 }
 
+/// SECURITY.md §6: kullanıcı trusted listesinde cihaz adı ve zamanları görebilmeli.
+/// FFI liste formatı: hex<TAB>name<TAB>paired_at<TAB>last_used (eski kayıtlar hex-only).
+public struct TrustedPeer: Sendable, Identifiable {
+    public let id: String
+    public let name: String
+    public let pairedAt: Date?
+    public let lastUsed: Date?
+
+    static func parse(line: String) -> TrustedPeer? {
+        let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+        guard let hex = fields.first, !hex.isEmpty else { return nil }
+        let paired = fields.count > 2 ? TimeInterval(fields[2]) : nil
+        let used = fields.count > 3 ? TimeInterval(fields[3]) : nil
+        return TrustedPeer(
+            id: hex,
+            name: fields.count > 1 ? fields[1] : "",
+            pairedAt: paired.map { Date(timeIntervalSince1970: $0) },
+            lastUsed: used.map { Date(timeIntervalSince1970: $0) }
+        )
+    }
+
+    static func parseList(_ text: String) -> [TrustedPeer] {
+        text.split(separator: "\n").compactMap { parse(line: String($0)) }
+    }
+}
+
 public final class RifloHostHandle: @unchecked Sendable {
     var handle: OpaquePointer?
 
@@ -119,6 +145,21 @@ public final class RifloHostHandle: @unchecked Sendable {
         }
         guard written >= 0 else { return [] }
         return String(cString: buffer).split(separator: "\n").map(String.init)
+    }
+
+    public var trustedPeers: [TrustedPeer] {
+        var buffer = [CChar](repeating: 0, count: 65_536)
+        let written = buffer.withUnsafeMutableBufferPointer { ptr in
+            riflo_host_trusted_peers(handle, ptr.baseAddress, ptr.count)
+        }
+        guard written >= 0 else { return [] }
+        return TrustedPeer.parseList(String(cString: buffer))
+    }
+
+    public func setDeviceName(_ name: String) throws {
+        try name.withCString { cstr in
+            try require(riflo_host_set_device_name(handle, cstr))
+        }
     }
 
     public func beginPairing(ttl: UInt64 = 120) throws -> String {
@@ -182,6 +223,21 @@ public final class RifloClientHandle: @unchecked Sendable {
         }
         guard written >= 0 else { return [] }
         return String(cString: buffer).split(separator: "\n").map(String.init)
+    }
+
+    public var trustedPeers: [TrustedPeer] {
+        var buffer = [CChar](repeating: 0, count: 65_536)
+        let written = buffer.withUnsafeMutableBufferPointer { ptr in
+            riflo_client_trusted_peers(handle, ptr.baseAddress, ptr.count)
+        }
+        guard written >= 0 else { return [] }
+        return TrustedPeer.parseList(String(cString: buffer))
+    }
+
+    public func setDeviceName(_ name: String) throws {
+        try name.withCString { cstr in
+            try require(riflo_client_set_device_name(handle, cstr))
+        }
     }
 
     public func pair(ip: String, port: UInt16, peerId: String, pin: String) throws {

@@ -418,6 +418,12 @@ fn ffi_pairing_establishes_mutual_trust() {
         0
     );
 
+    // isim wire akışı — SECURITY.md §6: kullanıcı cihaz adını görebilmeli
+    let host_name_c = std::ffi::CString::new("ffi-test-host").expect("host name");
+    assert_eq!(unsafe { riflo_ffi::riflo_host_set_device_name(host, host_name_c.as_ptr()) }, 0);
+    let client_name_c = std::ffi::CString::new("ffi-test-client").expect("client name");
+    assert_eq!(unsafe { riflo_ffi::riflo_client_set_device_name(client, client_name_c.as_ptr()) }, 0);
+
     // Hiçbir ön güven yok: pairing PIN'i ile güven kurulmalı.
     let mut pin_buf = [0_i8; 7];
     assert_eq!(
@@ -537,6 +543,16 @@ fn ffi_pairing_establishes_mutual_trust() {
         .expect("list str")
         .to_owned();
     assert!(list_text.contains(&host_peer), "host pubkey listede olmalı");
+    assert!(list_text.contains("ffi-test-host"), "host ismi pairing ile client kaydına yazılmalı: {list_text}");
+    // host tarafında da client ismi kaydedilmiş olmalı
+    let mut host_list_buf2 = [0_i8; 4096];
+    let hl2 = unsafe {
+        riflo_ffi::riflo_host_trusted_peers(host, host_list_buf2.as_mut_ptr(), host_list_buf2.len())
+    };
+    assert!(hl2 > 0);
+    let host_list2 = unsafe { std::ffi::CStr::from_ptr(host_list_buf2.as_ptr()) }
+        .to_str().expect("host list str 2").to_owned();
+    assert!(host_list2.contains("ffi-test-client"), "client ismi host kaydına yazılmalı: {host_list2}");
 
     // host-revoke oturum sonlandırma — SECURITY.md §6: silme sonrası açık oturum da sonlandırılır.
     // client'ın peer id'si: host trusted listesindeki tek kayıt pairing sonrası client'tır
@@ -547,7 +563,9 @@ fn ffi_pairing_establishes_mutual_trust() {
     assert!(hl > 0, "host trusted listesi dolu olmalı");
     let host_list = unsafe { std::ffi::CStr::from_ptr(host_list_buf.as_ptr()) }
         .to_str().expect("host list str").to_owned();
-    let client_peer_hex = host_list.lines().next().expect("ilk kayıt").to_owned();
+    // liste formatı hex<TAB>name<TAB>... — revoke için yalnızca hex alanı
+    let client_peer_hex = host_list.lines().next().expect("ilk kayıt")
+        .split('\t').next().expect("hex alanı").to_owned();
     let client_peer_c = std::ffi::CString::new(client_peer_hex.clone()).expect("client peer cstr");
 
     // revoke öncesi input akıyor — bağlantı canlı

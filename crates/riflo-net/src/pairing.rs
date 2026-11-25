@@ -66,6 +66,7 @@ pub async fn handle_pairing_connection(
     state: &PairingState,
     trusted: &TrustedPeers,
     host_identity_pub: &[u8; 32],
+    host_name: &str,
 ) -> Result<bool> {
     let (kind, mut send, mut recv) = connection.accept_bi_stream().await?;
     if kind != StreamKind::Pairing {
@@ -76,12 +77,26 @@ pub async fn handle_pairing_connection(
     let request = decode_pairing_request(&scratch[..header.payload_len])?;
 
     let outcome = verify_pairing(&request, state, connection, host_identity_pub, trusted);
+    // kabulde client ismiyle trust kaydı — spec: kullanıcı cihaz adını görebilmeli
+    if outcome && !request.device_name.is_empty() {
+        if let Ok(client_pub) = DevicePublicKey::from_bytes(connection.remote_peer().as_bytes()) {
+            let _ = trusted.set_name(&client_pub, &request.device_name);
+        }
+    }
     let response = if outcome {
         PAIRING_RESPONSE_ACCEPTED
     } else {
         PAIRING_RESPONSE_REJECTED
     };
-    crate::write_frame(&mut send, 1, 0, &[response]).await?;
+    // response: status + host ismi trailing — client da host adını kaydedebilsin
+    let mut response_payload = vec![response];
+    let host_name_bytes = host_name.as_bytes();
+    let host_name_len = host_name_bytes.len().min(64);
+    if host_name_len > 0 {
+        response_payload.push(host_name_len as u8);
+        response_payload.extend_from_slice(&host_name_bytes[..host_name_len]);
+    }
+    crate::write_frame(&mut send, 1, 0, &response_payload).await?;
     let _ = send.finish();
     // shortcut: bağlantı drop edilirse flush edilmemiş yanıt kaybolur; endpoint sürücüsünün
     // paketi göndermesi için kısa bekleme. kalıcı çözüm: connection.closed() benzeri drained sinyali
@@ -132,11 +147,18 @@ fn verify_pairing(
     trusted.trust(client_pub).is_ok()
 }
 
+/// Pairing sonucu — kabul durumu + host'un ilan ettiği cihaz adı (varsa).
+pub struct PairingOutcome {
+    pub accepted: bool,
+    pub host_name: String,
+}
+
 pub async fn client_pair(
     connection: &RifloConnection,
     identity: &DeviceIdentity,
     pin_digits: &str,
-) -> Result<bool> {
+    device_name: &str,
+) -> Result<PairingOutcome> {
     let (mut send, mut recv) = connection.open_bi_stream(StreamKind::Pairing).await?;
     let mut nonce = [0_u8; 16];
     if getrandom::fill(&mut nonce).is_err() {
@@ -155,6 +177,7 @@ pub async fn client_pair(
     let request = PairingRequest {
         nonce,
         signature: signature.to_bytes(),
+        device_name: device_name.to_owned(),
     };
     let mut payload = bytes::BytesMut::new();
     encode_pairing_request(&request, &mut payload);
@@ -168,5 +191,17 @@ pub async fn client_pair(
     )
     .await
     .map_err(|_| NetError::Timeout)??;
-    Ok(scratch[..header.payload_len].first() == Some(&PAIRING_RESPONSE_ACCEPTED))
+    let body = &scratch[..header.payload_len];
+    let accepted = body.first() == Some(&PAIRING_RESPONSE_ACCEPTED);
+    // trailing host ismi — response: status byte + name_len + utf8 (eski host 1 byte gönderir)
+    let mut host_name = String::new();
+    if body.len() > 2 {
+        let name_len = body[1] as usize;
+        if body.len() >= 2 + name_len
+            && let Ok(text) = std::str::from_utf8(&body[2..2 + name_len])
+        {
+            host_name = text.to_owned();
+        }
+    }
+    Ok(PairingOutcome { accepted, host_name })
 }
