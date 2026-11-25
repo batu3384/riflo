@@ -262,3 +262,23 @@ notarization, iOS cihaz provisioning, AV1 donanımı
 5. macOS tarafının XCUITest benzeri UI doğrulaması
 
 **İnsan blokları değişmedi:** TCC, Windows cihaz, RifloWinUI, notarization, provisioning, AV1
+
+
+## Tur kapanışı — ikinci-bağlanış deadlock'u + iOS clipboard (0bab1b3)
+
+**Kritik ürün bug'ı çözüldü:** trusted client aynı host'a ikinci kez bağlanamıyordu —
+pair bağlantısı session kanalına düşüp pairing stream işlenmiyordu, client sonsuza
+bloklanıyordu. XCUITest ardışık koşumlarıyla reproduce → FFI regression testiyle
+izole → client_pair timeout ile çözüldü. Ard arda 2 koşum PASS kanıtı.
+
+**Diğer:** iOS clipboard foreground-sync tasarımı (banner flood düzeltmesi),
+harness stream thread fix, iOS hardware keyboard compile-clean.
+
+**Kalan derin fix notu:** trusted bağlantılarda pairing stream'in de dinlenmesi
+ideal mimari — timeout pragmatic fix olarak yeterli, net katmanına kapsam notu işlendi.
+
+**Doğrulama matrisi:** XCUITest ardışık PASS ×2, workspace 21/21 suite, FFI regression
+testli, E2E/DISCOVERY PASS.
+
+**Kalan işler:** macOS monitör bilgisi gerçek değerler, QUIC reconnect/migration,
+macOS XCUITest benzeri UI doğrulaması + insan blokları (değişmedi)
