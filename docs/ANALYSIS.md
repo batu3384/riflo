@@ -69,3 +69,23 @@ Tarih: Faz 2 kapanışı sonrası. Bu belge, şartnameye göre mevcut durumu, t�
 - iOS tarafı yalnızca istemci (host değil) — şartnameyle uyumlu.
 - AV1 codec yolu hiçbir platformda henüz yok (HEVC varsayılan, H264 fallback da eksik — encoder fallback zinciri kurulmalı).
 - QUIC datagramları şifreli ama FEC yok; kayıp durumunda yalnızca PLI/IDR kurtarma var (şartname "hafif FEC" diyor — karar: PLI-first, FEC opsiyonel sonradan).
+
+## İlerleme Kaydı (Faz 2-3 kapanışı, commit sonrası güncel)
+
+Tamamlananlar (doğrulamalı):
+- [x] Adım 1: Protokol tamamlandı — Capabilities/MonitorList/SelectMonitor/QualityProfile + input wire format final (PROTOCOL.md §10), 23+ protokol testi.
+- [x] Adım 2: Oturum orkestrasyonu — riflo-net::session Host/ClientSession, video+input+cursor+telemetri tek bağlantıda uçtan uca entegrasyon testi.
+- [x] Adım 3 (kısmi): riflo-input mapping/remap tamam + macOS CGEvent injector + Windows SendInput injector derlendi/çapraz derlendi. **Eksik:** client tarafı olay yakalama (macOS CGEventTap/NSEvent, Windows hooks, iOS gesture) ve remap motorunun oturum kablosuna bağlanması.
+- [x] Adım 4 (kısmi): riflo-audio pure-Rust Opus + jitter buffer tamam. **Eksik:** CoreAudio/WASAPI capture/render.
+- [x] Adım 5 (kısmi): pano wire format + hash döngü koruması tamam. **Eksik:** NSPasteboard/Win32 clipboard OS entegrasyonu.
+- [x] Adım 6: riflo-ffi saf C ABI (ADR 0002) — opak handle, callback vtable, uçtan uca Rust testi + saf C smoke testi geçti. **Eksik:** discovery/mDNS FFI export'u, pairing/PIN akışı FFI'sı.
+
+Kalan kritik iş (öncelik sırasıyla):
+1. RifloMac uygulaması: libriflo_ffi.dylib link + SwiftUI/AppKit menu bar + host capture/encode (RifloMedia) + client decode/render (Metal) + FFI input/encoder callback kablosu.
+2. Pano OS entegrasyonu (NSPasteboard + Win32) — clipboard stream'i session'a bağla.
+3. Client-side input capture (her platform) + usage_id üretimi.
+4. CoreAudio/WASAPI ses yakalama/çalma.
+5. Pairing/PIN FFI + keyring kalıcı kimlik (şu an her açılışta yeni kimlik üretiliyor — bilinen sınır).
+6. RifloIOS + RifloWinUI uygulamaları, dosya aktarımı, H.264 fallback, LAN cam-to-cam ölçümü, Windows runtime doğrulaması.
+
+Bilinen sınırlar: FFI kimliği kalıcı değil (keyring'e yazılmıyor), discovery FFI'da yok, MetalRenderer textureCache uyarısı doğrulanmadı, hiçbir UI henüz yok.
