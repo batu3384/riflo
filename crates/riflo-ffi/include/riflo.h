@@ -74,7 +74,8 @@ typedef void (*RifloDiscoveredCallback)(
     const char* peer_id,
     const char* name,
     const char* ip,
-    uint16_t port
+    uint16_t port,
+    const char* mac_hex
 );
 
 typedef struct RifloTelemetry {
@@ -96,7 +97,7 @@ int32_t riflo_host_peer_id(RifloHost* host, char* out_buffer, uintptr_t buffer_l
 int32_t riflo_client_peer_id(RifloClient* client, char* out_buffer, uintptr_t buffer_len);
 
 int32_t riflo_host_udp_port(RifloHost* host, uint16_t* out_port);
-int32_t riflo_host_advertise(RifloHost* host, const char* device_name);
+int32_t riflo_host_advertise(RifloHost* host, const char* device_name, const char* mac_hex);
 int32_t riflo_discovery_start(RifloDiscoveredCallback callback, void* user_data, RifloDiscovery** out_discovery);
 void riflo_discovery_stop(RifloDiscovery* discovery);
 int32_t riflo_client_trust_peer(RifloClient* client, const char* peer_id);
@@ -211,6 +212,7 @@ void riflo_session_close(RifloSession* session);
 uint32_t riflo_input_macos_keycode_to_usage(uint16_t keycode);
 uint32_t riflo_input_windows_scancode_to_usage(uint16_t scancode);
 
+int32_t riflo_wol_send(const char* mac_hex, const char* broadcast_ipv4);
 #ifdef __cplusplus
 }
 #endif

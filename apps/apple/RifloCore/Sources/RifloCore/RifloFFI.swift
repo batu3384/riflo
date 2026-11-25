@@ -42,13 +42,16 @@ public struct DiscoveredDevice: Sendable, Identifiable, Equatable {
     public let name: String
     public let ip: String
     public let port: UInt16
+    /// WoL için mDNS TXT'den öğrenilen MAC — ilan edilmediyse nil.
+    public let macHex: String?
     public var id: String { peerId }
 
-    public init(peerId: String, name: String, ip: String, port: UInt16) {
+    public init(peerId: String, name: String, ip: String, port: UInt16, macHex: String? = nil) {
         self.peerId = peerId
         self.name = name
         self.ip = ip
         self.port = port
+        self.macHex = macHex
     }
 }
 
@@ -229,8 +232,50 @@ public final class RifloHostHandle: @unchecked Sendable {
     }
 
     public func advertise(deviceName: String) throws {
+        // WoL §12: primary ethernet MAC'i mDNS TXT'de ilan edilir —
+        // client'lar çevrimdışı cihazı uyandırabilmek için önbeller.
+        let macHex = Self.primaryEthernetMacHex()
         try deviceName.withCString { cstr in
-            try require(riflo_host_advertise(handle, cstr))
+            if let macHex {
+                try macHex.withCString { macCstr in
+                    try require(riflo_host_advertise(handle, cstr, macCstr))
+                }
+            } else {
+                try require(riflo_host_advertise(handle, cstr, nil))
+            }
+        }
+    }
+
+    /// en0/en1 üzerinden AF_LINK MAC — hex 12 karakter, bulunamazsa nil.
+    private static func primaryEthernetMacHex() -> String? {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0, let first = head else { return nil }
+        defer { freeifaddrs(head) }
+        var current: UnsafeMutablePointer<ifaddrs>? = first
+        while let ifa = current {
+            let name = String(cString: ifa.pointee.ifa_name)
+            if (name == "en0" || name == "en1"), let addr = ifa.pointee.ifa_addr,
+               addr.pointee.sa_family == UInt8(AF_LINK) {
+                let data = addr.withMemoryRebound(to: sockaddr_dl.self, capacity: 1) { $0.pointee }
+                let macLength = Int(data.sdl_alen)
+                guard macLength == 6 else { return nil }
+                let bytes = withUnsafeBytes(of: data.sdl_data) { raw -> [UInt8] in
+                    let start = Int(data.sdl_nlen)
+                    return Array(raw[start..<start + 6])
+                }
+                return bytes.map { String(format: "%02x", $0) }.joined()
+            }
+            current = ifa.pointee.ifa_next
+        }
+        return nil
+    }
+
+    /// SECURITY.md §12: subnet broadcast'e Magic Packet — dönüş yalnızca "paket gönderildi".
+    public static func sendWakeOnLan(macHex: String, broadcastIpv4: String) throws {
+        try macHex.withCString { macCstr in
+            try broadcastIpv4.withCString { bcastCstr in
+                try require(riflo_wol_send(macCstr, bcastCstr))
+            }
         }
     }
 

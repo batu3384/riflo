@@ -262,7 +262,7 @@ async fn mdns_advertised_peer_is_discovered_on_loopback_host() {
 
     let ports = MdnsPorts::single(port).expect("mDNS ports");
     let advertiser =
-        MdnsAdvertiser::start(peer_id, ports, "Riflo Test Host").expect("advertise mDNS");
+        MdnsAdvertiser::start(peer_id, ports, "Riflo Test Host", None).expect("advertise mDNS");
     let browser = MdnsBrowser::start().expect("browse mDNS");
     let discovered = browser
         .discover_one(Duration::from_secs(5))

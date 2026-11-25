@@ -1774,8 +1774,14 @@ pub unsafe extern "C" fn riflo_session_peer_capabilities(
     0
 }
 
-type DiscoveryCallbackFfi =
-    extern "C" fn(*mut core::ffi::c_void, *const c_char, *const c_char, *const c_char, u16);
+type DiscoveryCallbackFfi = extern "C" fn(
+    *mut core::ffi::c_void,
+    *const c_char,
+    *const c_char,
+    *const c_char,
+    u16,
+    *const c_char,
+);
 
 pub struct RifloDiscovery {
     task: tokio::task::JoinHandle<()>,
@@ -1788,6 +1794,7 @@ pub struct RifloDiscovery {
 pub unsafe extern "C" fn riflo_host_advertise(
     host: *mut RifloHost,
     device_name: *const c_char,
+    mac_hex: *const c_char,
 ) -> i32 {
     if host.is_null() {
         return -1;
@@ -1802,7 +1809,31 @@ pub unsafe extern "C" fn riflo_host_advertise(
     let Ok(ports) = MdnsPorts::single(port) else {
         return -2;
     };
-    match MdnsAdvertiser::start(peer, ports, &name) {
+    // WoL MAC — spec §12: yanlış format reddedilir (12 hex karakter ya da null)
+    let mac: Option<[u8; 6]> = if mac_hex.is_null() {
+        None
+    } else {
+        let hex = unsafe { c_str(mac_hex) }.unwrap_or("");
+        if hex.len() != 12 {
+            return -4;
+        }
+        let mut mac = [0u8; 6];
+        let mut valid = true;
+        for (index, byte) in mac.iter_mut().enumerate() {
+            match u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16) {
+                Ok(value) => *byte = value,
+                Err(_) => {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+        if !valid {
+            return -4;
+        }
+        Some(mac)
+    };
+    match MdnsAdvertiser::start(peer, ports, &name, mac) {
         Ok(advertiser) => {
             if let Ok(mut guard) = unsafe { &(*host) }.advertiser.lock() {
                 *guard = Some(advertiser);
@@ -1844,12 +1875,18 @@ pub unsafe extern "C" fn riflo_discovery_start(
                     .map(|addr| (addr.ip().to_string(), addr.port()))
                     .unwrap_or_else(|| (String::new(), 0));
                 let ip_c = std::ffi::CString::new(ip).unwrap_or_default();
+                let mac_hex = peer
+                    .mac
+                    .map(|mac| mac.iter().map(|byte| format!("{byte:02x}")).collect::<String>())
+                    .unwrap_or_default();
+                let mac_c = std::ffi::CString::new(mac_hex).unwrap_or_default();
                 callback(
                     user_data.ptr(),
                     id.as_ptr(),
                     name.as_ptr(),
                     ip_c.as_ptr(),
                     port,
+                    mac_c.as_ptr(),
                 );
             }
         });
@@ -2156,5 +2193,40 @@ pub unsafe extern "C" fn riflo_host_session_send_monitors(
             .map(|()| 0)
             .unwrap_or(-3),
         _ => -4,
+    }
+}
+
+/// SECURITY.md §12 Wake-on-LAN — subnet broadcast adresine Magic Packet gönderir.
+/// Başarı yalnızca "paket gönderildi" anlamına gelir; cihazın uyandığı garanti edilemez.
+/// # Safety
+/// `mac_hex` ve `broadcast_ipv4` null-terminated UTF-8 olmalı; mac 12 hex karakter.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn riflo_wol_send(mac_hex: *const c_char, broadcast_ipv4: *const c_char) -> i32 {
+    if mac_hex.is_null() || broadcast_ipv4.is_null() {
+        return -1;
+    }
+    let hex = unsafe { c_str(mac_hex) }.unwrap_or("");
+    if hex.len() != 12 {
+        return -4;
+    }
+    let mut mac = [0u8; 6];
+    for (index, byte) in mac.iter_mut().enumerate() {
+        match u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16) {
+            Ok(value) => *byte = value,
+            Err(_) => return -4,
+        }
+    }
+    let broadcast_text = unsafe { c_str(broadcast_ipv4) }.unwrap_or("");
+    let Ok(ip) = broadcast_text.parse::<std::net::Ipv4Addr>() else {
+        return -5;
+    };
+    // genel internet broadcast'i spec gereği reddedilir
+    if ip == std::net::Ipv4Addr::new(255, 255, 255, 255) || ip.octets()[3] != 255 {
+        return -6;
+    }
+    let addr = std::net::SocketAddr::new(std::net::IpAddr::V4(ip), riflo_net::WOL_DEFAULT_PORT);
+    match runtime().block_on(riflo_net::send_wake_on_lan(&mac, addr)) {
+        Ok(()) => 0,
+        Err(_) => -3,
     }
 }

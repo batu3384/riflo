@@ -46,7 +46,9 @@ pub struct MdnsAdvertiser {
 }
 
 impl MdnsAdvertiser {
-    pub fn start(peer_id: PeerId, ports: MdnsPorts, device_name: &str) -> Result<Self> {
+    /// `mac` verilirse TXT kaydına hex formatında eklenir — WoL için client'lar
+    /// çevrimdışı cihazın MAC'ini discovery üzerinden öğrenip önbelleğe alır.
+    pub fn start(peer_id: PeerId, ports: MdnsPorts, device_name: &str, mac: Option<[u8; 6]>) -> Result<Self> {
         let primary_port = ports
             .primary()
             .ok_or(NetError::InvalidDiscoveredPeer("missing mDNS port"))?;
@@ -67,6 +69,10 @@ impl MdnsAdvertiser {
         }
         if let Some(port) = ports.ipv6 {
             properties.insert("p6".to_owned(), port.to_string());
+        }
+        if let Some(mac) = mac {
+            let hex: String = mac.iter().map(|byte| format!("{byte:02x}")).collect();
+            properties.insert("mac".to_owned(), hex);
         }
         let service = ServiceInfo::new(
             MDNS_SERVICE_TYPE,
@@ -197,10 +203,25 @@ pub fn parse_resolved_service(resolved: &ResolvedService) -> Result<DiscoveredPe
             "no usable direct addresses",
         ));
     }
+    // WoL MAC — spec §12: yanlış format reddedilir (12 hex karakter zorunlu)
+    let mac = resolved
+        .txt_properties
+        .get_property_val_str("mac")
+        .and_then(|hex| {
+            if hex.len() != 12 {
+                return None;
+            }
+            let mut mac = [0u8; 6];
+            for (index, byte) in mac.iter_mut().enumerate() {
+                *byte = u8::from_str_radix(hex.get(index * 2..index * 2 + 2)?, 16).ok()?;
+            }
+            Some(mac)
+        });
     Ok(DiscoveredPeer {
         peer_id,
         direct_addrs,
         device_name,
+        mac,
         service_name: Some(resolved.fullname.clone()),
     })
 }

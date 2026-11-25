@@ -5,14 +5,15 @@ final class DiscoveryContext {
     var onDevice: (DiscoveredDevice) -> Void = { _ in }
 }
 
-private let discoveredCallback: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UInt16) -> Void = { userData, peerId, name, ip, port in
+private let discoveredCallback: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UInt16, UnsafePointer<CChar>?) -> Void = { userData, peerId, name, ip, port, mac in
     guard let userData, let peerId else { return }
     let context = Unmanaged<DiscoveryContext>.fromOpaque(userData).takeUnretainedValue()
     let device = DiscoveredDevice(
         peerId: String(cString: peerId),
         name: name.map { String(cString: $0) } ?? "",
         ip: ip.map { String(cString: $0) } ?? "",
-        port: port
+        port: port,
+        macHex: mac.map { String(cString: $0) }.flatMap { $0.isEmpty ? nil : $0 }
     )
     context.onDevice(device)
 }

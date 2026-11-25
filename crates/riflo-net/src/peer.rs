@@ -68,6 +68,8 @@ pub struct DiscoveredPeer {
     pub direct_addrs: Vec<SocketAddr>,
     pub device_name: Option<String>,
     pub service_name: Option<String>,
+    /// WoL için discovery üzerinden öğrenilen MAC — advertise edilmemişse None.
+    pub mac: Option<[u8; 6]>,
 }
 
 impl DiscoveredPeer {
@@ -88,6 +90,7 @@ impl DiscoveredPeer {
             direct_addrs,
             device_name: None,
             service_name: None,
+            mac: None,
         })
     }
 
@@ -97,6 +100,7 @@ impl DiscoveredPeer {
         Self {
             peer_id,
             direct_addrs: Vec::new(),
+            mac: None,
             device_name: None,
             service_name: None,
         }
