@@ -296,6 +296,19 @@ public final class ClientSessionController: ObservableObject {
         }
     }
 
+    /// SECURITY.md §6: kullanıcı güvendiği cihazları görebilmeli ve erişimi kaldırabilmeli.
+    /// iOS client'ın trusted kayıtları pairing yaptığı host'lardır.
+    @Published public private(set) var trustedPeers: [TrustedPeer] = []
+
+    public func refreshTrustedPeers() {
+        trustedPeers = client.trustedPeers
+    }
+
+    public func revokeTrustedPeer(_ peerId: String) {
+        try? client.revokePeer(peerId)
+        refreshTrustedPeers()
+    }
+
     /// Uzak monitör değiştirme — host tarafında display switch tetiklenir.
     public func selectMonitor(_ monitorId: UInt8) {
         activeMonitor = monitorId

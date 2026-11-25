@@ -11,6 +11,7 @@ public struct DeviceListView: View {
     @State private var remotePeerId = ""
     @State private var showQrScanner = false
     @State private var qrError = false
+    @State private var showTrustedSheet = false
 
     public init(controller: ClientSessionController) {
         self.controller = controller
@@ -88,6 +89,15 @@ public struct DeviceListView: View {
                 .background(.bar)
             }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        controller.refreshTrustedPeers()
+                        showTrustedSheet = true
+                    } label: {
+                        Image(systemName: "lock.shield")
+                    }
+                    .accessibilityIdentifier("riflo-trusted-button")
+                }
                 if QrScannerView.isSupported {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {
@@ -113,6 +123,38 @@ public struct DeviceListView: View {
                     }
                     .ignoresSafeArea()
                 }
+            }
+            .sheet(isPresented: $showTrustedSheet) {
+                NavigationStack {
+                    List {
+                        if controller.trustedPeers.isEmpty {
+                            Text("Güvenilen cihaz yok — bir host ile eşleştirme yaptığınızda burada listelenir")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        ForEach(controller.trustedPeers) { peer in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(peer.name.isEmpty ? "İsimsiz cihaz" : peer.name)
+                                    .font(.subheadline)
+                                Text(String(peer.peerId.prefix(16)) + "…")
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .onDelete { indexSet in
+                            for index in indexSet {
+                                controller.revokeTrustedPeer(controller.trustedPeers[index].peerId)
+                            }
+                        }
+                    }
+                    .navigationTitle("Güvenilen Cihazlar")
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Kapat") { showTrustedSheet = false }
+                        }
+                    }
+                }
+                .presentationDetents([.medium])
             }
             .alert("Geçersiz QR", isPresented: $qrError) {
                 Button("Tamam", role: .cancel) {}
