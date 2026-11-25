@@ -1316,3 +1316,109 @@ async fn monitor_list_flows_host_to_client_and_selection_flows_back() {
         .expect("channel open");
     assert_eq!(selected, 1);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn capabilities_flow_both_directions_and_are_queryable() {
+    let pair = endpoint_pair().await;
+    let accept_task = tokio::spawn({
+        let host = pair.host.clone();
+        async move { host.accept().await.expect("accept") }
+    });
+    let client_conn = pair.client.connect(&pair.host_peer).await.expect("connect");
+    let host_conn = accept_task.await.expect("join");
+
+    let (host_video_tx, _hv) = tokio::sync::mpsc::channel(64);
+    let (host_audio_tx, _ha) = tokio::sync::mpsc::channel(64);
+    let _host_dispatch =
+        riflo_net::DatagramDispatcher::start(host_conn.clone(), host_video_tx, host_audio_tx);
+    let (client_video_tx, cv_rx) = tokio::sync::mpsc::channel(64);
+    let (client_audio_tx, ca_rx) = tokio::sync::mpsc::channel(64);
+    let client_dispatch = Arc::new(riflo_net::DatagramDispatcher::start(
+        client_conn.clone(),
+        client_video_tx,
+        client_audio_tx,
+    ));
+
+    struct NoopEncoder;
+    impl riflo_net::EncoderControl for NoopEncoder {
+        fn request_keyframe(&self) {}
+        fn set_target_bitrate(&self, _bitrate: u32) {}
+        fn set_target_fps(&self, _fps: u16) {}
+    }
+
+    let host_task = tokio::spawn(async move {
+        riflo_net::HostSession::new(
+            host_conn,
+            Arc::new(NoopEncoder),
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+            1100,
+            Box::new(|_| {}),
+        )
+        .await
+        .expect("host session")
+    });
+
+    let client_session = riflo_net::ClientSession::new(
+        client_conn,
+        Arc::clone(&client_dispatch),
+        riflo_net::ClientMediaPipeline {
+            video_rx: cv_rx,
+            audio_rx: ca_rx,
+            frame_callback: Box::new(|_, _| {}),
+            cursor_callback: Box::new(|_| {}),
+            clipboard_callback: Box::new(|_| {}),
+            audio_pcm_callback: Box::new(|_| {}),
+            monitor_list_callback: Box::new(|_| {}),
+        },
+        riflo_core::ReassemblerConfig {
+            fragment_stride: 1100,
+            ..riflo_core::ReassemblerConfig::default()
+        },
+    )
+    .await
+    .expect("client session");
+    let host_session = host_task.await.expect("host task");
+
+    // iki taraf da kendi yeteneklerini ilan eder
+    client_session
+        .send_control(ControlMessage::Capabilities {
+            capabilities: riflo_protocol::CAP_HEVC_DECODE | riflo_protocol::CAP_CLIENT,
+            max_fps: 60,
+            max_width: 2560,
+            max_height: 1440,
+        })
+        .await
+        .expect("client announce");
+    host_session
+        .send_control(ControlMessage::Capabilities {
+            capabilities: riflo_protocol::CAP_HEVC_ENCODE | riflo_protocol::CAP_HOST,
+            max_fps: 120,
+            max_width: 5120,
+            max_height: 2880,
+        })
+        .await
+        .expect("host announce");
+
+    // her iki taraf da karşı tarafın yeteneklerini sorgulayabilmeli
+    timeout(Duration::from_secs(3), async {
+        loop {
+            if host_session.peer_capabilities().is_some()
+                && client_session.peer_capabilities().is_some()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("capabilities must arrive both ways");
+
+    let (client_caps, client_fps, _, _) = host_session.peer_capabilities().expect("client caps");
+    assert_ne!(client_caps & riflo_protocol::CAP_CLIENT, 0, "client role bit");
+    assert_eq!(client_fps, 60, "client max fps");
+    let (host_caps, host_fps, host_w, _) = client_session.peer_capabilities().expect("host caps");
+    assert_ne!(host_caps & riflo_protocol::CAP_HOST, 0, "host role bit");
+    assert_eq!(host_fps, 120, "host max fps");
+    assert_eq!(host_w, 5120, "host max width");
+}

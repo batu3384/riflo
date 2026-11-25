@@ -46,6 +46,20 @@ public final class RifloSession: @unchecked Sendable {
         }
     }
 
+    public func announceCapabilities(_ caps: UInt64, maxFps: UInt16, maxWidth: UInt32, maxHeight: UInt32) throws {
+        try require(riflo_session_announce_capabilities(handle, caps, maxFps, maxWidth, maxHeight))
+    }
+
+    /// Karşı tarafın ilan ettiği yetenekler — ilan gelene kadar nil.
+    public func peerCapabilities() -> (caps: UInt32, maxFps: UInt32, maxWidth: UInt32, maxHeight: UInt32)? {
+        var arr = [UInt32](repeating: 0, count: 4)
+        let status = arr.withUnsafeMutableBufferPointer { buf in
+            riflo_session_peer_capabilities(handle, buf.baseAddress)
+        }
+        guard status == 0 else { return nil }
+        return (arr[0], arr[1], arr[2], arr[3])
+    }
+
     public func sendClipboardText(_ text: String) throws {
         try text.withCString { cstr in
             try require(riflo_session_send_clipboard_text(handle, cstr))
@@ -322,7 +336,10 @@ extension RifloHostHandle {
             Unmanaged<HostAcceptContext>.fromOpaque(opaque).release()
             throw RifloError(status: status)
         }
-        return RifloSession(handle: session, context: opaque)
+        let rifloSession = RifloSession(handle: session, context: opaque)
+        // macOS donanımı HEVC encode destekler — CAP_HEVC_ENCODE(2) | CAP_HOST(64) = 66
+        try? rifloSession.announceCapabilities(66, maxFps: 120, maxWidth: 5120, maxHeight: 2880)
+        return rifloSession
     }
 }
 
@@ -378,7 +395,10 @@ extension RifloClientHandle {
             Unmanaged<ClientConnectContext>.fromOpaque(opaque).release()
             throw RifloError(status: status)
         }
-        return RifloSession(handle: session, context: opaque)
+        let rifloSession = RifloSession(handle: session, context: opaque)
+        // CAP_HEVC_DECODE(1) | CAP_CLIENT(128) = 129
+        try? rifloSession.announceCapabilities(129, maxFps: 60, maxWidth: 2560, maxHeight: 1440)
+        return rifloSession
     }
 }
 

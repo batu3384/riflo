@@ -328,6 +328,15 @@ state.lock.unlock()
 print("e2e-harness: input=\(inputCount) hostClip=\(hostClip ?? "-") clientClip=\(clientClip ?? "-") cursor=\(cursorCount) audioSamples=\(audioSamples)")
 
 if inputCount < 7 { failures.append("host input event sayısı düşük: \(inputCount) < 7") }
+// capabilities ilanları çift yönlü ulaşmalı (connect/accept otomatik ilan eder)
+if let caps = hostSession.peerCapabilities() {
+    if caps.caps != 129 { failures.append("host'un gördüğü client caps hatalı: \(caps.caps)") }
+} else { failures.append("host client capabilities alamadı") }
+if let clientSession = clientBox.session {
+    if let caps = clientSession.peerCapabilities() {
+        if caps.caps != 66 { failures.append("client'ın gördüğü host caps hatalı: \(caps.caps)") }
+    } else { failures.append("client host capabilities alamadı") }
+}
 if hostClip != "riflo-e2e-pano-client" { failures.append("client→host pano hatalı: \(hostClip ?? "nil")") }
 if clientClip != "riflo-e2e-pano-host" { failures.append("host→client pano hatalı: \(clientClip ?? "nil")") }
 if cursorCount < 1 { failures.append("imleç pozisyonu client'a ulaşmadı") }

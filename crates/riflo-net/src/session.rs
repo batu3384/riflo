@@ -23,6 +23,15 @@ pub type ClipboardCallback = Box<dyn FnMut(ClipboardMessage) + Send>;
 pub type InputCallback = Box<dyn FnMut(InputMessage) + Send>;
 pub type MonitorListCallback = Box<dyn FnMut(Vec<riflo_protocol::MonitorInfo>) + Send>;
 
+/// Karşı tarafın ilan ettiği yetenekler — capabilities kontrol mesajı alındığında dolar.
+pub type PeerCapabilities = Arc<std::sync::Mutex<Option<(u64, u16, u32, u32)>>>;
+
+fn store_capabilities(slot: &PeerCapabilities, capabilities: u64, max_fps: u16, max_width: u32, max_height: u32) {
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some((capabilities, max_fps, max_width, max_height));
+    }
+}
+
 pub struct HostSession {
     connection: RifloConnection,
     media_sender: Mutex<MediaSender>,
@@ -30,6 +39,7 @@ pub struct HostSession {
     input_send: AsyncMutex<iroh::endpoint::SendStream>,
     clipboard_send: AsyncMutex<iroh::endpoint::SendStream>,
     control_send: SharedControlSend,
+    peer_capabilities: PeerCapabilities,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -62,6 +72,8 @@ impl HostSession {
             ));
         }
         let control_send: SharedControlSend = Arc::new(AsyncMutex::new(control_send));
+        let peer_capabilities: PeerCapabilities = Arc::new(std::sync::Mutex::new(None));
+        let capabilities_slot = Arc::clone(&peer_capabilities);
 
         let mut tasks = Vec::new();
         tasks.push(tokio::spawn(async move {
@@ -109,6 +121,14 @@ impl HostSession {
                     ControlMessage::SelectMonitor { monitor_id } => {
                         monitor_callback(monitor_id);
                     }
+                    ControlMessage::Capabilities {
+                        capabilities,
+                        max_fps,
+                        max_width,
+                        max_height,
+                    } => {
+                        store_capabilities(&capabilities_slot, capabilities, max_fps, max_width, max_height);
+                    }
                     ControlMessage::Disconnect { .. } => break,
                     _ => {}
                 }
@@ -153,6 +173,7 @@ impl HostSession {
             input_send: AsyncMutex::new(input_send),
             clipboard_send: AsyncMutex::new(clipboard_send),
             control_send,
+            peer_capabilities,
             tasks,
         })
     }
@@ -210,6 +231,11 @@ impl HostSession {
         &self.connection
     }
 
+    /// Karşı tarafın ilan ettiği yetenekler — capabilities mesajı gelene kadar `None`.
+    pub fn peer_capabilities(&self) -> Option<(u64, u16, u32, u32)> {
+        self.peer_capabilities.lock().ok().and_then(|guard| *guard)
+    }
+
     pub fn shutdown(self) {
         for task in &self.tasks {
             task.abort();
@@ -222,6 +248,7 @@ pub struct ClientSession {
     input_send: AsyncMutex<iroh::endpoint::SendStream>,
     clipboard_send: AsyncMutex<iroh::endpoint::SendStream>,
     control_send: SharedControlSend,
+    peer_capabilities: PeerCapabilities,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -257,6 +284,8 @@ impl ClientSession {
         let (clipboard_send, mut clipboard_recv) =
             connection.open_bi_stream(StreamKind::Clipboard).await?;
         let control_send: SharedControlSend = Arc::new(AsyncMutex::new(control_send));
+        let peer_capabilities: PeerCapabilities = Arc::new(std::sync::Mutex::new(None));
+        let capabilities_slot = Arc::clone(&peer_capabilities);
 
         let mut tasks = Vec::new();
         {
@@ -300,6 +329,14 @@ impl ClientSession {
                 match recv_control_message(&mut control_recv, &mut scratch).await {
                     Ok(ControlMessage::MonitorList { monitors }) => {
                         monitor_list_callback(monitors);
+                    }
+                    Ok(ControlMessage::Capabilities {
+                        capabilities,
+                        max_fps,
+                        max_width,
+                        max_height,
+                    }) => {
+                        store_capabilities(&capabilities_slot, capabilities, max_fps, max_width, max_height);
                     }
                     Ok(ControlMessage::Disconnect { .. }) => break,
                     Ok(_) => {}
@@ -389,6 +426,7 @@ impl ClientSession {
             input_send: AsyncMutex::new(input_send),
             clipboard_send: AsyncMutex::new(clipboard_send),
             control_send,
+            peer_capabilities,
             tasks,
         })
     }
@@ -433,6 +471,11 @@ impl ClientSession {
 
     pub const fn connection(&self) -> &RifloConnection {
         &self.connection
+    }
+
+    /// Karşı tarafın ilan ettiği yetenekler — capabilities mesajı gelene kadar `None`.
+    pub fn peer_capabilities(&self) -> Option<(u64, u16, u32, u32)> {
+        self.peer_capabilities.lock().ok().and_then(|guard| *guard)
     }
 
     pub fn shutdown(self) {

@@ -243,6 +243,32 @@ fn ffi_host_client_video_and_input_roundtrip() {
         "audio pcm must reach client through ffi"
     );
 
+    // capabilities çift yönlü ilan + sorgulama
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_session_announce_capabilities(client_session, 0x81, 60, 2560, 1440) },
+        0
+    );
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_session_announce_capabilities(host_session, 0x42, 120, 5120, 2880) },
+        0
+    );
+    let mut host_caps = [0_u32; 4];
+    let mut client_caps = [0_u32; 4];
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let host_rc = unsafe { riflo_ffi::riflo_session_peer_capabilities(host_session, host_caps.as_mut_ptr()) };
+        let client_rc = unsafe { riflo_ffi::riflo_session_peer_capabilities(client_session, client_caps.as_mut_ptr()) };
+        if host_rc == 0 && client_rc == 0 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "capabilities must arrive through ffi");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(host_caps[0], 0x81, "host sees client capabilities");
+    assert_eq!(host_caps[1], 60, "client max fps");
+    assert_eq!(client_caps[0], 0x42, "client sees host capabilities");
+    assert_eq!(client_caps[2], 5120, "host max width");
+
     let mut rtt = 0_u32;
     assert_eq!(
         unsafe { riflo_ffi::riflo_session_measure_rtt_us(client_session, &mut rtt) },

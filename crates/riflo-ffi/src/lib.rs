@@ -1105,6 +1105,72 @@ pub unsafe extern "C" fn riflo_session_send_clipboard_text(
     }
 }
 
+#[unsafe(no_mangle)]
+/// # Safety
+pub unsafe extern "C" fn riflo_session_announce_capabilities(
+    session: *mut RifloSession,
+    capabilities: u64,
+    max_fps: u16,
+    max_width: u32,
+    max_height: u32,
+) -> i32 {
+    if session.is_null() {
+        return -1;
+    }
+    let guard = match unsafe { (*session).kind.lock() } {
+        Ok(guard) => guard,
+        Err(_) => return -2,
+    };
+    let message = riflo_protocol::ControlMessage::Capabilities {
+        capabilities,
+        max_fps,
+        max_width,
+        max_height,
+    };
+    let result = match guard.as_ref() {
+        Some(SessionKind::Host(host)) => runtime().block_on(host.send_control(message)),
+        Some(SessionKind::Client(client)) => runtime().block_on(client.send_control(message)),
+        None => return -4,
+    };
+    match result {
+        Ok(()) => 0,
+        Err(_) => -3,
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+///
+/// `out` dört u32'lık diziye işaret etmeli: [capabilities_lo, capabilities_hi, max_fps, max_width]; max_height döndürülmez — genişletme gerektiğinde yeni export.
+/// Basitleştirilmiş düzen: out[0]=capabilities (u64 sığar — bit 0-7 kullanımda), out[1]=max_fps, out[2]=max_width, out[3]=max_height.
+pub unsafe extern "C" fn riflo_session_peer_capabilities(
+    session: *mut RifloSession,
+    out: *mut u32,
+) -> i32 {
+    if session.is_null() || out.is_null() {
+        return -1;
+    }
+    let guard = match unsafe { (*session).kind.lock() } {
+        Ok(guard) => guard,
+        Err(_) => return -2,
+    };
+    let caps = match guard.as_ref() {
+        Some(SessionKind::Host(host)) => host.peer_capabilities(),
+        Some(SessionKind::Client(client)) => client.peer_capabilities(),
+        None => return -4,
+    };
+    match caps {
+        Some((capabilities, max_fps, max_width, max_height)) => unsafe {
+            *out = capabilities as u32;
+            *out.add(1) = u32::from(max_fps);
+            *out.add(2) = max_width;
+            *out.add(3) = max_height;
+        },
+        None => return -5,
+    }
+    0
+}
+
 type DiscoveryCallbackFfi =
     extern "C" fn(*mut core::ffi::c_void, *const c_char, *const c_char, *const c_char, u16);
 

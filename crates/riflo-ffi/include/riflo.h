@@ -143,6 +143,12 @@ int32_t riflo_session_send_scroll(RifloSession* session, int16_t dx, int16_t dy)
 int32_t riflo_session_request_keyframe(RifloSession* session);
 int32_t riflo_session_send_clipboard_text(RifloSession* session, const char* text);
 int32_t riflo_session_send_audio_pcm(RifloSession* session, const int16_t* pcm, uintptr_t samples);
+
+/* Yerel yetenekleri karşı tarafa ilan eder. */
+int32_t riflo_session_announce_capabilities(RifloSession* session, uint64_t capabilities, uint16_t max_fps, uint32_t max_width, uint32_t max_height);
+
+/* Karşı taraf yeteneklerini okur; out 4 u32'lık dizi: [capabilities, max_fps, max_width, max_height]. İlan henüz gelmediyse -5. */
+int32_t riflo_session_peer_capabilities(RifloSession* session, uint32_t* out);
 int32_t riflo_session_send_cursor_position(RifloSession* session, int32_t x, int32_t y);
 int32_t riflo_session_telemetry(RifloSession* session, RifloTelemetry* out_telemetry);
 int32_t riflo_session_measure_rtt_us(RifloSession* session, uint32_t* out_rtt_us);
