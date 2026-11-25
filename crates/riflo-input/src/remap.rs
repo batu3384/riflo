@@ -24,19 +24,14 @@ pub struct TranslatedKey {
     pub down: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SuppressedMeta {
-    None,
-    Left,
-    Right,
-}
+
 
 pub struct RemapEngine {
     mode: RemapMode,
     host: HostOs,
     client: ClientOs,
     meta_held: bool,
-    suppressed_meta: SuppressedMeta,
+    suppressed_meta: bool,
     alt_pressed_for_combo: bool,
     combo_key: Option<u32>,
 }
@@ -48,7 +43,7 @@ impl RemapEngine {
             host,
             client,
             meta_held: false,
-            suppressed_meta: SuppressedMeta::None,
+            suppressed_meta: false,
             alt_pressed_for_combo: false,
             combo_key: None,
         }
@@ -100,15 +95,14 @@ impl RemapEngine {
                 self.combo_key = None;
                 return out;
             }
-            let ctrl = if self.suppressed_meta == SuppressedMeta::None {
-                if usage_id == usage::KEY_LEFT_META {
-                    usage::KEY_LEFT_CTRL
-                } else {
-                    usage::KEY_RIGHT_CTRL
-                }
-            } else {
-                self.suppressed_meta = SuppressedMeta::None;
+            if self.suppressed_meta {
+                self.suppressed_meta = false;
                 return out;
+            }
+            let ctrl = if usage_id == usage::KEY_LEFT_META {
+                usage::KEY_LEFT_CTRL
+            } else {
+                usage::KEY_RIGHT_CTRL
             };
             out.push(TranslatedKey {
                 usage_id: ctrl,
@@ -117,46 +111,50 @@ impl RemapEngine {
             return out;
         }
 
-        if down && self.meta_held {
-            if let Some((special_key, hold_alt)) = special_combo(usage_id) {
-                let mut out = Vec::new();
-                out.push(TranslatedKey {
+        if down
+            && self.meta_held
+            && let Some((special_key, hold_alt)) = special_combo(usage_id)
+        {
+            let out = vec![
+                TranslatedKey {
                     usage_id: usage::KEY_LEFT_CTRL,
                     down: false,
-                });
-                out.push(TranslatedKey {
+                },
+                TranslatedKey {
                     usage_id: usage::KEY_LEFT_ALT,
                     down: true,
-                });
-                self.alt_pressed_for_combo = hold_alt;
-                self.combo_key = Some(usage_id);
-                self.suppressed_meta = SuppressedMeta::Left;
-                out.push(TranslatedKey {
+                },
+                TranslatedKey {
                     usage_id: special_key,
                     down: true,
-                });
-                return out;
-            }
+                },
+            ];
+            self.alt_pressed_for_combo = hold_alt;
+            self.combo_key = Some(usage_id);
+            self.suppressed_meta = true;
+            return out;
         }
-        if !down && self.combo_key == Some(usage_id) {
-            if let Some((special_key, _)) = special_combo(usage_id) {
-                let mut out = Vec::new();
-                out.push(TranslatedKey {
+        if !down
+            && self.combo_key == Some(usage_id)
+            && let Some((special_key, _)) = special_combo(usage_id)
+        {
+            let out = vec![
+                TranslatedKey {
                     usage_id: special_key,
                     down: false,
-                });
-                out.push(TranslatedKey {
+                },
+                TranslatedKey {
                     usage_id: usage::KEY_LEFT_ALT,
                     down: false,
-                });
-                out.push(TranslatedKey {
+                },
+                TranslatedKey {
                     usage_id: usage::KEY_LEFT_CTRL,
                     down: true,
-                });
-                self.alt_pressed_for_combo = false;
-                self.combo_key = None;
-                return out;
-            }
+                },
+            ];
+            self.alt_pressed_for_combo = false;
+            self.combo_key = None;
+            return out;
         }
         self.press(usage_id, down)
     }
