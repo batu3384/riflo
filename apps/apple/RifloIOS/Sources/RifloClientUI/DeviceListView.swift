@@ -33,9 +33,53 @@ public struct DeviceListView: View {
                             pinDigits = ""
                             pinTarget = device
                         } label: {
-                            Label(device.name, systemImage: "desktopcomputer")
+                            HStack(spacing: 12) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 9)
+                                        .fill(RifloTheme.iconTileGradient(for: device.platformIcon))
+                                        .frame(width: 38, height: 38)
+                                    Image(systemName: device.platformIcon)
+                                        .font(.system(size: 16, weight: .medium))
+                                        .foregroundStyle(.white)
+                                }
+                                .overlay(alignment: .bottomTrailing) {
+                                    Circle()
+                                        .fill(RifloTheme.online)
+                                        .frame(width: 9, height: 9)
+                                        .overlay(Circle().strokeBorder(Color(uiColor: .systemBackground), lineWidth: 2))
+                                        .offset(x: 2, y: 2)
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(device.name)
+                                        .font(.body.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    HStack(spacing: 6) {
+                                        Text(device.ip)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        if controller.trustedPeers.contains(where: { $0.id == device.peerId }) {
+                                            Text("Güvenilen")
+                                                .font(.caption2.weight(.medium))
+                                                .foregroundStyle(RifloTheme.online)
+                                                .padding(.horizontal, 5)
+                                                .padding(.vertical, 1)
+                                                .background(RifloTheme.online.opacity(0.12), in: Capsule())
+                                        }
+                                    }
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(RifloTheme.accent)
+                            }
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        // XCUITest cihazı identifier üzerinden bulur
+                        .accessibilityIdentifier(device.name)
                     }
+                    .listStyle(.insetGrouped)
                 }
             }
             .alert("Eşleştirme PIN'i", isPresented: Binding(
@@ -197,6 +241,15 @@ private struct TrustedPeersSheet: View {
                 }
             }
         }
+    }
+}
+
+private extension DiscoveredDevice {
+    var platformIcon: String {
+        let lowered = name.lowercased()
+        if lowered.contains("ipad") { return "ipad" }
+        if lowered.contains("mac") || lowered.contains("macbook") { return "laptopcomputer" }
+        return "desktopcomputer"
     }
 }
 #endif

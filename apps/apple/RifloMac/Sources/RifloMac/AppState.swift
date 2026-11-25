@@ -140,6 +140,18 @@ final class AppState {
         pendingApproval = nil
     }
 
+    func toggleRequireApproval() {
+        requireApproval = !requireApproval
+    }
+
+    func toggleLockOnSessionEnd() {
+        lockOnSessionEnd = !lockOnSessionEnd
+    }
+
+    func toggleLanOnly() {
+        lanOnly = !lanOnly
+    }
+
     func terminateAllSessions() {
         guard let host else { return }
         let closed = host.terminateAllSessions()

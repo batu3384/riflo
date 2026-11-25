@@ -5,11 +5,12 @@ struct RifloMacApp: App {
     @State private var appState = AppState()
 
     var body: some Scene {
-        MenuBarExtra("Riflo", systemImage: appState.menuBarIcon) {
+        WindowGroup("Riflo", id: "main") {
             DeviceCenterView()
                 .environment(appState)
+                
         }
-        .menuBarExtraStyle(.window)
+        .defaultSize(width: 700, height: 500)
 
         WindowGroup(id: "session", for: String.self) { $peerId in
             if let peerId,
