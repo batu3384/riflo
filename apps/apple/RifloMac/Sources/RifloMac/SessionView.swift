@@ -119,6 +119,17 @@ struct HudPill: View {
                     .foregroundStyle(.white.opacity(0.7))
             }
 
+            Picker("", selection: Binding(
+                get: { controller.quality },
+                set: { controller.setQuality($0) }
+            )) {
+                Text("Akıcı").tag(UInt8(0))
+                Text("Dengeli").tag(UInt8(1))
+                Text("Keskin").tag(UInt8(2))
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 170)
+
             Text(controller.codecText)
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(Color(red: 0.17, green: 0.56, blue: 0.68))

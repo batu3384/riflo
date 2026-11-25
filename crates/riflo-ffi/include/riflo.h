@@ -168,3 +168,4 @@ int32_t riflo_session_send_file(RifloSession* session, const char* path, RifloFi
 
 uint64_t riflo_monotonic_time_ns(void);
 int32_t riflo_session_host_clock_offset_ns(RifloSession *session, int64_t *out_offset_ns);
+int32_t riflo_session_set_quality(RifloSession *session, uint8_t quality);

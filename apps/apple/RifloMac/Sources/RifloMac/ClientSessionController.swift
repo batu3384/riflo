@@ -77,6 +77,7 @@ final class ClientSessionController {
     var errorMessage: String?
     var rttText: String?
     var latencyText: String?
+    var quality: UInt8 = 1
     var cursorX: Double = -1
     var cursorY: Double = -1
     var cursorVisible = false
@@ -265,6 +266,14 @@ final class ClientSessionController {
                 }
                 try? await Task.sleep(for: .milliseconds(500))
             }
+        }
+    }
+
+    func setQuality(_ quality: UInt8) {
+        self.quality = quality
+        let box = sessionBox
+        Task.detached(priority: .userInitiated) {
+            try? box.session?.setQuality(quality)
         }
     }
 

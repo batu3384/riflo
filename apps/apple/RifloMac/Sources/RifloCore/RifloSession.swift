@@ -49,6 +49,11 @@ public final class RifloSession: @unchecked Sendable {
         }
     }
 
+    /// Kalite profili: 0=Akıcı, 1=Dengeli, 2=Keskin.
+    public func setQuality(_ quality: UInt8) throws {
+        try require(riflo_session_set_quality(handle, quality))
+    }
+
     public func requestKeyframe() throws {
         try require(riflo_session_request_keyframe(handle))
     }

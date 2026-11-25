@@ -589,8 +589,7 @@ async fn telemetry_feedback_loop_drives_abr_and_encoder() {
 
 #[tokio::test]
 async fn full_session_video_input_cursor_and_telemetry() {
-    use riflo_core::ReassemblerConfig;
-    use riflo_net::{ClientSession, DatagramDispatcher, EncoderControl, HostSession};
+    use riflo_net::{DatagramDispatcher, EncoderControl};
     use riflo_protocol::{InputMessage, KeyAction, MouseButton};
     use std::sync::Mutex;
     use tokio::sync::mpsc;
@@ -1106,7 +1105,6 @@ async fn clock_offset_estimation_near_zero_on_loopback() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn quality_profile_caps_encoder_bitrate() {
-    use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
     struct CapProbe {
         bitrates: std::sync::Mutex<Vec<u32>>,
     }

@@ -865,6 +865,31 @@ pub unsafe extern "C" fn riflo_session_request_keyframe(session: *mut RifloSessi
 }
 
 #[unsafe(no_mangle)]
+/// Kalite profili gönderir (yalnızca client oturumu): 0=Fluent, 1=Balanced, 2=Sharp.
+/// # Safety
+/// `riflo_session_set_quality` requires valid non-null handles obtained from the corresponding create function.
+pub unsafe extern "C" fn riflo_session_set_quality(session: *mut RifloSession, quality: u8) -> i32 {
+    if session.is_null() {
+        return -1;
+    }
+    let profile = match riflo_protocol::Quality::try_from(quality) {
+        Ok(profile) => profile,
+        Err(_) => return -5,
+    };
+    let guard = match unsafe { (*session).kind.lock() } {
+        Ok(guard) => guard,
+        Err(_) => return -2,
+    };
+    match guard.as_ref() {
+        Some(SessionKind::Client(client)) => runtime()
+            .block_on(client.send_quality_profile(profile))
+            .map(|()| 0)
+            .unwrap_or(-3),
+        _ => -4,
+    }
+}
+
+#[unsafe(no_mangle)]
 /// # Safety
 /// `riflo_session_measure_rtt_us` requires valid non-null handles obtained from the corresponding create function;
 /// out pointers must be writable, input pointers readable for their documented length.
