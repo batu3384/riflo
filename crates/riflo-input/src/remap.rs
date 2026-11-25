@@ -24,8 +24,6 @@ pub struct TranslatedKey {
     pub down: bool,
 }
 
-
-
 pub struct RemapEngine {
     mode: RemapMode,
     host: HostOs,

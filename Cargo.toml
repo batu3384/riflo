@@ -6,6 +6,7 @@ members = [
     "crates/riflo-core",
     "crates/riflo-host-win",
     "crates/riflo-input",
+    "crates/riflo-audio",
 ]
 resolver = "3"
 

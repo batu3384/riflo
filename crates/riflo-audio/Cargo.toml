@@ -1,0 +1,11 @@
+[package]
+name = "riflo-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Riflo Opus 48kHz audio codec and adaptive jitter buffer"
+
+[dependencies]
+opus-pure = "0.2.5"
+thiserror.workspace = true
