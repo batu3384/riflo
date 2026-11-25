@@ -135,3 +135,42 @@ impl CursorEncodeState {
         (hash, needs)
     }
 }
+
+pub struct ClipboardEchoFilter {
+    last_sent_hash: Option<u64>,
+    last_received_hash: Option<u64>,
+}
+
+impl Default for ClipboardEchoFilter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ClipboardEchoFilter {
+    pub const fn new() -> Self {
+        Self {
+            last_sent_hash: None,
+            last_received_hash: None,
+        }
+    }
+
+    pub fn should_send(&mut self, content_hash: u64) -> bool {
+        if self.last_received_hash == Some(content_hash) {
+            return false;
+        }
+        if self.last_sent_hash == Some(content_hash) {
+            return false;
+        }
+        self.last_sent_hash = Some(content_hash);
+        true
+    }
+
+    pub fn should_apply_remote(&mut self, content_hash: u64) -> bool {
+        if self.last_received_hash == Some(content_hash) {
+            return false;
+        }
+        self.last_received_hash = Some(content_hash);
+        true
+    }
+}
