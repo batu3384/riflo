@@ -10,6 +10,8 @@ mod render;
 mod audio;
 #[cfg(windows)]
 mod inject;
+#[cfg(windows)]
+mod clipboard;
 #[cfg(all(windows, feature = "net-session"))]
 mod session;
 mod error;
@@ -27,7 +29,12 @@ pub use render::D3D11Renderer;
 pub use audio::{WasapiLoopbackCapture, WasapiRender};
 #[cfg(windows)]
 pub use inject::InputInjector;
+#[cfg(windows)]
+pub use clipboard::ClipboardSync;
 #[cfg(all(windows, feature = "net-session"))]
-pub use session::{CaptureLoopConfig, InjectionBridge, MftEncoderControl, run_capture_loop};
+pub use session::{
+    CaptureLoopConfig, InjectionBridge, MftEncoderControl, clipboard_apply_callback,
+    run_capture_loop, run_clipboard_loop,
+};
 pub use error::{HostError, Result};
 pub use wire::length_prefixed_to_annexb;

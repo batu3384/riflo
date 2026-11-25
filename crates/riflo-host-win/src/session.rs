@@ -9,6 +9,7 @@ use riflo_net::{EncoderControl, HostSession};
 use riflo_protocol::InputMessage;
 
 use crate::capture::DxgiCapture;
+use crate::clipboard::ClipboardSync;
 use crate::encode::{EncoderConfig, MftEncoder};
 use crate::inject::InputInjector;
 use crate::{HostError, Result};
@@ -160,4 +161,34 @@ pub fn run_capture_loop(
         sequence_timestamp = sequence_timestamp.wrapping_add(nanos_per_frame);
     }
     Ok(())
+}
+
+/// Host pano senkron döngüsü — tokio task'i olarak çalışır, yerel değişimi poll edip
+/// peer'a gönderir. 500ms aralık macOS ClipboardSync ile aynı.
+/// ClipboardSync Send olmadığından task tek thread'de tutulmalı (spawn_local veya
+/// doğrudan await ile sürülmeli).
+pub async fn run_clipboard_loop(session: Arc<HostSession>, stop: Arc<AtomicBool>) {
+    let mut sync = ClipboardSync::new();
+    while !stop.load(Ordering::Relaxed) {
+        if let Some(text) = sync.poll_local_change() {
+            // gönderim hatası döngüyü öldürmemeli — pano best-effort senkron
+            let _ = session
+                .send_clipboard(&riflo_protocol::ClipboardMessage::Text(text))
+                .await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+}
+
+/// Uzak pano metnini sisteme uygulayan callback adaptörü.
+/// HostSession constructor'ının istediği `FnMut(ClipboardMessage) + Send` imzasına uyar.
+/// image pano shortcut: metin-only — RifloWinUI fazında genişletilecek.
+pub fn clipboard_apply_callback() -> impl FnMut(riflo_protocol::ClipboardMessage) + Send {
+    let mut sync = ClipboardSync::new();
+    move |message| {
+        let riflo_protocol::ClipboardMessage::Text(text) = message else {
+            return;
+        };
+        let _ = sync.apply_remote(&text);
+    }
 }

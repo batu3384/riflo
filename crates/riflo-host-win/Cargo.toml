@@ -12,6 +12,7 @@ riflo-input = { path = "../riflo-input" }
 # oturum orkestrasyonu net stack gerektirir — ring cross-compile sınırı nedeniyle feature kapılı;
 # Windows cihazda `--features net-session` ile derlenir
 riflo-net = { path = "../riflo-net", optional = true }
+tokio = { workspace = true, optional = true, features = ["time"] }
 riflo-protocol = { path = "../riflo-protocol", optional = true }
 
 [target.'cfg(windows)'.dependencies]
@@ -29,7 +30,10 @@ windows = { version = "0.62.2", features = [
     "Win32_Media_MediaFoundation",
     "Win32_Media_Audio",
     "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_Globalization",
 ] }
 
 [features]
-net-session = ["dep:riflo-net", "dep:riflo-protocol"]
+net-session = ["dep:riflo-net", "dep:riflo-protocol", "dep:tokio"]

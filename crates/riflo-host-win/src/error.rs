@@ -20,6 +20,8 @@ pub enum HostError {
     InvalidConfig(&'static str),
     #[error("input injection failed: sent {sent}/{expected} inputs")]
     InputInjectionFailed { expected: usize, sent: usize },
+    #[error("clipboard error: {0}")]
+    Clipboard(String),
 }
 
 pub type Result<T> = std::result::Result<T, HostError>;
