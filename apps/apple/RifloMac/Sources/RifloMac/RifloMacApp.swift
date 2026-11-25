@@ -11,7 +11,7 @@ struct RifloMacApp: App {
 
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 780, height: 520)
+        .defaultSize(width: 980, height: 620)
 
         WindowGroup(id: "session", for: String.self) { $peerId in
             if let peerId,

@@ -39,7 +39,6 @@ cp "$BINARY" "$APP_DIR/Contents/MacOS/$BINARY_NAME"
 cp "target/$RUST_PROFILE_DIR/libriflo_ffi.dylib" "$APP_DIR/Contents/Frameworks/"
 
 # 4) dylib referansını bundle-içi path'e çevir
-install_name_tool -id "@rpath/libriflo_ffi.dylib" "$APP_DIR/Contents/Frameworks/libriflo_ffi.dylib"
 EXISTING_REF=$(otool -L "$APP_DIR/Contents/MacOS/$BINARY_NAME" | grep riflo_ffi | awk '{print $1}' | head -1)
 if [ -n "$EXISTING_REF" ]; then
     install_name_tool -change "$EXISTING_REF" "@rpath/libriflo_ffi.dylib" "$APP_DIR/Contents/MacOS/$BINARY_NAME"
