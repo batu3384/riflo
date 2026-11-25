@@ -224,7 +224,6 @@ Faz 1'de gerçeklenenler:
 - `riflo-protocol`: ALPN, stream preamble, frame codec, datagram codec, ping/pong, video/audio fragment başlıkları.
 - `riflo-crypto`: Ed25519 cihaz kimliği, imzalama/doğrulama, keyring tabanlı OS güvenli depolama arayüzü, bellek içi test store.
 - `riflo-net`: iroh/QUIC endpoint, doğrudan LAN bağlantısı, `_riflo._udp.local.` mDNS advertiser/browser, trusted-peer kontrolü, stream yardımcıları, datagram ping/pong RTT ölçümü, WoL Magic Packet.
-- shortcut: Faz 1 RTT ölçüm yardımcısı bağlantıdaki tek datagram tüketicisi varsayımıyla çalışır; Faz 2'de video/audio paketleri bağlandığında ping/pong merkezi datagram dispatcher içine taşınacaktır.
-- LAN entegrasyon testleri: karşılıklı Ed25519 kimlik doğrulaması, reliable stream mesajlaşması, datagram RTT ölçümü.
+- - LAN entegrasyon testleri: karşılıklı Ed25519 kimlik doğrulaması, reliable stream mesajlaşması, datagram RTT ölçümü.
 
 Medya codec, giriş enjeksiyonu, ses ve UI bu fazın kapsamı dışındadır.

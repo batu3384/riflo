@@ -3,6 +3,7 @@
 mod channels;
 mod connection;
 mod discovery;
+mod dispatch;
 mod endpoint;
 mod error;
 mod peer;
@@ -14,6 +15,7 @@ pub use connection::RifloConnection;
 pub use discovery::{
     MDNS_SERVICE_TYPE, MdnsAdvertiser, MdnsBrowser, MdnsPorts, parse_resolved_service,
 };
+pub use dispatch::{DatagramDispatcher, DispatchStats};
 pub use endpoint::{CONNECTION_CLOSE_AUTH_FAILURE, EndpointConfig, NetworkMode, RifloEndpoint};
 pub use error::{NetError, Result};
 pub use peer::{DiscoveredPeer, PEER_ID_LEN, PeerId};

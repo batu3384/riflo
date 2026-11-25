@@ -279,3 +279,76 @@ async fn mdns_advertised_peer_is_discovered_on_loopback_host() {
     );
     drop(advertiser);
 }
+
+#[tokio::test]
+async fn datagram_dispatcher_routes_video_and_ping_without_interference() {
+    use riflo_net::DatagramDispatcher;
+    use riflo_protocol::{DEFAULT_VIDEO_FRAGMENT_PAYLOAD, encode_video_fragment};
+    use tokio::sync::mpsc;
+
+    let pair = endpoint_pair().await;
+    let accept_host = pair.host.clone();
+    let accept_task = tokio::spawn(async move { accept_host.accept().await });
+    let client_conn = pair
+        .client
+        .connect(&pair.host_peer)
+        .await
+        .expect("connect client");
+    let host_conn = accept_task
+        .await
+        .expect("accept join")
+        .expect("accept host connection");
+
+    let (host_video_tx, mut host_video_rx) = mpsc::channel(64);
+    let (host_audio_tx, _host_audio_rx) = mpsc::channel(64);
+    let host_dispatch = DatagramDispatcher::start(host_conn.clone(), host_video_tx, host_audio_tx);
+    let (client_video_tx, _client_video_rx) = mpsc::channel(64);
+    let (client_audio_tx, _client_audio_rx) = mpsc::channel(64);
+    let client_dispatch =
+        DatagramDispatcher::start(client_conn.clone(), client_video_tx, client_audio_tx);
+
+    let payload = vec![7_u8; DEFAULT_VIDEO_FRAGMENT_PAYLOAD];
+    let fragment = riflo_protocol::VideoFragmentRef {
+        frame_seq: 1,
+        fragment_index: 0,
+        fragment_count: 1,
+        capture_ts_ns: 42,
+        codec: riflo_protocol::Codec::Hevc,
+        stream_id: 0,
+        keyframe: true,
+        last_fragment: true,
+        payload: &payload,
+    };
+    let mut wire = BytesMut::new();
+    encode_video_fragment(fragment, &mut wire).expect("encode fragment");
+    client_conn
+        .send_datagram(wire.clone().freeze())
+        .expect("send video datagram");
+
+    let received = timeout(Duration::from_secs(5), host_video_rx.recv())
+        .await
+        .expect("video forward timeout")
+        .expect("video channel open");
+    assert_eq!(
+        &received[..],
+        &wire[..],
+        "video datagram forwarded byte-exact"
+    );
+
+    let rtt = client_dispatch
+        .measure_rtt(Duration::from_secs(5))
+        .await
+        .expect("dispatcher rtt");
+    assert!(rtt < Duration::from_secs(1));
+
+    let stats = host_dispatch.stats();
+    assert_eq!(stats.video_forwarded, 1);
+    assert_eq!(stats.video_dropped, 0);
+    let client_stats = client_dispatch.stats();
+    assert_eq!(client_stats.pings_sent, 1);
+    assert_eq!(client_stats.pongs_received, 1);
+    assert_eq!(client_dispatch.loss_permille(), 0);
+
+    host_dispatch.shutdown();
+    client_dispatch.shutdown();
+}

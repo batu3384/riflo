@@ -38,6 +38,8 @@ pub enum NetError {
     DatagramReceive(String),
     #[error("mDNS error: {0}")]
     Mdns(String),
+    #[error("datagram dispatcher lock poisoned")]
+    DispatcherPoisoned,
     #[error("operation timed out")]
     Timeout,
     #[error("invalid WoL MAC address length: {0}")]
