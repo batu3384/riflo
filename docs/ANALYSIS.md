@@ -344,3 +344,27 @@ E2E PASS, clippy temiz.
 3. uzak oturum bitince ekran kilitleme (macOS host)
 4. acil kesme kısayolu — tüm aktif oturumları sonlandır
 5. host oturum göstergesi (menü bar'da aktif oturum sinyali)
+
+
+## Tur kapanışı — §7 yetkilendirme politikaları (431e8b0)
+
+**Tamamlanan 5 madde:** acil kesme (terminate_all + canlı sayaç), oturum göstergesi
+(menü bar ikonu + banner + Kes butonu), bağlantıda onay politikası (callback→alert→resolve,
+30s timeout), LAN-only kısıt (relay kapalı, kalıcı tercih), oturum-sonu ekran kilitleme
+(count geçişi + CGSession suspend).
+
+**Yarış durumu belgelendi:** ret edilen conn'de QUIC handshake close'dan önce tamamlanabiliyor;
+connect rc'si 0 dönebilir ama oturum ölü — güvenlik özü veri akışının olmaması, testle kanıtlı.
+
+**Yan bulgu düzeltmesi:** host_accept kapalı conn'leri atlıyor — zehirli re-pair conn'leri
+session kanalını kirletebiliyordu.
+
+**Kalan spec §7 notu:** politikalar macOS UI'da; iOS client tarafında politika UI yok
+(client politikasız bağlanır — host politikası belirleyici, spec host tarafını tanımlıyor).
+
+**Doğrulama matrisi:** workspace 104/104, FFI 6/6, E2E PASS, swift build temiz.
+
+**Sonraki tur öncelikleri:**
+1. QUIC connection migration doğrulaması (spec §8: ağ değişiminde oturum sürdürülür — hiç test edilmedi)
+2. PROTOCOL.md/ARCHITECTURE.md doküman-spec uyum denetimi
+3. Kalan insan blokları: TCC, Windows cihaz, WinUI, notarization, provisioning
