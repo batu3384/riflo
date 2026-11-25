@@ -387,3 +387,19 @@ session kanalını kirletebiliyordu.
 - ABR: riflo-core'da kontrolcü var ama host encode tarafında bitrate/fps gerçekten uygulanıyor mu doğrulanmadı
 - İnsan blokları değişmedi: TCC ekran kaydı izni, Windows cihaz, WinUI (.NET SDK), notarization, iOS provisioning
 
+---
+
+## Tur: iOS dosya transferi + caps negotiation + iOS kalite kontrolü
+
+**iOS dosya transferi** — iOS'ta hiç yoktu: offer alert + accept/reject + sendFile (security-scoped URL), Documents'a indirme, progress badge, fileImporter. Harness oturum kabulünde test dosyası teklif ediyor; XCUITest 8. aşama olarak offer→kabul→progress assert ediyor — PASS (22.7s).
+
+**FFI test izolasyonu düzeltmesi** — gerçek bulgu: ağda yabancı advertiser varken (XCUITest harness'ı) discovery testi flaky oluyordu + panik ENV_LOCK'u zehirleyip cascade fail üretiyordu. Fix: callback yalnızca kendi hostunu kaydeder, poisoned lock tolere edilir. FFI 6/6 — harness ağdayken bile.
+
+**Caps negotiation düzeltmeleri** — iki spec uyumsuzluğu:
+1. Caps ilanları eksik bitli hardcoded'du — host H264 fallback kararını hiç veremezdi. Artık gerçek yetenek setleri (client 3937, host 3682).
+2. Host client max fps/çözünürlük tavanını uygulamıyordu — 5K host 1440p client'a 5K encode israfı. Enforcement: kısa caps bekleme + fps tavanı + en-boy koruyarak çözünürlük küçültme; SCK scale'i donanımda yaptığı için VT boyut eşleşmesi bozulmaz.
+
+**iOS kalite kontrolü** — Akıcı/Dengeli/Keskin menüsü; wire değerleri spec ile eşleşiyor.
+
+**ABR denetimi yanlış alarm çıktı** — telemetry→AbrController→encoder callback→Swift setBitrate/updateFrameRate zinciri tam implementasyonlu ve net testi mevcut (`telemetry_feedback_loop_drives_abr_and_encoder`).
+
