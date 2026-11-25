@@ -142,6 +142,7 @@ public final class AudioPlaybackEngine: @unchecked Sendable {
     private let player = AVAudioPlayerNode()
     private let format: AVAudioFormat?
     private var started = false
+    private var muted = false
     private let lock = NSLock()
     private var scheduledAhead: TimeInterval = 0
 
@@ -162,9 +163,17 @@ public final class AudioPlaybackEngine: @unchecked Sendable {
         engine.connect(player, to: engine.mainMixerNode, format: format)
         do {
             try engine.start()
+            player.volume = muted ? 0 : 1
             player.play()
             started = true
         } catch {}
+    }
+
+    public func setMuted(_ muted: Bool) {
+        lock.lock()
+        self.muted = muted
+        player.volume = muted ? 0 : 1
+        lock.unlock()
     }
 
     public func enqueuePcm(_ samples: [Int16]) {

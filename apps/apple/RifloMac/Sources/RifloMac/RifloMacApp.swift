@@ -17,8 +17,10 @@ struct RifloMacApp: App {
             if let peerId,
                let controller = appState.sessionControllers[peerId] {
                 SessionView(controller: controller)
+                    .environment(appState)
             }
         }
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1440, height: 900)
     }
 }

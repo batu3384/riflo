@@ -43,6 +43,25 @@ final class LastFramePtsBox: @unchecked Sendable {
     }
 }
 
+final class FrameCounterBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func increment() {
+        lock.lock()
+        count += 1
+        lock.unlock()
+    }
+
+    func take() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        let value = count
+        count = 0
+        return value
+    }
+}
+
 final class SessionBox: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: RifloSession?
@@ -77,7 +96,9 @@ final class ClientSessionController {
     var disconnected = false
     var errorMessage: String?
     var rttText: String?
+    var rttMs: Double?
     var latencyText: String?
+    var fpsText: String?
     var quality: UInt8 = 1
     var monitors: [RifloMonitorInfo] = []
     var activeMonitor: UInt8 = 0
@@ -85,7 +106,9 @@ final class ClientSessionController {
     var cursorY: Double = -1
     var cursorVisible = false
     var codecText = "HEVC"
-    var connectionKind = "LAN"
+    var audioMuted = false
+    var clipboardEnabled = true
+    var connectionKind: String { device.ip == "0.0.0.0" ? "WAN" : "LAN" }
     var incomingOffer: RifloSession.IncomingFileOffer?
     var transferProgressText: String?
     var transferActive = false
@@ -99,6 +122,7 @@ final class ClientSessionController {
     private var connectThread: Thread?
     private var telemetryTask: Task<Void, Never>?
     private let lastFramePts = LastFramePtsBox()
+    private let frameCounter = FrameCounterBox()
     private var stopped = false
 
     init(device: DiscoveredDevice, client: RifloClientHandle) {
@@ -137,14 +161,9 @@ final class ClientSessionController {
                         try? session.requestKeyframe()
                     }
                     controller.startTelemetry()
-                    let sync = ClipboardSync { text in
-                        Task.detached {
-                            try? session.sendClipboardText(text)
-                        }
-                    }
-                    controller.clipboardSync = sync
-                    sync.start()
+                    controller.startClipboardSyncIfNeeded(session: session)
                     controller.audioPlayback.start()
+                    controller.audioPlayback.setMuted(controller.audioMuted)
                     session.setFileOfferHandler { offer in
                         Task { @MainActor in
                             weakBox.controller?.incomingOffer = offer
@@ -179,6 +198,11 @@ final class ClientSessionController {
                 let data = Data(bytes: base, count: buffer.count)
                 if keyframe {
                     ClientSessionController.feedParameterSets(data: data, codec: codec, decoder: decoder)
+                    if let videoCodec = VideoCodec(wireValue: codec) {
+                        Task { @MainActor in
+                            weakBox.controller?.codecText = videoCodec == .hevc ? "HEVC" : "H.264"
+                        }
+                    }
                 }
                 if decoder.isReady {
                     decoder.decode(accessUnit: data, presentationTimeNs: pts)
@@ -244,9 +268,13 @@ final class ClientSessionController {
                 let rtt = await Task.detached(priority: .utility) {
                     box.session?.measureRtt()
                 }.value
-                if let rtt, rtt != nil {
-                    self.rttText = String(format: "%.1f ms", Double(rtt) / 1000.0)
+                if let rtt {
+                    let rttMs = Double(rtt) / 1000.0
+                    self.rttMs = rttMs
+                    self.rttText = String(format: "%.1f ms", rttMs)
                 }
+                let fps = self.frameCounter.take() * 2
+                self.fpsText = "\(fps) fps"
                 let ptsBox = self.lastFramePts
                 let latency: Int64? = await Task.detached(priority: .utility) {
                     guard let session = box.session,
@@ -262,6 +290,34 @@ final class ClientSessionController {
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
+    }
+
+    func setAudioMuted(_ muted: Bool) {
+        audioMuted = muted
+        audioPlayback.setMuted(muted)
+    }
+
+    func setClipboardEnabled(_ enabled: Bool) {
+        clipboardEnabled = enabled
+        if enabled {
+            if let session = sessionBox.session {
+                startClipboardSyncIfNeeded(session: session)
+            }
+        } else {
+            clipboardSync?.stop()
+            clipboardSync = nil
+        }
+    }
+
+    private func startClipboardSyncIfNeeded(session: RifloSession) {
+        guard clipboardEnabled, clipboardSync == nil else { return }
+        let sync = ClipboardSync { text in
+            Task.detached {
+                try? session.sendClipboardText(text)
+            }
+        }
+        clipboardSync = sync
+        sync.start()
     }
 
     func selectMonitor(_ id: UInt8) {
@@ -344,6 +400,7 @@ final class ClientSessionController {
 extension ClientSessionController: DecodeOutput {
     nonisolated func decodeEngine(_ engine: DecodeEngine, didDecode pixelBuffer: CVPixelBuffer, presentationTimeNs: UInt64) {
         lastFramePts.set(presentationTimeNs)
+        frameCounter.increment()
         rendererStorage.render(pixelBuffer)
     }
 

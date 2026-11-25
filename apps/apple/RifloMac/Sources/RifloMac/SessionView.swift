@@ -127,23 +127,61 @@ struct HudPill: View {
     let onDisconnect: () -> Void
     @State private var hovering = false
 
+    private var networkColor: Color {
+        guard let rtt = controller.rttMs else { return .white.opacity(0.35) }
+        if rtt < 40 { return Color(red: 0.35, green: 0.83, blue: 0.60) }
+        if rtt < 100 { return Color(red: 1.0, green: 0.77, blue: 0.20) }
+        return Color(red: 1.0, green: 0.38, blue: 0.38)
+    }
+
+    private var divider: some View {
+        Rectangle()
+            .fill(.white.opacity(0.12))
+            .frame(width: 1, height: 16)
+    }
+
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 11) {
             Text(controller.device.name.isEmpty ? controller.device.peerId.prefix(8) : controller.device.name.prefix(16))
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.white.opacity(0.85))
+                .foregroundStyle(.white.opacity(0.88))
+                .lineLimit(1)
 
-            if let rtt = controller.rttText {
-                Text(rtt)
-                    .font(.system(size: 11, design: .monospaced).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.7))
+            divider
+
+            HStack(spacing: 5) {
+                Circle().fill(networkColor).frame(width: 6, height: 6)
+                Text("ağ")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.48))
+                Text(controller.rttText ?? "—")
+                    .font(.system(size: 10.5, design: .monospaced).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.78))
             }
 
-            if let latency = controller.latencyText {
-                Text("cam: \(latency)")
-                    .font(.system(size: 11, design: .monospaced).monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.7))
+            HStack(spacing: 5) {
+                Text("ekran")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.48))
+                Text(controller.latencyText ?? "—")
+                    .font(.system(size: 10.5, design: .monospaced).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.78))
             }
+
+            if let fps = controller.fpsText {
+                Text(fps)
+                    .font(.system(size: 10.5, design: .monospaced).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.68))
+            }
+
+            Text(controller.connectionKind)
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.58))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(.white.opacity(0.08), in: Capsule())
+
+            divider
 
             if controller.monitors.count > 1 {
                 Picker("", selection: Binding(
@@ -155,7 +193,8 @@ struct HudPill: View {
                     }
                 }
                 .pickerStyle(.menu)
-                .frame(width: 100)
+                .controlSize(.small)
+                .frame(width: 92)
             }
 
             Picker("", selection: Binding(
@@ -167,29 +206,76 @@ struct HudPill: View {
                 Text("Keskin").tag(UInt8(2))
             }
             .pickerStyle(.segmented)
-            .frame(width: 170)
+            .controlSize(.small)
+            .frame(width: 158)
+            .accessibilityLabel("Oturum kalitesi")
+
+            HudToggleButton(
+                systemName: controller.audioMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                active: !controller.audioMuted,
+                help: controller.audioMuted ? "Sesi aç" : "Sesi kapat"
+            ) {
+                controller.setAudioMuted(!controller.audioMuted)
+            }
+
+            HudToggleButton(
+                systemName: "doc.on.clipboard",
+                active: controller.clipboardEnabled,
+                help: controller.clipboardEnabled ? "Pano eşzamanlamayı kapat" : "Pano eşzamanlamayı aç"
+            ) {
+                controller.setClipboardEnabled(!controller.clipboardEnabled)
+            }
 
             Text(controller.codecText)
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(Color(red: 0.17, green: 0.56, blue: 0.68))
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.52))
 
             Button("Kes") {
                 onDisconnect()
             }
             .buttonStyle(.plain)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(.white.opacity(0.9))
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(Color(red: 1.0, green: 0.48, blue: 0.48))
             .padding(.horizontal, 10)
             .padding(.vertical, 4)
-            .background(Color(red: 0.11, green: 0.44, blue: 0.59), in: Capsule())
+            .background(Color(red: 1.0, green: 0.38, blue: 0.38).opacity(0.14), in: Capsule())
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 13)
         .padding(.vertical, 7)
-        .background(.black.opacity(0.55), in: Capsule())
-        .overlay(Capsule().stroke(.white.opacity(0.12), lineWidth: 0.5))
-        .opacity(hovering ? 1.0 : 0.0)
-        .animation(.easeInOut(duration: 0.2), value: hovering)
+        .background(.black.opacity(0.62), in: Capsule())
+        .overlay(Capsule().stroke(.white.opacity(0.13), lineWidth: 0.5))
+        .opacity(hovering ? 1.0 : 0.88)
+        .animation(.easeInOut(duration: 0.18), value: hovering)
         .onHover { hovering = $0 }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("riflo-session-hud")
+    }
+}
+
+private struct HudToggleButton: View {
+    let systemName: String
+    let active: Bool
+    let help: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(active ? .white.opacity(0.86) : .white.opacity(0.34))
+                .frame(width: 25, height: 22)
+                .background {
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(.white.opacity(active ? 0.13 : 0.055))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(.white.opacity(active ? 0.14 : 0.08), lineWidth: 0.5)
+                        }
+                }
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
     }
 }
 
