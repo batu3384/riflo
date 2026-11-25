@@ -276,14 +276,12 @@ public final class ClientSessionController: ObservableObject {
         disconnectWatchTask?.cancel()
         disconnectWatchTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                guard let self else { return }
-                if self.state == .connected {
-                    // isClosed non-blocking FFI okuması — MainActor'da çağrı güvenli
-                    if self.session?.isClosed ?? true {
-                        self.state = .failed("Bağlantı koptu — yeniden bağlanabilirsiniz")
-                        self.errorMessage = "Bağlantı koptu"
-                        return
-                    }
+                guard let self, self.state == .connected else { return }
+                // isClosed non-blocking FFI okuması — MainActor'da çağrı güvenli
+                if self.session?.isClosed ?? true {
+                    self.state = .failed("Bağlantı koptu — yeniden bağlanabilirsiniz")
+                    self.errorMessage = "Bağlantı koptu"
+                    return
                 }
                 try? await Task.sleep(for: .milliseconds(500))
             }
@@ -295,10 +293,7 @@ public final class ClientSessionController: ObservableObject {
         telemetryTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                guard let session = self.session, self.state == .connected else {
-                    try? await Task.sleep(for: .milliseconds(500))
-                    continue
-                }
+                guard let session = self.session, self.state == .connected else { return }
                 let rtt = await Task.detached(priority: .utility) {
                     session.measureRtt()
                 }.value
@@ -427,6 +422,8 @@ public final class ClientSessionController: ObservableObject {
     }
 
     public func disconnect() {
+        telemetryTask?.cancel()
+        disconnectWatchTask?.cancel()
         session = nil
         state = .idle
     }

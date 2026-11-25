@@ -127,6 +127,16 @@ public struct SessionView: View {
                         }
                         .accessibilityIdentifier("riflo-quality-menu")
                         Button {
+                            controller.disconnect()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 12, weight: .semibold))
+                                .padding(8)
+                                .background(.ultraThinMaterial, in: Circle())
+                        }
+                        .accessibilityLabel("Bağlantıyı kes")
+                        .accessibilityIdentifier("riflo-disconnect-button")
+                        Button {
                             controller.setAudioMuted(!controller.audioMuted)
                         } label: {
                             Image(systemName: controller.audioMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
