@@ -487,3 +487,10 @@ debug profiliyle paketleniyor (proven loadable). Kalıcı çözüm gerekli:
 lto varyasyonlarının izole testi veya rustc bug raporu. Not: install_name_tool
 -id ile dylib'e dokunmak gereksiz — @rpath çözümü id'ye bakmaz ve dokunma
 LINKEDIT'i bozabiliyor.
+
+Ek not: strip ve lto=false izole testleri çözmedi — mini-projede aynı profil
+temiz dylib üretiyor, sorun ölçek/içerik bağımlı. Önerilen kalıcı çözüm:
+dylib forensiği yerine staticlib (libriflo_ffi.a zaten üretiliyor) ile statik
+link — dyld sorununu tamamen bypass eder, dağıtımı sadeleştirir (tek binary).
+RifloCore/Package.swift macOS linkerSettings'i dylib'e işaret ediyor; iOS
+tarafının Xcode projesindeki ayrı link yoluyla çakışmamasına dikkat.
