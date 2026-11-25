@@ -1,3 +1,4 @@
+#if os(macOS)
 import ApplicationServices
 import CoreGraphics
 import Foundation
@@ -132,3 +133,5 @@ func macVirtualKeyCode(forHIDUsage usage: UInt32) -> UInt16? {
     default: return nil
     }
 }
+
+#endif

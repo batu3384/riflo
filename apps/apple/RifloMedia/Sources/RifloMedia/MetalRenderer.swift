@@ -7,7 +7,17 @@ public final class MetalRenderer: @unchecked Sendable {
     private let commandQueue: MTLCommandQueue
     private let pipelineState: MTLRenderPipelineState
     private var textureCache: CVMetalTextureCache?
-    public let layer: CAMetalLayer
+    /// render hedefi — varsayılan dahili layer; iOS'ta view layer'ı external olarak bağlanır
+    private var targetLayer: CAMetalLayer
+    public var layer: CAMetalLayer { targetLayer }
+
+    /// iOS SwiftUI köprüsü: view'ın CAMetalLayer'ını render hedefi yapar.
+    public func attachExternalLayer(_ externalLayer: CAMetalLayer) {
+        externalLayer.device = device
+        externalLayer.pixelFormat = .bgra8Unorm
+        externalLayer.framebufferOnly = true
+        targetLayer = externalLayer
+    }
 
     public init() throws {
         guard let device = MTLCreateSystemDefaultDevice() else {
@@ -22,8 +32,10 @@ public final class MetalRenderer: @unchecked Sendable {
         layer.device = device
         layer.pixelFormat = .bgra8Unorm
         layer.framebufferOnly = true
+        #if os(macOS)
         layer.displaySyncEnabled = true
-        self.layer = layer
+        #endif
+        self.targetLayer = layer
 
         let source = Self.shaderSource
         let library: MTLLibrary
@@ -54,7 +66,7 @@ public final class MetalRenderer: @unchecked Sendable {
 
     public func render(pixelBuffer: CVPixelBuffer) {
         guard textureCache != nil,
-              let drawable = layer.nextDrawable() else { return }
+              let drawable = targetLayer.nextDrawable() else { return }
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
         guard let yTexture = makeTexture(pixelBuffer: pixelBuffer, plane: 0, width: width, height: height, format: .r8Unorm),

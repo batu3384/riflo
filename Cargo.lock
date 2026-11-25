@@ -2818,6 +2818,7 @@ dependencies = [
 name = "riflo-crypto"
 version = "0.1.0"
 dependencies = [
+ "apple-native-keyring-store",
  "ed25519-dalek",
  "getrandom 0.4.3",
  "keyring",

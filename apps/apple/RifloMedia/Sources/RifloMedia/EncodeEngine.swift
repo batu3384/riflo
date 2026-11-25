@@ -1,3 +1,4 @@
+#if os(macOS)
 import CoreMedia
 import CoreVideo
 import VideoToolbox
@@ -177,3 +178,5 @@ private let compressionOutputCallback: VTCompressionOutputCallback = { refcon, _
     let engine = Unmanaged<EncodeEngine>.fromOpaque(refcon).takeUnretainedValue()
     engine.handleOutput(status: status, sampleBuffer: sampleBuffer)
 }
+
+#endif

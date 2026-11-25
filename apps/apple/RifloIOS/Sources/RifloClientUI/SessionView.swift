@@ -1,0 +1,147 @@
+#if os(iOS)
+import SwiftUI
+import QuartzCore
+import RifloCore
+import RifloMedia
+import RifloTouch
+
+/// Uzak masaüstü oturum görünümü — Metal yüzeyi + trackpad gesture katmanı.
+public struct SessionView: View {
+    @ObservedObject var controller: ClientSessionController
+
+    public init(controller: ClientSessionController) {
+        self.controller = controller
+    }
+
+    public var body: some View {
+        GestureCaptureView(controller: controller)
+            .ignoresSafeArea()
+            .overlay(alignment: .top) {
+                if controller.state != .connected {
+                    Text(statusText)
+                        .font(.caption)
+                        .padding(8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .padding(.top, 8)
+                }
+            }
+    }
+
+    private var statusText: String {
+        switch controller.state {
+        case .idle: return "Bağlantı yok"
+        case .connecting: return "Bağlanıyor…"
+        case .connected: return ""
+        case .failed(let message): return "Hata: \(message)"
+        }
+    }
+}
+
+/// Gesture motoru çıkışını wire input event'ine çevirir.
+func inputEvent(from output: GestureOutput) -> InputEvent? {
+    switch output {
+    case .cursorRelative(let dx, let dy):
+        return .mouseMoveRelative(dx: dx, dy: dy)
+    case .cursorAbsolute(let xNorm, let yNorm):
+        return .mouseMoveAbsolute(x: Int32(xNorm * 65535), y: Int32(yNorm * 65535))
+    case .buttonDown(let button):
+        return .mouseButton(button: button, down: true)
+    case .buttonUp(let button):
+        return .mouseButton(button: button, down: false)
+    case .click(let button):
+        // click down+up çifti — host tarafı tekil event bekler; down gönder, up gesture akışında gelir
+        return .mouseButton(button: button, down: true)
+    case .doubleClick(let button):
+        return .mouseButton(button: button, down: true)
+    case .scroll(let deltaX, let deltaY):
+        return .scroll(dx: Int16(clamping: Int(deltaX)), dy: Int16(clamping: Int(deltaY)))
+    }
+}
+
+/// UIKit dokunma yakalama + Metal yüzeyi — SwiftUI'dan daha düşük gecikmeli yol.
+struct GestureCaptureView: UIViewRepresentable {
+    let controller: ClientSessionController
+
+    func makeUIView(context: Context) -> TouchCaptureView {
+        let view = TouchCaptureView()
+        view.isMultipleTouchEnabled = true
+        view.attachRenderer(controller.metalRenderer)
+        view.onOutputs = { outputs in
+            for output in outputs {
+                if let event = inputEvent(from: output) {
+                    controller.sendGestureInput(event)
+                }
+            }
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: TouchCaptureView, context: Context) {}
+}
+
+final class TouchCaptureView: UIView {
+    var onOutputs: ([GestureOutput]) -> Void = { _ in }
+    private var engine = GestureEngine()
+    private var touchIds: [ObjectIdentifier: Int] = [:]
+    private var nextId = 1
+    private var longPressTimer: Timer?
+
+    override class var layerClass: AnyClass { CAMetalLayer.self }
+
+    func attachRenderer(_ renderer: MetalRenderer) {
+        guard let metalLayer = layer as? CAMetalLayer else { return }
+        // renderer kendi layer'ını yönetir — view layer'ına boyut/ölçek delege edilir
+        renderer.attachExternalLayer(metalLayer)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        forward(touches, phase: .began)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        forward(touches, phase: .moved)
+        scheduleLongPressCheck()
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        forward(touches, phase: .ended)
+        longPressTimer?.invalidate()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        forward(touches, phase: .cancelled)
+        longPressTimer?.invalidate()
+    }
+
+    private func forward(_ touches: Set<UITouch>, phase: TouchSample.Phase) {
+        let now = ProcessInfo.processInfo.systemUptime
+        for touch in touches {
+            let key = ObjectIdentifier(touch)
+            if phase == .began, touchIds[key] == nil {
+                touchIds[key] = nextId
+                nextId += 1
+            }
+            guard let id = touchIds[key] else { continue }
+            let point = touch.location(in: self)
+            let sample = TouchSample(id: id, phase: phase, x: point.x, y: point.y, time: now)
+            onOutputs(engine.handle(sample))
+            if phase == .ended || phase == .cancelled {
+                touchIds.removeValue(forKey: key)
+            }
+        }
+        if phase == .began {
+            scheduleLongPressCheck()
+        }
+    }
+
+    private func scheduleLongPressCheck() {
+        longPressTimer?.invalidate()
+        guard let deadline = engine.longPressDeadline else { return }
+        let delay = max(0.0, deadline - ProcessInfo.processInfo.systemUptime)
+        longPressTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            self.onOutputs(self.engine.longPressFired())
+        }
+    }
+}
+#endif

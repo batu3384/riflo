@@ -1,3 +1,4 @@
+#if os(macOS)
 import CoreMedia
 import CoreVideo
 import ScreenCaptureKit
@@ -107,3 +108,5 @@ public final class CaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable 
         ))
     }
 }
+
+#endif

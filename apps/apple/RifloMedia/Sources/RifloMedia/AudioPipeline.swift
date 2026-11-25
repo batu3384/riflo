@@ -6,9 +6,11 @@ public let rifloAudioSampleRate: Double = 48_000
 public let rifloAudioChannels: Int = 2
 public let rifloAudioFrameSamples: Int = 960
 
+#if os(macOS)
 public protocol CaptureAudioOutput: AnyObject, Sendable {
     func captureEngine(_ engine: CaptureEngine, didCaptureAudio sampleBuffer: CMSampleBuffer)
 }
+#endif
 
 public final class PcmConverter: @unchecked Sendable {
     private let inputFormat: AVAudioFormat

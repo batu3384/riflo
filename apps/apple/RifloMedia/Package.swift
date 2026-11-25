@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "RifloMedia",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v14), .iOS(.v16)],
     products: [
         .library(name: "RifloMedia", targets: ["RifloMedia"])
     ],

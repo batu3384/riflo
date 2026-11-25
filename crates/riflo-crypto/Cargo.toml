@@ -13,3 +13,7 @@ getrandom.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
+
+# iOS keychain protected-data store gerektirir — feature unification ile keyring'in kullandığı store'a etki eder
+[target.'cfg(target_os = "ios")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["protected"] }
