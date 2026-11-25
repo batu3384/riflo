@@ -1,0 +1,35 @@
+name: RifloIOSApp
+options:
+  bundleIdPrefix: dev.riflo
+  deploymentTarget:
+    iOS: "17.0"
+
+packages:
+  RifloIOS:
+    path: ../RifloIOS
+
+targets:
+  RifloIOSApp:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    info:
+      path: Support/Info.plist
+    dependencies:
+      - package: RifloIOS
+        product: RifloClientUI
+    preBuildScripts:
+      - name: Build Rust FFI
+        script: bash "${PROJECT_DIR}/Support/build-rust.sh"
+        basedOnDependencyAnalysis: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.riflo.ios
+        LIBRARY_SEARCH_PATHS: "$(DERIVED_FILE_DIR)/rustlibs"
+        OTHER_LDFLAGS: "-lriflo_ffi -framework SystemConfiguration"
+        SWIFT_VERSION: "6.0"
+        ENABLE_BITCODE: NO
+        TARGETED_DEVICE_FAMILY: "1,2"
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+        ONLY_ACTIVE_ARCH: YES
