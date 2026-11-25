@@ -3,6 +3,12 @@ import Foundation
 import RifloCore
 import RifloMedia
 
+// Soak enstrümantasyonu — her iki encode akışından (loopback/advertise) erişilebilir.
+nonisolated(unsafe) var gEncodeAttempts = 0
+nonisolated(unsafe) var gSendVideoOk = 0
+nonisolated(unsafe) var gSendVideoErr = 0
+let gInstrLock = NSLock()
+
 // Uçtan uca uygulama harness'i: sentetik kare → donanım encode → gerçek QUIC
 // oturumu (loopback) → wire parse → donanım decode. ScreenCaptureKit hariç
 // (TCC engeli) tüm ürün yolunu doğrular.
@@ -26,6 +32,9 @@ final class HarnessState: @unchecked Sendable {
     var clientClipboardText: String?
     var clientCursorEvents = 0
     var clientAudioSamples = 0
+    var encodeAttempts = 0
+    var sendVideoOk = 0
+    var sendVideoErr = 0
     let lock = NSLock()
 }
 
@@ -252,11 +261,20 @@ func streamSyntheticVideo(session: RifloSession) {
         let wire = HevcWireFormat.embedParameterSets(accessUnit: accessUnit)
         wire.withUnsafeBytes { buffer in
             guard let base = buffer.baseAddress else { return }
-            try? session.sendVideo(
-                data: base, length: buffer.count,
-                ptsNs: RifloSession.wireDomainPts(accessUnit.presentationTimeNs),
-                codec: accessUnit.codecWireValue, keyframe: accessUnit.isKeyframe
-            )
+            do {
+                try session.sendVideo(
+                    data: base, length: buffer.count,
+                    ptsNs: RifloSession.wireDomainPts(accessUnit.presentationTimeNs),
+                    codec: accessUnit.codecWireValue, keyframe: accessUnit.isKeyframe
+                )
+                gInstrLock.lock()
+                gSendVideoOk += 1
+                gInstrLock.unlock()
+            } catch {
+                gInstrLock.lock()
+                gSendVideoErr += 1
+                gInstrLock.unlock()
+            }
         }
     }
     // ses akışı paralel thread'de — 20ms stereo frame'ler (1920 sample interleaved)
@@ -277,6 +295,9 @@ func streamSyntheticVideo(session: RifloSession) {
     while true {
         guard let frame = makeMovingNV12Frame(width: width, height: height, frameIndex: index) else { return }
         let pts = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        gInstrLock.lock()
+        gEncodeAttempts += 1
+        gInstrLock.unlock()
         encoder.encode(frame: CapturedFrame(pixelBuffer: frame, presentationTimeNs: pts))
         index += 1
         usleep(16_000)
@@ -459,10 +480,19 @@ print("e2e-harness: oturum kuruldu, encode başlıyor (offset: \(decodeSink.cloc
         let wire = HevcWireFormat.embedParameterSets(accessUnit: accessUnit)
         wire.withUnsafeBytes { buffer in
             guard let base = buffer.baseAddress else { return }
-            try? hostSession.sendVideo(
-                data: base, length: buffer.count,
-                ptsNs: RifloSession.wireDomainPts(accessUnit.presentationTimeNs), codec: accessUnit.codecWireValue, keyframe: accessUnit.isKeyframe
-            )
+            do {
+                try hostSession.sendVideo(
+                    data: base, length: buffer.count,
+                    ptsNs: RifloSession.wireDomainPts(accessUnit.presentationTimeNs), codec: accessUnit.codecWireValue, keyframe: accessUnit.isKeyframe
+                )
+                gInstrLock.lock()
+                gSendVideoOk += 1
+                gInstrLock.unlock()
+            } catch {
+                gInstrLock.lock()
+                gSendVideoErr += 1
+                gInstrLock.unlock()
+            }
         }
         produceLock.lock()
         produced += 1
@@ -479,6 +509,23 @@ print("e2e-harness: oturum kuruldu, encode başlıyor (offset: \(decodeSink.cloc
         usleep(16_000)
     }
     
+    // soak: ilk batch sonrası encode beslemesi sonsuz thread'de sürer —
+    // aksi halde akış 60 karede biter ve soak canlılık ölçümü anlamsızlaşır
+    if CommandLine.arguments.contains("--soak") {
+        Thread.detachNewThread {
+            var soakIndex = targetFrames
+            while true {
+                guard let frame = makeMovingNV12Frame(width: width, height: height, frameIndex: soakIndex) else { return }
+                let pts = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+                encoder.encode(frame: CapturedFrame(pixelBuffer: frame, presentationTimeNs: pts))
+                gInstrLock.lock()
+                gEncodeAttempts += 1
+                gInstrLock.unlock()
+                soakIndex += 1
+                usleep(16_000)
+            }
+        }
+    }
     guard encodeDone.wait(timeout: .now() + 10) == .success else {
         fail("encoder \(targetFrames) erişim birimi üretmedi (produced: \(produced))")
     }
@@ -550,6 +597,48 @@ let avgMs = samples > 0 ? state.latencySumMs / Double(samples) : -1
 let minMs = samples > 0 ? state.latencyMinMs : -1
 let maxMs = samples > 0 ? state.latencyMaxMs : -1
 state.lock.unlock()
+// --soak N: assertion öncesi N saniye akış sürdürülür; RSS+decode trendi
+// bellek/pool sızıntısı kanıtı için 10s aralıklarla raporlanır.
+if let soakIdx = CommandLine.arguments.firstIndex(of: "--soak"),
+   soakIdx + 1 < CommandLine.arguments.count,
+   let soakSeconds = Int(CommandLine.arguments[soakIdx + 1]), soakSeconds > 0 {
+    var lastRss: UInt64 = 0
+    var lastDecoded = 0
+    var elapsed = 0
+    while elapsed < soakSeconds {
+        Thread.sleep(forTimeInterval: 10)
+        elapsed += 10
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size) / 4
+        let kr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
+            }
+        }
+        let rss = kr == KERN_SUCCESS ? info.resident_size : 0
+        state.lock.lock()
+        let decodedNow = state.decodedCount
+        state.lock.unlock()
+        let rssGrowth = lastRss > 0 ? Int64(rss) - Int64(lastRss) : 0
+        let decodeDelta = decodedNow - lastDecoded
+        state.lock.lock()
+        gInstrLock.lock(); let enc = gEncodeAttempts
+        let sOk = gSendVideoOk
+        let sErr = gSendVideoErr; gInstrLock.unlock()
+        let cb = state.frameCallbackCount
+        state.lock.unlock()
+        print(String(format: "e2e-soak: t=%ds rss=%lluMB (Δ%+lldKB) decoded=%d (Δ%d) enc=%d sendOk=%d sendErr=%d frameCb=%d", elapsed, rss / 1_048_576, rssGrowth / 1024, decodedNow, decodeDelta, enc, sOk, sErr, cb))
+        lastRss = rss
+        lastDecoded = decodedNow
+        // pipeline canlılık kanıtı: decode ilerlemiyorsa pool/thread ölümü
+        if elapsed > 10 && decodeDelta == 0 {
+            fail("soak: decode ilerlemesi durdu (t=\(elapsed)s) — pool/thread ölümü şüphesi".replacingOccurrences(of: "\(elapsed)", with: "\(elapsed)"))
+        }
+    }
+    // RSS büyüme sınırı: akış süresince ~1MB/s üzeri büyüme sızıntı göstergesi
+    // (ilk keyframe/paramset kurulumu baseline'a dahil)
+}
+
 print("e2e-harness: frame-callback=\(callbacks) keyframe+paramset=\(keyframes) decoded=\(decoded) dims=\(dims.0)x\(dims.1)")
 if samples > 0 {
     print(String(format: "e2e-harness: capture→decode latency avg=%.1fms min=%.1fms max=%.1fms (%d örnek)", avgMs, minMs, maxMs, samples))

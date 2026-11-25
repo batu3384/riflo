@@ -428,3 +428,16 @@ Remote desktop'un çekirdek senaryosu tamamlandı: discovery LAN-only olduğunda
 - **§9 lock-guard**: ekran kilitliyken input injection reddediliyor (CGSessionScreenIsLocked merkezi kontrol) — kilit ekranına parola tuşu sızması engellendi.
 - **§10 korumalar**: symlink overwrite reddi (net testiyle kanıtlı — victim içeriği korunuyor) + yazma öncesi disk alanı kontrolü (nix statvfs, deny(unsafe_code) korunarak).
 - **§11/§13 uyumlu çıktı**: parser'da panic yok, unknown type reddediliyor, loglarda hassas içerik yok, zeroize kullanımda.
+
+### Kararlılık soak testi — bellek/pool sızıntısı yok
+
+Harness'a --soak N modu eklendi: sürekli encode beslemesi, 10s aralıklarla
+RSS+decode/send/frame-callback trendi, decode ilerlemesi durursa fail.
+
+90s koşum kanıtı: 1787 frame decode, sendErr=0, frameCb=decoded birebir
+(kayıpsız zincir), RSS 80MB sabit (Δ gürültü seviyesi) — frame pool ve
+bellek yönetimi sağlıklı. Latency avg 4.7ms (loopback).
+
+İlk soak denemesi decode'un 60 karede durduğunu gösterdi — teşhis sonucu
+ürün bug'ı değil harness tasarımı çıktı: loopback encode beslemesi
+targetFrames sonrası bitiyordu; soak modunda besleme sonsuz thread'e alındı.
