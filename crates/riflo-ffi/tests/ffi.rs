@@ -220,3 +220,71 @@ fn ffi_identity_is_persistent_across_handles() {
         riflo_ffi::riflo_client_destroy(second);
     }
 }
+
+static DISCOVERED_PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+static DISCOVERED_NAME: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+extern "C" fn on_discovered(
+    _user: *mut core::ffi::c_void,
+    _peer_id: *const i8,
+    name: *const i8,
+    _ip: *const i8,
+    port: u16,
+) {
+    DISCOVERED_PORT.store(port, Ordering::SeqCst);
+    if !name.is_null() {
+        let text = unsafe { std::ffi::CStr::from_ptr(name) }
+            .to_string_lossy()
+            .into_owned();
+        if let Ok(mut guard) = DISCOVERED_NAME.lock() {
+            *guard = text;
+        }
+    }
+}
+
+#[test]
+fn ffi_discovery_finds_advertised_host() {
+    let _guard = ENV_LOCK.lock().expect("env lock");
+    assert_eq!(riflo_ffi::riflo_init(), 0);
+    unsafe { std::env::set_var("RIFLO_IDENTITY_ACCOUNT", "test-discovery-host") };
+    let mut host: *mut riflo_ffi::RifloHost = std::ptr::null_mut();
+    assert_eq!(unsafe { riflo_ffi::riflo_host_create(&mut host) }, 0);
+    unsafe { std::env::remove_var("RIFLO_IDENTITY_ACCOUNT") };
+
+    let name = std::ffi::CString::new("riflo-test-host").expect("cstring");
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_host_advertise(host, name.as_ptr()) },
+        0
+    );
+
+    let mut discovery: *mut riflo_ffi::RifloDiscovery = std::ptr::null_mut();
+    assert_eq!(
+        unsafe {
+            riflo_ffi::riflo_discovery_start(
+                Some(on_discovered),
+                std::ptr::null_mut(),
+                &mut discovery,
+            )
+        },
+        0
+    );
+    assert!(!discovery.is_null());
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while DISCOVERED_PORT.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(
+        DISCOVERED_PORT.load(Ordering::SeqCst) > 0,
+        "mDNS discovery must find the advertised host on LAN loopback"
+    );
+    assert_eq!(
+        DISCOVERED_NAME.lock().expect("name lock").as_str(),
+        "riflo-test-host"
+    );
+
+    unsafe {
+        riflo_ffi::riflo_discovery_stop(discovery);
+        riflo_ffi::riflo_host_destroy(host);
+    }
+}

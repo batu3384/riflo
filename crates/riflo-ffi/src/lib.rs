@@ -7,7 +7,7 @@ use riflo_core::ReassemblerConfig;
 use riflo_crypto::{DeviceIdentity, TrustedPeers};
 use riflo_net::{
     ClientSession, DatagramDispatcher, DiscoveredPeer, EncoderControl, EndpointConfig, HostSession,
-    NetworkMode, PeerId, RifloEndpoint, TrustPolicy,
+    MdnsAdvertiser, MdnsBrowser, MdnsPorts, NetworkMode, PeerId, RifloEndpoint, TrustPolicy,
 };
 use riflo_protocol::InputMessage;
 use tokio::runtime::Runtime;
@@ -32,6 +32,7 @@ pub extern "C" fn riflo_init() -> i32 {
 pub struct RifloHost {
     endpoint: RifloEndpoint,
     trusted: Arc<TrustedPeers>,
+    advertiser: Mutex<Option<riflo_net::MdnsAdvertiser>>,
 }
 
 pub struct RifloClient {
@@ -127,7 +128,13 @@ pub unsafe extern "C" fn riflo_host_create(out_host: *mut *mut RifloHost) -> i32
     }
     match endpoint_with_identity() {
         Some((endpoint, trusted)) => {
-            unsafe { *out_host = Box::into_raw(Box::new(RifloHost { endpoint, trusted })) };
+            unsafe {
+                *out_host = Box::into_raw(Box::new(RifloHost {
+                    endpoint,
+                    trusted,
+                    advertiser: Mutex::new(None),
+                }))
+            };
             0
         }
         None => -2,
@@ -690,4 +697,112 @@ pub unsafe extern "C" fn riflo_session_close(session: *mut RifloSession) {
             SessionKind::Client(client) => client.shutdown(),
         }
     }
+}
+
+type DiscoveryCallbackFfi =
+    extern "C" fn(*mut core::ffi::c_void, *const c_char, *const c_char, *const c_char, u16);
+
+pub struct RifloDiscovery {
+    task: tokio::task::JoinHandle<()>,
+}
+
+/// # Safety
+/// `riflo_host_advertise` requires a valid host handle; `device_name` must be a valid
+/// null-terminated UTF-8 string or null for the default name.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn riflo_host_advertise(
+    host: *mut RifloHost,
+    device_name: *const c_char,
+) -> i32 {
+    if host.is_null() {
+        return -1;
+    }
+    let name = unsafe { c_str(device_name) }
+        .unwrap_or("riflo-host")
+        .to_owned();
+    let Some(port) = (unsafe { (*host).endpoint.primary_udp_port() }) else {
+        return -2;
+    };
+    let peer = unsafe { (*host).endpoint.local_peer() };
+    let Ok(ports) = MdnsPorts::single(port) else {
+        return -2;
+    };
+    match MdnsAdvertiser::start(peer, ports, &name) {
+        Ok(advertiser) => {
+            if let Ok(mut guard) = unsafe { &(*host) }.advertiser.lock() {
+                *guard = Some(advertiser);
+                0
+            } else {
+                -2
+            }
+        }
+        Err(_) => -3,
+    }
+}
+
+/// # Safety
+/// `riflo_discovery_start` invokes the callback on a runtime worker thread; string pointers
+/// are valid only for the duration of the callback and must be copied if retained.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn riflo_discovery_start(
+    callback: Option<DiscoveryCallbackFfi>,
+    user_data: *mut core::ffi::c_void,
+    out_discovery: *mut *mut RifloDiscovery,
+) -> i32 {
+    let Some(callback) = callback else {
+        return -1;
+    };
+    if out_discovery.is_null() {
+        return -1;
+    }
+    let user_data = UserData(user_data);
+    let started = runtime().block_on(async {
+        let browser = MdnsBrowser::start().ok()?;
+        let task = tokio::spawn(async move {
+            loop {
+                match browser.next_peer().await {
+                    Ok(peer) => {
+                        let id =
+                            std::ffi::CString::new(peer.peer_id.to_string()).unwrap_or_default();
+                        let name =
+                            std::ffi::CString::new(peer.device_name.clone().unwrap_or_default())
+                                .unwrap_or_default();
+                        let (ip, port) = peer
+                            .direct_addrs
+                            .first()
+                            .map(|addr| (addr.ip().to_string(), addr.port()))
+                            .unwrap_or_else(|| (String::new(), 0));
+                        let ip_c = std::ffi::CString::new(ip).unwrap_or_default();
+                        callback(
+                            user_data.ptr(),
+                            id.as_ptr(),
+                            name.as_ptr(),
+                            ip_c.as_ptr(),
+                            port,
+                        );
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Some(task)
+    });
+    match started {
+        Some(task) => {
+            unsafe { *out_discovery = Box::into_raw(Box::new(RifloDiscovery { task })) };
+            0
+        }
+        None => -2,
+    }
+}
+
+/// # Safety
+/// `riflo_discovery_stop` consumes the handle; it must not be used afterwards.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn riflo_discovery_stop(discovery: *mut RifloDiscovery) {
+    if discovery.is_null() {
+        return;
+    }
+    let boxed = unsafe { Box::from_raw(discovery) };
+    boxed.task.abort();
 }

@@ -64,6 +64,16 @@ typedef struct RifloPeerInfo {
 
 typedef void (*RifloDiscoveryCallback)(void* user_data, const RifloPeerInfo* peer);
 
+typedef struct RifloDiscovery RifloDiscovery;
+
+typedef void (*RifloDiscoveredCallback)(
+    void* user_data,
+    const char* peer_id,
+    const char* name,
+    const char* ip,
+    uint16_t port
+);
+
 typedef struct RifloTelemetry {
     uint32_t rtt_us;
     uint32_t loss_permille;
@@ -83,6 +93,9 @@ int32_t riflo_host_peer_id(RifloHost* host, char* out_buffer, uintptr_t buffer_l
 int32_t riflo_client_peer_id(RifloClient* client, char* out_buffer, uintptr_t buffer_len);
 
 int32_t riflo_host_udp_port(RifloHost* host, uint16_t* out_port);
+int32_t riflo_host_advertise(RifloHost* host, const char* device_name);
+int32_t riflo_discovery_start(RifloDiscoveredCallback callback, void* user_data, RifloDiscovery** out_discovery);
+void riflo_discovery_stop(RifloDiscovery* discovery);
 int32_t riflo_host_trust_peer(RifloHost* host, const char* peer_id);
 int32_t riflo_client_connect(
     RifloClient* client,
