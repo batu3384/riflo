@@ -200,6 +200,11 @@ private struct ConnectDetail: View {
                 ApprovalCard()
                 ActiveSessionCard()
 
+                HStack(alignment: .top, spacing: 12) {
+                    ownIdHero
+                    remoteHero
+                }
+
                 VStack(alignment: .leading, spacing: 10) {
                     SectionLabel("Ağdaki Cihazlar")
                     if appState.devices.isEmpty {
@@ -219,47 +224,67 @@ private struct ConnectDetail: View {
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 10) {
-                    SectionLabel("Uzak Cihaz")
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Farklı ağdaki bir cihaza peer kimliğiyle bağlan")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(RifloTheme.textSecondary)
-                        HStack(spacing: 8) {
-                            TextField("Peer kimliği", text: $remotePeerId)
-                                .textFieldStyle(.plain)
-                                .font(.system(size: 12.5, design: .monospaced))
-                                .foregroundStyle(RifloTheme.textPrimary)
-                                .focused($remoteFocused)
-                                .onSubmit(connectRemote)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 8)
-                                .background {
-                                    RoundedRectangle(cornerRadius: 7)
-                                        .fill(RifloTheme.canvas)
-                                        .overlay {
-                                            RoundedRectangle(cornerRadius: 7)
-                                                .strokeBorder(
-                                                    remoteFocused ? RifloTheme.accent.opacity(0.6) : RifloTheme.hairline,
-                                                    lineWidth: 1
-                                                )
-                                        }
-                                }
-                            Button("Bağlan", action: connectRemote)
-                                .buttonStyle(RifloTheme.PrimaryButtonStyle(
-                                    enabled: remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines).count >= 32
-                                ))
-                                .disabled(remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines).count < 32)
-                        }
-                    }
-                    .padding(14)
-                    .rifloCard()
-                }
             }
             .padding(28)
             .frame(maxWidth: 640)
             .frame(maxWidth: .infinity)
         }
+    }
+
+    /// AnyDesk-tarzı hero: bu cihazın kimliği — büyük, tek tıkla kopyalanır.
+    private var ownIdHero: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel("Bu Cihazın Kimliği")
+            let peerId = appState.hostPeerId.isEmpty ? appState.clientPeerId : appState.hostPeerId
+            HStack(spacing: 8) {
+                Text(peerId.isEmpty ? "…" : peerId)
+                    .font(.system(size: 13, weight: .medium, design: .monospaced))
+                    .foregroundStyle(RifloTheme.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+                CopyButton(text: peerId)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .rifloCard()
+    }
+
+    /// AnyDesk-tarzı hero: uzak cihaza bağlan — tek input + tek buton.
+    private var remoteHero: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel("Uzak Cihaza Bağlan")
+            HStack(spacing: 8) {
+                TextField("Peer kimliği", text: $remotePeerId)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13, design: .monospaced))
+                    .foregroundStyle(RifloTheme.textPrimary)
+                    .focused($remoteFocused)
+                    .onSubmit(connectRemote)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .background {
+                        RoundedRectangle(cornerRadius: 7)
+                            .fill(RifloTheme.canvas)
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 7)
+                                    .strokeBorder(
+                                        remoteFocused ? RifloTheme.accent.opacity(0.6) : RifloTheme.hairline,
+                                        lineWidth: 1
+                                    )
+                            }
+                    }
+                Button("Bağlan", action: connectRemote)
+                    .buttonStyle(RifloTheme.PrimaryButtonStyle(
+                        enabled: remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines).count >= 32
+                    ))
+                    .disabled(remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines).count < 32)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .rifloCard()
     }
 
     private var searchingState: some View {
@@ -937,5 +962,38 @@ private struct SettingsDetail: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
+    }
+}
+
+
+/// Tek-tık kopyala butonu — checkmark geri bildirimli micro-interaction.
+private struct CopyButton: View {
+    let text: String
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            copied = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { copied = false }
+        } label: {
+            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(copied ? RifloTheme.online : RifloTheme.textSecondary)
+                .frame(width: 26, height: 26)
+                .background {
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(RifloTheme.elevated)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(RifloTheme.hairline, lineWidth: 1)
+                        }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Kopyala")
+        .accessibilityLabel("Kimliği kopyala")
     }
 }
