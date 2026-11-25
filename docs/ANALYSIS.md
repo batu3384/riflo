@@ -180,3 +180,24 @@ macOS .app launch OK, Windows cross clippy temiz
 3. iOS cihaz testi (insan bloğu — provisioning)
 4. AV1 implementasyonu yok (donanım sınırlı, düşük öncelik)
 5. İnsan bloğu: TCC ekran kaydı + gerçek cihaz oturumları
+
+
+## Tur kapanışı — discovery uçtan uca doğrulandı (02bdb3d)
+
+**Tamamlanan:**
+- **mDNS discovery ilk kez gerçek ağda doğrulandı**: harness `--discovery` modu
+  advertise+browse assert'li PASS (peerId/port/name)
+- **CROSS-DEVICE KANIT**: macOS host advertise → iOS simulator cihaz listesinde
+  göründü (screenshot doğrulamalı) — mDNS multicast gerçek ağda çalışıyor, iOS
+  discovery pipeline'ı (FFI browse → callback → SwiftUI) uçtan uca sağlam
+- Harness regresyon düzeltmesi: RIFLO_IDENTITY_MEMORY ana akışta eksikti, keychain
+  ACL prompt'u headless takılıyordu
+
+**Doğrulama matrisi:** E2E PASS (hevc), DISCOVERY PASS, iOS sim runtime PASS +
+cross-device discovery PASS, workspace 96/96
+
+**Kalan öncelikler:**
+1. iOS ↔ macOS gerçek oturum (pairing UI etkileşimi gerekiyor — sınırlı insan bloğu)
+2. RifloWinUI — .NET/Windows bloğu
+3. Developer ID + notarization, iOS cihaz provisioning (insan bloğu)
+4. iOS ses playback zinciri doğrulaması, AV1
