@@ -152,12 +152,7 @@ public final class DecodeEngine: @unchecked Sendable {
             output?.decodeEngineDidDropFrame(self)
             return
         }
-        let nanos: UInt64
-        if presentationTimeStamp.isValid, presentationTimeStamp.timescale > 0 {
-            nanos = UInt64(presentationTimeStamp.value) * 1_000_000_000 / UInt64(presentationTimeStamp.timescale)
-        } else {
-            nanos = 0
-        }
+        let nanos = presentationTimeStamp.nanosecondsSafely
         output?.decodeEngine(self, didDecode: imageBuffer, presentationTimeNs: nanos)
     }
 }

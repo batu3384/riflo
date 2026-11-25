@@ -140,9 +140,7 @@ public final class EncodeEngine: @unchecked Sendable {
             parameterSets = Self.extractParameterSets(from: formatDescription)
         }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        let nanos = pts.isValid && pts.timescale > 0
-            ? UInt64(pts.value) * 1_000_000_000 / UInt64(pts.timescale)
-            : 0
+        let nanos = pts.nanosecondsSafely
         output?.encodeEngine(self, didProduce: EncodedAccessUnit(
             data: payload,
             isKeyframe: isKeyframe,

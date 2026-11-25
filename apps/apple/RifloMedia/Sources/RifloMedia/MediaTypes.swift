@@ -43,4 +43,23 @@ public struct HEVCParameterSets: Sendable, Equatable {
 public struct CapturedFrame {
     public let pixelBuffer: CVPixelBuffer
     public let presentationTimeNs: UInt64
+
+    public init(pixelBuffer: CVPixelBuffer, presentationTimeNs: UInt64) {
+        self.pixelBuffer = pixelBuffer
+        self.presentationTimeNs = presentationTimeNs
+    }
+}
+
+
+public extension CMTime {
+    /// Taşmasız CMTime→nanosaniye dönüşümü: önce bölme, kalanla kesirli kısım.
+    /// uptime-bazlı pts değerleri (~1e15 ns) doğrudan çarpımda UInt64'ü taşırır.
+    var nanosecondsSafely: UInt64 {
+        guard isValid, timescale > 0, value >= 0 else { return 0 }
+        let scale = UInt64(timescale)
+        let v = UInt64(value)
+        let whole = v / scale
+        let remainder = v % scale
+        return whole &* 1_000_000_000 &+ remainder &* 1_000_000_000 / scale
+    }
 }

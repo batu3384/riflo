@@ -100,12 +100,7 @@ public final class CaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable 
         else { return }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        let nanos: UInt64
-        if pts.isValid, pts.timescale != 0 {
-            nanos = UInt64(pts.value) * 1_000_000_000 / UInt64(max(pts.timescale, 1))
-        } else {
-            nanos = 0
-        }
+        let nanos = pts.nanosecondsSafely
         output?.captureEngine(self, didCapture: CapturedFrame(
             pixelBuffer: pixelBuffer,
             presentationTimeNs: nanos

@@ -1,0 +1,270 @@
+import CoreVideo
+import Foundation
+import RifloCore
+import RifloMedia
+
+// Uçtan uca uygulama harness'i: sentetik kare → donanım encode → gerçek QUIC
+// oturumu (loopback) → wire parse → donanım decode. ScreenCaptureKit hariç
+// (TCC engeli) tüm ürün yolunu doğrular.
+
+let width = 640
+let height = 480
+let targetFrames = 60
+
+final class HarnessState: @unchecked Sendable {
+    var decodedCount = 0
+    var keyframesWithParamSets = 0
+    var frameCallbackCount = 0
+    var decodedDimensions: (Int, Int) = (0, 0)
+    var firstLatencyMs: Double?
+    let lock = NSLock()
+}
+
+func makeMovingNV12Frame(width: Int, height: Int, frameIndex: Int) -> CVPixelBuffer? {
+    var pixelBuffer: CVPixelBuffer?
+    let attributes: [CFString: Any] = [
+        kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+        kCVPixelBufferMetalCompatibilityKey: true
+    ]
+    guard CVPixelBufferCreate(
+        kCFAllocatorDefault, width, height,
+        kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+        attributes as CFDictionary, &pixelBuffer
+    ) == kCVReturnSuccess, let buffer = pixelBuffer else { return nil }
+    CVPixelBufferLockBaseAddress(buffer, [])
+    defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+    guard let yBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 0),
+          let uvBase = CVPixelBufferGetBaseAddressOfPlane(buffer, 1) else { return nil }
+    let yStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+    let uvStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)
+    let offset = frameIndex % width
+    for row in 0..<height {
+        let line = yBase.advanced(by: row * yStride).assumingMemoryBound(to: UInt8.self)
+        for col in 0..<width {
+            // hareketli desen: dikey gradyan + kayan blok — encoder gerçek iş üretir
+            let shifted = (col + offset) % width
+            line[col] = UInt8((shifted * 255 / max(width - 1, 1)) & 0xff)
+        }
+    }
+    for row in 0..<(height / 2) {
+        let line = uvBase.advanced(by: row * uvStride).assumingMemoryBound(to: UInt8.self)
+        for col in 0..<(width / 2) {
+            line[col * 2] = UInt8((128 + frameIndex) & 0xff)
+            line[col * 2 + 1] = 128
+        }
+    }
+    return buffer
+}
+
+final class EncodeSink: EncodeOutput, @unchecked Sendable {
+    var onAccessUnit: (EncodedAccessUnit) -> Void = { _ in }
+    func encodeEngine(_ engine: EncodeEngine, didProduce accessUnit: EncodedAccessUnit) {
+        onAccessUnit(accessUnit)
+    }
+}
+
+final class DecodeSink: DecodeOutput, @unchecked Sendable {
+    let state: HarnessState
+    init(state: HarnessState) { self.state = state }
+    func decodeEngine(_ engine: DecodeEngine, didDecode pixelBuffer: CVPixelBuffer, presentationTimeNs: UInt64) {
+        state.lock.lock()
+        state.decodedCount += 1
+        state.decodedDimensions = (CVPixelBufferGetWidth(pixelBuffer), CVPixelBufferGetHeight(pixelBuffer))
+        state.lock.unlock()
+    }
+    func decodeEngineDidDropFrame(_ engine: DecodeEngine) {}
+}
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(Data("E2E FAIL: \(message)\n".utf8))
+    exit(1)
+}
+
+let doneSem = DispatchSemaphore(value: 0)
+Thread.detachNewThread {
+    runnerMain()
+    doneSem.signal()
+}
+doneSem.wait()
+exit(0)
+
+func runnerMain() {
+print("e2e-harness: başlatılıyor")
+    
+    // 1) host + client kurulumu, karşılıklı trust
+    let host: RifloHostHandle
+    let client: RifloClientHandle
+    do {
+        // tek process'te host ve client farklı kimlik taşımalı (keyring hesabı ayrımı)
+        setenv("RIFLO_IDENTITY_ACCOUNT", "e2e-host-identity", 1)
+        host = try RifloHostHandle()
+        setenv("RIFLO_IDENTITY_ACCOUNT", "e2e-client-identity", 1)
+        client = try RifloClientHandle()
+        let hostPeer = try host.peerId
+        let clientPeer = try client.peerId
+        try host.trustPeer(clientPeer)
+        try client.trustPeer(hostPeer)
+    } catch {
+        fail("kurulum: \(error.localizedDescription)")
+    }
+    let hostPort: UInt16
+    let hostPeerId: String
+    do {
+        hostPort = try host.udpPort
+        hostPeerId = try host.peerId
+    } catch {
+        fail("host bilgisi: \(error.localizedDescription)")
+    }
+    print("e2e-harness: host port \(hostPort)")
+    
+    // 2) host accept thread — encoder kontrol callback'leri
+    final class SessionHolder: @unchecked Sendable {
+        var session: RifloSession?
+        let lock = NSLock()
+        let sem = DispatchSemaphore(value: 0)
+    }
+    let holder = SessionHolder()
+    Thread.detachNewThread {
+        do {
+            let session = try host.acceptSession(
+                onKeyframeRequest: {},
+                onBitrate: { _ in },
+                onFps: { _ in },
+                onInput: { _ in }
+            )
+            holder.lock.lock()
+            holder.session = session
+            holder.lock.unlock()
+            holder.sem.signal()
+        } catch {
+            FileHandle.standardError.write(Data("accept hatası: \(error.localizedDescription)\n".utf8))
+        }
+    }
+    
+    // 3) client bağlantısı + decode pipeline
+    let state = HarnessState()
+    let decoder = DecodeEngine()
+    let decodeSink = DecodeSink(state: state)
+    decoder.output = decodeSink
+    
+    final class Box: @unchecked Sendable {
+        var session: RifloSession?
+        let sem = DispatchSemaphore(value: 0)
+    }
+    let clientBox = Box()
+    
+    Thread.detachNewThread {
+        do {
+            let device = DiscoveredDevice(peerId: hostPeerId, name: "e2e-host", ip: "127.0.0.1", port: hostPort)
+            let session = try client.connect(
+                to: device,
+                onFrame: { pts, keyframe, buffer in
+                    guard let base = buffer.baseAddress, buffer.count > 0 else { return }
+                    let data = Data(bytes: base, count: buffer.count)
+                    state.lock.lock()
+                    state.frameCallbackCount += 1
+                    state.lock.unlock()
+                    if keyframe, let sets = HevcWireFormat.extractParameterSets(data: data) {
+                        state.lock.lock()
+                        state.keyframesWithParamSets += 1
+                        state.lock.unlock()
+                        try? decoder.updateParameterSets(sets)
+                    }
+                    if decoder.isReady {
+                        decoder.decode(accessUnit: data, presentationTimeNs: pts)
+                    }
+                },
+                onCursor: { _ in }
+            )
+            clientBox.session = session
+            clientBox.sem.signal()
+        } catch {
+            FileHandle.standardError.write(Data("connect hatası: \(error.localizedDescription)\n".utf8))
+        }
+    }
+    
+    guard clientBox.sem.wait(timeout: .now() + 10) == .success, clientBox.session != nil else {
+        fail("client oturumu 10s içinde kurulamadı")
+    }
+    guard holder.sem.wait(timeout: .now() + 10) == .success, let hostSession = holder.session else {
+        fail("host oturumu 10s içinde kurulamadı")
+    }
+    print("e2e-harness: oturum kuruldu, encode başlıyor")
+    
+    // 4) sentetik kareler → encode → wire → send
+    let encoder = EncodeEngine()
+    let sink = EncodeSink()
+    encoder.output = sink
+    do {
+        try encoder.start(configuration: EncodeConfiguration(
+            width: width, height: height, bitrate: 8_000_000, expectedFrameRate: 60
+        ))
+    } catch {
+        fail("encoder start: \(error.localizedDescription)")
+    }
+    
+    let encodeDone = DispatchSemaphore(value: 0)
+    var produced = 0
+    let produceLock = NSLock()
+    sink.onAccessUnit = { accessUnit in
+        let wire = HevcWireFormat.embedParameterSets(accessUnit: accessUnit)
+        wire.withUnsafeBytes { buffer in
+            guard let base = buffer.baseAddress else { return }
+            try? hostSession.sendVideo(
+                data: base, length: buffer.count,
+                ptsNs: accessUnit.presentationTimeNs, keyframe: accessUnit.isKeyframe
+            )
+        }
+        produceLock.lock()
+        produced += 1
+        if produced == targetFrames { encodeDone.signal() }
+        produceLock.unlock()
+    }
+    
+    for index in 0..<targetFrames {
+        guard let frame = makeMovingNV12Frame(width: width, height: height, frameIndex: index) else {
+            fail("sentetik kare üretilemedi")
+        }
+        let pts = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        encoder.encode(frame: CapturedFrame(pixelBuffer: frame, presentationTimeNs: pts))
+        usleep(16_000)
+    }
+    
+    guard encodeDone.wait(timeout: .now() + 10) == .success else {
+        fail("encoder \(targetFrames) erişim birimi üretmedi (produced: \(produced))")
+    }
+    print("e2e-harness: \(targetFrames) kare encode edilip gönderildi")
+    
+    // 5) decode doğrulaması — karelerin client'a ulaşıp çözülmesi için bekle
+    let deadline = Date().addingTimeInterval(8)
+    while Date() < deadline {
+        state.lock.lock()
+        let count = state.decodedCount
+        state.lock.unlock()
+        if count >= 30 { break }
+        usleep(100_000)
+    }
+    
+    state.lock.lock()
+    let decoded = state.decodedCount
+    let dims = state.decodedDimensions
+    let callbacks = state.frameCallbackCount
+    let keyframes = state.keyframesWithParamSets
+    state.lock.unlock()
+    
+    print("e2e-harness: frame-callback=\(callbacks) keyframe+paramset=\(keyframes) decoded=\(decoded) dims=\(dims.0)x\(dims.1)")
+    
+    var failures: [String] = []
+    if callbacks < targetFrames / 2 { failures.append("frame callback sayısı düşük: \(callbacks)") }
+    if keyframes < 1 { failures.append("hiç keyframe parametre seti çıkarılamadı") }
+    if decoded < 30 { failures.append("decoded frame sayısı düşük: \(decoded) < 30") }
+    if dims.0 != width || dims.1 != height { failures.append("decode boyutları hatalı: \(dims.0)x\(dims.1)") }
+    
+    if failures.isEmpty {
+        print("E2E PASS: encode→QUIC→decode zinciri \(decoded) kare ile doğrulandı")
+        exit(0)
+    } else {
+        fail(failures.joined(separator: "; "))
+    }
+    
+}

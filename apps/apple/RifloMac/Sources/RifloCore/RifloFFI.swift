@@ -30,6 +30,13 @@ public struct DiscoveredDevice: Sendable, Identifiable, Equatable {
     public let ip: String
     public let port: UInt16
     public var id: String { peerId }
+
+    public init(peerId: String, name: String, ip: String, port: UInt16) {
+        self.peerId = peerId
+        self.name = name
+        self.ip = ip
+        self.port = port
+    }
 }
 
 public struct SessionTelemetry: Sendable {

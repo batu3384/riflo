@@ -323,17 +323,7 @@ extension HostController: EncodeOutput {
         // VideoToolbox AVCC/hvcC üretir; parametre setleri örnek verisinde bulunmaz.
         // Wire formatı kendi kendine yeterli olmalı: keyframe başına VPS/SPS/PPS
         // 4 bayt big-endian uzunluk önekli NAL olarak gömülür.
-        var wireData = accessUnit.data
-        if accessUnit.isKeyframe, let sets = accessUnit.parameterSets {
-            var prefixed = Data()
-            for nal in [sets.vps, sets.sps, sets.pps] {
-                var length = UInt32(nal.count).bigEndian
-                prefixed.append(Data(bytes: &length, count: 4))
-                prefixed.append(nal)
-            }
-            prefixed.append(accessUnit.data)
-            wireData = prefixed
-        }
+        let wireData = HevcWireFormat.embedParameterSets(accessUnit: accessUnit)
         wireData.withUnsafeBytes { buffer in
             guard let base = buffer.baseAddress else { return }
             try? session.sendVideo(
