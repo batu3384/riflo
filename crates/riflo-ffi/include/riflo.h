@@ -1,0 +1,126 @@
+#ifndef RIFLO_H
+#define RIFLO_H
+
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct RifloHost RifloHost;
+typedef struct RifloClient RifloClient;
+typedef struct RifloSession RifloSession;
+
+typedef enum RifloStatus {
+    RIFLO_OK = 0,
+    RIFLO_ERR_INVALID_ARGUMENT = -1,
+    RIFLO_ERR_INTERNAL = -2,
+    RIFLO_ERR_NETWORK = -3,
+    RIFLO_ERR_CLOSED = -4
+} RifloStatus;
+
+typedef enum RifloInputKind {
+    RIFLO_INPUT_KEY = 1,
+    RIFLO_INPUT_MOUSE_MOVE_ABS = 2,
+    RIFLO_INPUT_MOUSE_MOVE_REL = 3,
+    RIFLO_INPUT_MOUSE_BUTTON = 4,
+    RIFLO_INPUT_SCROLL = 5,
+    RIFLO_INPUT_CURSOR_POSITION = 6,
+    RIFLO_INPUT_CURSOR_SHAPE_REF = 7
+} RifloInputKind;
+
+typedef void (*RifloFrameCallback)(
+    void* user_data,
+    uint64_t pts_ns,
+    bool keyframe,
+    const uint8_t* data,
+    uintptr_t len
+);
+
+typedef void (*RifloInputCallback)(
+    void* user_data,
+    int32_t kind,
+    int32_t a,
+    int32_t b,
+    int64_t c
+);
+
+typedef void (*RifloKeyframeRequestCallback)(void* user_data);
+typedef void (*RifloBitrateCallback)(void* user_data, uint32_t bitrate);
+typedef void (*RifloFpsCallback)(void* user_data, uint16_t fps);
+
+typedef struct RifloEncoderCallbacks {
+    void* user_data;
+    RifloKeyframeRequestCallback on_keyframe_request;
+    RifloBitrateCallback on_bitrate;
+    RifloFpsCallback on_fps;
+} RifloEncoderCallbacks;
+
+typedef struct RifloPeerInfo {
+    char peer_id[65]; /* hex, 64 chars + NUL */
+    char name[64];
+} RifloPeerInfo;
+
+typedef void (*RifloDiscoveryCallback)(void* user_data, const RifloPeerInfo* peer);
+
+typedef struct RifloTelemetry {
+    uint32_t rtt_us;
+    uint32_t loss_permille;
+    uint16_t fps;
+    uint32_t bitrate_bps;
+    bool rtt_valid;
+} RifloTelemetry;
+
+int32_t riflo_init(void);
+
+int32_t riflo_host_create(RifloHost** out_host);
+int32_t riflo_client_create(RifloClient** out_client);
+void riflo_host_destroy(RifloHost* host);
+void riflo_client_destroy(RifloClient* client);
+
+int32_t riflo_host_peer_id(RifloHost* host, char* out_buffer, uintptr_t buffer_len);
+int32_t riflo_client_peer_id(RifloClient* client, char* out_buffer, uintptr_t buffer_len);
+
+int32_t riflo_host_udp_port(RifloHost* host, uint16_t* out_port);
+int32_t riflo_host_trust_peer(RifloHost* host, const char* peer_id);
+int32_t riflo_client_connect(
+    RifloClient* client,
+    const char* host_ip,
+    uint16_t host_port,
+    const char* peer_id,
+    RifloFrameCallback frame_callback,
+    void* frame_user_data,
+    RifloInputCallback cursor_callback,
+    void* cursor_user_data,
+    RifloSession** out_session
+);
+int32_t riflo_host_accept(
+    RifloHost* host,
+    RifloEncoderCallbacks encoder_callbacks,
+    RifloInputCallback input_callback,
+    void* input_user_data,
+    RifloSession** out_session
+);
+
+int32_t riflo_session_send_video(
+    RifloSession* session,
+    const uint8_t* data,
+    uintptr_t len,
+    uint64_t pts_ns,
+    bool keyframe
+);
+int32_t riflo_session_send_key_input(RifloSession* session, uint32_t usage_id, bool down);
+int32_t riflo_session_send_mouse_move(RifloSession* session, bool relative, int32_t x, int32_t y);
+int32_t riflo_session_send_mouse_button(RifloSession* session, uint8_t button, bool down);
+int32_t riflo_session_send_scroll(RifloSession* session, int16_t dx, int16_t dy);
+int32_t riflo_session_request_keyframe(RifloSession* session);
+int32_t riflo_session_telemetry(RifloSession* session, RifloTelemetry* out_telemetry);
+int32_t riflo_session_measure_rtt_us(RifloSession* session, uint32_t* out_rtt_us);
+void riflo_session_close(RifloSession* session);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

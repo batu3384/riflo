@@ -2827,6 +2827,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "riflo-ffi"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "riflo-core",
+ "riflo-crypto",
+ "riflo-net",
+ "riflo-protocol",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "riflo-host-win"
 version = "0.1.0"
 dependencies = [

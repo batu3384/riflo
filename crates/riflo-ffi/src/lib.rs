@@ -1,0 +1,687 @@
+use std::ffi::{CStr, c_char};
+use std::net::{IpAddr, SocketAddr};
+use std::ptr;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use riflo_core::ReassemblerConfig;
+use riflo_crypto::{DeviceIdentity, TrustedPeers};
+use riflo_net::{
+    ClientSession, DatagramDispatcher, DiscoveredPeer, EncoderControl, EndpointConfig, HostSession,
+    NetworkMode, PeerId, RifloEndpoint, TrustPolicy,
+};
+use riflo_protocol::InputMessage;
+use tokio::runtime::Runtime;
+use tokio::sync::mpsc;
+
+const VIDEO_CHANNEL_CAPACITY: usize = 256;
+const AUDIO_CHANNEL_CAPACITY: usize = 64;
+
+fn runtime() -> &'static Runtime {
+    static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        Runtime::new().unwrap_or_else(|err| panic!("tokio runtime creation failed: {err}"))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn riflo_init() -> i32 {
+    let _ = runtime();
+    0
+}
+
+pub struct RifloHost {
+    endpoint: RifloEndpoint,
+    trusted: Arc<TrustedPeers>,
+}
+
+pub struct RifloClient {
+    endpoint: RifloEndpoint,
+    trusted: Arc<TrustedPeers>,
+}
+
+pub enum SessionKind {
+    Host(HostSession),
+    Client(ClientSession),
+}
+
+pub struct RifloSession {
+    kind: Mutex<Option<SessionKind>>,
+    dispatcher: Arc<DatagramDispatcher>,
+}
+
+struct FfiEncoderControl {
+    user_data: *mut core::ffi::c_void,
+    on_keyframe_request: extern "C" fn(*mut core::ffi::c_void),
+    on_bitrate: extern "C" fn(*mut core::ffi::c_void, u32),
+    on_fps: extern "C" fn(*mut core::ffi::c_void, u16),
+}
+
+unsafe impl Send for FfiEncoderControl {}
+unsafe impl Sync for FfiEncoderControl {}
+
+impl EncoderControl for FfiEncoderControl {
+    fn set_target_bitrate(&self, bitrate: u32) {
+        (self.on_bitrate)(self.user_data, bitrate);
+    }
+    fn set_target_fps(&self, fps: u16) {
+        (self.on_fps)(self.user_data, fps);
+    }
+    fn request_keyframe(&self) {
+        (self.on_keyframe_request)(self.user_data);
+    }
+}
+
+type FrameCallback = extern "C" fn(*mut core::ffi::c_void, u64, bool, *const u8, usize);
+type InputCallbackFfi = extern "C" fn(*mut core::ffi::c_void, i32, i32, i32, i64);
+
+#[repr(C)]
+pub struct RifloEncoderCallbacks {
+    pub user_data: *mut core::ffi::c_void,
+    pub on_keyframe_request: Option<extern "C" fn(*mut core::ffi::c_void)>,
+    pub on_bitrate: Option<extern "C" fn(*mut core::ffi::c_void, u32)>,
+    pub on_fps: Option<extern "C" fn(*mut core::ffi::c_void, u16)>,
+}
+
+#[repr(C)]
+pub struct RifloTelemetry {
+    pub rtt_us: u32,
+    pub loss_permille: u32,
+    pub fps: u16,
+    pub bitrate_bps: u32,
+    pub rtt_valid: bool,
+}
+
+unsafe fn c_str<'a>(ptr: *const c_char) -> Option<&'a str> {
+    if ptr.is_null() {
+        return None;
+    }
+    unsafe { CStr::from_ptr(ptr) }.to_str().ok()
+}
+
+fn identity() -> Option<DeviceIdentity> {
+    DeviceIdentity::generate().ok()
+}
+
+fn endpoint_with_identity() -> Option<(RifloEndpoint, Arc<TrustedPeers>)> {
+    let identity = identity()?;
+    let trusted = Arc::new(TrustedPeers::new());
+    let policy: Arc<dyn TrustPolicy> = trusted.clone();
+    let config = EndpointConfig::new(identity, NetworkMode::Internet, policy);
+    let endpoint = runtime().block_on(RifloEndpoint::bind(config)).ok()?;
+    Some((endpoint, trusted))
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_host_create` requires valid non-null handles obtained from the corresponding create function;
+/// out pointers must be writable, input pointers readable for their documented length.
+pub unsafe extern "C" fn riflo_host_create(out_host: *mut *mut RifloHost) -> i32 {
+    if out_host.is_null() {
+        return -1;
+    }
+    match endpoint_with_identity() {
+        Some((endpoint, trusted)) => {
+            unsafe { *out_host = Box::into_raw(Box::new(RifloHost { endpoint, trusted })) };
+            0
+        }
+        None => -2,
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_client_create` requires valid non-null handles obtained from the corresponding create function;
+/// out pointers must be writable, input pointers readable for their documented length.
+pub unsafe extern "C" fn riflo_client_create(out_client: *mut *mut RifloClient) -> i32 {
+    if out_client.is_null() {
+        return -1;
+    }
+    match endpoint_with_identity() {
+        Some((endpoint, trusted)) => {
+            unsafe { *out_client = Box::into_raw(Box::new(RifloClient { endpoint, trusted })) };
+            0
+        }
+        None => -2,
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_host_destroy` requires valid non-null handles obtained from the corresponding create function;
+/// out pointers must be writable, input pointers readable for their documented length.
+pub unsafe extern "C" fn riflo_host_destroy(host: *mut RifloHost) {
+    if !host.is_null() {
+        drop(unsafe { Box::from_raw(host) });
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_client_destroy` requires valid non-null handles obtained from the corresponding create function;
+/// out pointers must be writable, input pointers readable for their documented length.
+pub unsafe extern "C" fn riflo_client_destroy(client: *mut RifloClient) {
+    if !client.is_null() {
+        drop(unsafe { Box::from_raw(client) });
+    }
+}
+
+unsafe fn write_peer_id(peer: PeerId, out_buffer: *mut c_char, buffer_len: usize) -> i32 {
+    if out_buffer.is_null() {
+        return -1;
+    }
+    let text = peer.to_string();
+    if buffer_len <= text.len() {
+        return -1;
+    }
+    unsafe {
+        ptr::copy_nonoverlapping(text.as_ptr().cast(), out_buffer, text.len());
+        *out_buffer.add(text.len()) = 0;
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_host_peer_id` requires valid non-null handles obtained from the corresponding create function;
+/// out pointers must be writable, input pointers readable for their documented length.
+pub unsafe extern "C" fn riflo_host_peer_id(
+    host: *mut RifloHost,
+    out_buffer: *mut c_char,
+    buffer_len: usize,
+) -> i32 {
+    if host.is_null() {
+        return -1;
+    }
+    unsafe { write_peer_id((*host).endpoint.local_peer(), out_buffer, buffer_len) }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_client_peer_id` requires valid non-null handles obtained from the corresponding create function;
+/// out pointers must be writable, input pointers readable for their documented length.
+pub unsafe extern "C" fn riflo_client_peer_id(
+    client: *mut RifloClient,
+    out_buffer: *mut c_char,
+    buffer_len: usize,
+) -> i32 {
+    if client.is_null() {
+        return -1;
+    }
+    unsafe { write_peer_id((*client).endpoint.local_peer(), out_buffer, buffer_len) }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_host_udp_port` requires valid non-null handles obtained from the corresponding create function;
+/// out pointers must be writable, input pointers readable for their documented length.
+pub unsafe extern "C" fn riflo_host_udp_port(host: *mut RifloHost, out_port: *mut u16) -> i32 {
+    if host.is_null() || out_port.is_null() {
+        return -1;
+    }
+    match unsafe { (*host).endpoint.primary_udp_port() } {
+        Some(port) => {
+            unsafe { *out_port = port };
+            0
+        }
+        None => -2,
+    }
+}
+
+unsafe fn trust_peer_impl(trusted: &TrustedPeers, peer_id: *const c_char) -> i32 {
+    let Some(text) = (unsafe { c_str(peer_id) }) else {
+        return -1;
+    };
+    let Ok(peer) = text.parse::<PeerId>() else {
+        return -1;
+    };
+    let Ok(key) = riflo_crypto::DevicePublicKey::from_bytes(peer.as_bytes()) else {
+        return -1;
+    };
+    match trusted.trust(key) {
+        Ok(_) => 0,
+        Err(_) => -2,
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_host_trust_peer` requires valid non-null handles obtained from the corresponding create function;
+/// out pointers must be writable, input pointers readable for their documented length.
+pub unsafe extern "C" fn riflo_host_trust_peer(
+    host: *mut RifloHost,
+    peer_id: *const c_char,
+) -> i32 {
+    if host.is_null() {
+        return -1;
+    }
+    unsafe { trust_peer_impl(&(*host).trusted, peer_id) }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_client_trust_peer` requires valid non-null handles obtained from the corresponding create function;
+/// out pointers must be writable, input pointers readable for their documented length.
+pub unsafe extern "C" fn riflo_client_trust_peer(
+    client: *mut RifloClient,
+    peer_id: *const c_char,
+) -> i32 {
+    if client.is_null() {
+        return -1;
+    }
+    unsafe { trust_peer_impl(&(*client).trusted, peer_id) }
+}
+
+#[derive(Clone, Copy)]
+struct UserData(*mut core::ffi::c_void);
+
+unsafe impl Send for UserData {}
+
+impl UserData {
+    const fn ptr(self) -> *mut core::ffi::c_void {
+        self.0
+    }
+}
+
+fn input_to_ffi(message: &InputMessage) -> Option<(i32, i32, i32, i64)> {
+    use riflo_protocol::KeyAction;
+    let down = |action: &KeyAction| i32::from(matches!(action, KeyAction::Down));
+    Some(match message {
+        InputMessage::Key { usage_id, action } => (1, *usage_id as i32, down(action), 0),
+        InputMessage::MouseMove { mode, x, y } => {
+            let kind = match mode {
+                riflo_protocol::MouseMoveMode::Absolute => 2,
+                riflo_protocol::MouseMoveMode::Relative => 3,
+            };
+            (kind, *x, *y, 0)
+        }
+        InputMessage::MouseButton { button, action } => {
+            let button_index = match button {
+                riflo_protocol::MouseButton::Left => 0,
+                riflo_protocol::MouseButton::Right => 1,
+                riflo_protocol::MouseButton::Middle => 2,
+                riflo_protocol::MouseButton::X1 => 3,
+                riflo_protocol::MouseButton::X2 => 4,
+            };
+            (4, button_index, down(action), 0)
+        }
+        InputMessage::Scroll { dx, dy } => (5, i32::from(*dx), i32::from(*dy), 0),
+        InputMessage::CursorPosition { x, y } => (6, *x, *y, 0),
+        InputMessage::CursorShapeRef { hash } => (7, 0, 0, *hash as i64),
+        InputMessage::CursorBitmap { hash, .. } => (7, 0, 0, *hash as i64),
+    })
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_host_accept` requires valid non-null handles obtained from the corresponding create function;
+/// out pointers must be writable, input pointers readable for their documented length.
+pub unsafe extern "C" fn riflo_host_accept(
+    host: *mut RifloHost,
+    encoder_callbacks: RifloEncoderCallbacks,
+    input_callback: Option<InputCallbackFfi>,
+    input_user_data: *mut core::ffi::c_void,
+    out_session: *mut *mut RifloSession,
+) -> i32 {
+    if host.is_null() || out_session.is_null() {
+        return -1;
+    }
+    let (Some(on_keyframe), Some(on_bitrate), Some(on_fps)) = (
+        encoder_callbacks.on_keyframe_request,
+        encoder_callbacks.on_bitrate,
+        encoder_callbacks.on_fps,
+    ) else {
+        return -1;
+    };
+    let encoder: Arc<dyn EncoderControl> = Arc::new(FfiEncoderControl {
+        user_data: encoder_callbacks.user_data,
+        on_keyframe_request: on_keyframe,
+        on_bitrate,
+        on_fps,
+    });
+    let user_data = UserData(input_user_data);
+    let input_cb: riflo_net::InputCallback = Box::new(move |message| {
+        if let (Some(callback), Some((kind, a, b, c))) = (input_callback, input_to_ffi(&message)) {
+            callback(user_data.ptr(), kind, a, b, c);
+        }
+    });
+    let result = runtime().block_on(async {
+        let connection = unsafe { (*host).endpoint.accept() }.await.ok()?;
+        let session = HostSession::new(connection, encoder, input_cb, 1100)
+            .await
+            .ok()?;
+        let (video_tx, _video_rx) = mpsc::channel(VIDEO_CHANNEL_CAPACITY);
+        let (audio_tx, _audio_rx) = mpsc::channel(AUDIO_CHANNEL_CAPACITY);
+        let dispatcher = Arc::new(DatagramDispatcher::start(
+            session.connection().clone(),
+            video_tx,
+            audio_tx,
+        ));
+        Some((session, dispatcher))
+    });
+    match result {
+        Some((session, dispatcher)) => {
+            let boxed = Box::new(RifloSession {
+                kind: Mutex::new(Some(SessionKind::Host(session))),
+                dispatcher,
+            });
+            unsafe { *out_session = Box::into_raw(boxed) };
+            0
+        }
+        None => -3,
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_client_connect` requires valid non-null handles obtained from the corresponding create function;
+/// out pointers must be writable, input pointers readable for their documented length.
+pub unsafe extern "C" fn riflo_client_connect(
+    client: *mut RifloClient,
+    host_ip: *const c_char,
+    host_port: u16,
+    peer_id: *const c_char,
+    frame_callback: Option<FrameCallback>,
+    frame_user_data: *mut core::ffi::c_void,
+    cursor_callback: Option<InputCallbackFfi>,
+    cursor_user_data: *mut core::ffi::c_void,
+    out_session: *mut *mut RifloSession,
+) -> i32 {
+    if client.is_null() || out_session.is_null() {
+        return -1;
+    }
+    let (Some(ip_text), Some(peer_text)) = (unsafe { c_str(host_ip) }, unsafe { c_str(peer_id) })
+    else {
+        return -1;
+    };
+    let Ok(ip) = ip_text.parse::<IpAddr>() else {
+        return -1;
+    };
+    let Ok(peer) = peer_text.parse::<PeerId>() else {
+        return -1;
+    };
+    let addr = SocketAddr::new(ip, host_port);
+    let Ok(discovered) = DiscoveredPeer::lan(peer, vec![addr]) else {
+        return -1;
+    };
+
+    let frame_user_data = UserData(frame_user_data);
+    let cursor_user_data = UserData(cursor_user_data);
+    let frame_cb: riflo_net::FrameCallback = Box::new(move |meta, bytes| {
+        if let Some(callback) = frame_callback {
+            callback(
+                frame_user_data.ptr(),
+                meta.capture_ts_ns,
+                meta.keyframe,
+                bytes.as_ptr(),
+                bytes.len(),
+            );
+        }
+    });
+    let cursor_cb: riflo_net::InputCallback = Box::new(move |message| {
+        if let (Some(callback), Some((kind, a, b, c))) = (cursor_callback, input_to_ffi(&message)) {
+            callback(cursor_user_data.ptr(), kind, a, b, c);
+        }
+    });
+
+    let result = runtime().block_on(async {
+        let connection = unsafe { (*client).endpoint.connect(&discovered) }
+            .await
+            .ok()?;
+        let (video_tx, video_rx) = mpsc::channel(VIDEO_CHANNEL_CAPACITY);
+        let (audio_tx, _audio_rx) = mpsc::channel(AUDIO_CHANNEL_CAPACITY);
+        let dispatcher = Arc::new(DatagramDispatcher::start(
+            connection.clone(),
+            video_tx,
+            audio_tx,
+        ));
+        let session = ClientSession::new(
+            connection,
+            Arc::clone(&dispatcher),
+            video_rx,
+            frame_cb,
+            cursor_cb,
+            ReassemblerConfig::default(),
+        )
+        .await
+        .ok()?;
+        Some((session, dispatcher))
+    });
+    match result {
+        Some((session, dispatcher)) => {
+            let boxed = Box::new(RifloSession {
+                kind: Mutex::new(Some(SessionKind::Client(session))),
+                dispatcher,
+            });
+            unsafe { *out_session = Box::into_raw(boxed) };
+            0
+        }
+        None => -3,
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_session_send_video` requires valid non-null handles obtained from the corresponding create function;
+/// out pointers must be writable, input pointers readable for their documented length.
+pub unsafe extern "C" fn riflo_session_send_video(
+    session: *mut RifloSession,
+    data: *const u8,
+    len: usize,
+    pts_ns: u64,
+    keyframe: bool,
+) -> i32 {
+    if session.is_null() || data.is_null() || len == 0 {
+        return -1;
+    }
+    let payload = unsafe { std::slice::from_raw_parts(data, len) };
+    let guard = match unsafe { (*session).kind.lock() } {
+        Ok(guard) => guard,
+        Err(_) => return -2,
+    };
+    match guard.as_ref() {
+        Some(SessionKind::Host(host)) => {
+            match host.send_video_frame(payload, pts_ns, riflo_protocol::Codec::Hevc, 0, keyframe) {
+                Ok(_) => 0,
+                Err(_) => -3,
+            }
+        }
+        _ => -4,
+    }
+}
+
+unsafe fn send_input(session: *mut RifloSession, message: InputMessage) -> i32 {
+    if session.is_null() {
+        return -1;
+    }
+    let guard = match unsafe { (*session).kind.lock() } {
+        Ok(guard) => guard,
+        Err(_) => return -2,
+    };
+    match guard.as_ref() {
+        Some(SessionKind::Client(client)) => runtime()
+            .block_on(client.send_input(message))
+            .map(|()| 0)
+            .unwrap_or(-3),
+        _ => -4,
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_session_send_key_input` requires valid non-null handles obtained from the corresponding create function;
+/// out pointers must be writable, input pointers readable for their documented length.
+pub unsafe extern "C" fn riflo_session_send_key_input(
+    session: *mut RifloSession,
+    usage_id: u32,
+    down: bool,
+) -> i32 {
+    unsafe {
+        send_input(
+            session,
+            InputMessage::Key {
+                usage_id,
+                action: if down {
+                    riflo_protocol::KeyAction::Down
+                } else {
+                    riflo_protocol::KeyAction::Up
+                },
+            },
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_session_send_mouse_move` requires valid non-null handles obtained from the corresponding create function;
+/// out pointers must be writable, input pointers readable for their documented length.
+pub unsafe extern "C" fn riflo_session_send_mouse_move(
+    session: *mut RifloSession,
+    relative: bool,
+    x: i32,
+    y: i32,
+) -> i32 {
+    unsafe {
+        send_input(
+            session,
+            InputMessage::MouseMove {
+                mode: if relative {
+                    riflo_protocol::MouseMoveMode::Relative
+                } else {
+                    riflo_protocol::MouseMoveMode::Absolute
+                },
+                x,
+                y,
+            },
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_session_send_mouse_button` requires valid non-null handles obtained from the corresponding create function;
+/// out pointers must be writable, input pointers readable for their documented length.
+pub unsafe extern "C" fn riflo_session_send_mouse_button(
+    session: *mut RifloSession,
+    button: u8,
+    down: bool,
+) -> i32 {
+    let button = match button {
+        0 => riflo_protocol::MouseButton::Left,
+        1 => riflo_protocol::MouseButton::Right,
+        2 => riflo_protocol::MouseButton::Middle,
+        3 => riflo_protocol::MouseButton::X1,
+        4 => riflo_protocol::MouseButton::X2,
+        _ => return -1,
+    };
+    unsafe {
+        send_input(
+            session,
+            InputMessage::MouseButton {
+                button,
+                action: if down {
+                    riflo_protocol::KeyAction::Down
+                } else {
+                    riflo_protocol::KeyAction::Up
+                },
+            },
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_session_send_scroll` requires valid non-null handles obtained from the corresponding create function;
+/// out pointers must be writable, input pointers readable for their documented length.
+pub unsafe extern "C" fn riflo_session_send_scroll(
+    session: *mut RifloSession,
+    dx: i16,
+    dy: i16,
+) -> i32 {
+    unsafe { send_input(session, InputMessage::Scroll { dx, dy }) }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_session_request_keyframe` requires valid non-null handles obtained from the corresponding create function;
+/// out pointers must be writable, input pointers readable for their documented length.
+pub unsafe extern "C" fn riflo_session_request_keyframe(session: *mut RifloSession) -> i32 {
+    if session.is_null() {
+        return -1;
+    }
+    let guard = match unsafe { (*session).kind.lock() } {
+        Ok(guard) => guard,
+        Err(_) => return -2,
+    };
+    match guard.as_ref() {
+        Some(SessionKind::Client(client)) => runtime()
+            .block_on(client.request_keyframe())
+            .map(|()| 0)
+            .unwrap_or(-3),
+        _ => -4,
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_session_measure_rtt_us` requires valid non-null handles obtained from the corresponding create function;
+/// out pointers must be writable, input pointers readable for their documented length.
+pub unsafe extern "C" fn riflo_session_measure_rtt_us(
+    session: *mut RifloSession,
+    out_rtt_us: *mut u32,
+) -> i32 {
+    if session.is_null() || out_rtt_us.is_null() {
+        return -1;
+    }
+    let dispatcher = Arc::clone(&unsafe { &(*session) }.dispatcher);
+    let result = runtime().block_on(dispatcher.measure_rtt(std::time::Duration::from_millis(800)));
+    match result {
+        Ok(rtt) => {
+            unsafe { *out_rtt_us = rtt.as_micros() as u32 };
+            0
+        }
+        Err(_) => -3,
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_session_telemetry` requires valid non-null handles obtained from the corresponding create function;
+/// out pointers must be writable, input pointers readable for their documented length.
+pub unsafe extern "C" fn riflo_session_telemetry(
+    session: *mut RifloSession,
+    out_telemetry: *mut RifloTelemetry,
+) -> i32 {
+    if session.is_null() || out_telemetry.is_null() {
+        return -1;
+    }
+    let dispatcher = Arc::clone(&unsafe { &(*session) }.dispatcher);
+    let stats = dispatcher.stats();
+    let loss = dispatcher.loss_permille();
+    unsafe {
+        (*out_telemetry).loss_permille = u32::from(loss);
+        (*out_telemetry).fps = 0;
+        (*out_telemetry).bitrate_bps = 0;
+        (*out_telemetry).rtt_valid = false;
+        let _ = stats;
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_session_close` requires valid non-null handles obtained from the corresponding create function;
+/// out pointers must be writable, input pointers readable for their documented length.
+pub unsafe extern "C" fn riflo_session_close(session: *mut RifloSession) {
+    if session.is_null() {
+        return;
+    }
+    let boxed = unsafe { Box::from_raw(session) };
+    if let Ok(mut guard) = boxed.kind.lock()
+        && let Some(kind) = guard.take()
+    {
+        match kind {
+            SessionKind::Host(host) => host.shutdown(),
+            SessionKind::Client(client) => client.shutdown(),
+        }
+    }
+}

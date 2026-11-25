@@ -1,0 +1,19 @@
+[package]
+name = "riflo-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Riflo zero-copy C ABI bridge for native platform apps"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+bytes.workspace = true
+riflo-core = { path = "../riflo-core" }
+riflo-crypto = { path = "../riflo-crypto" }
+riflo-net = { path = "../riflo-net" }
+riflo-protocol = { path = "../riflo-protocol" }
+thiserror.workspace = true
+tokio.workspace = true
