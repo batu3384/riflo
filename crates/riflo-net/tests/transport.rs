@@ -1078,6 +1078,56 @@ async fn file_transfer_reject_propagates() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn file_transfer_symlink_target_rejected() {
+    use riflo_net::{file_accept_loop, send_file};
+
+    let pair = endpoint_pair().await;
+    let dir = std::env::temp_dir().join(format!("riflo-ft-sym-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let src = dir.join("source.bin");
+    std::fs::write(&src, b"symlink-test").expect("write");
+
+    // hedef symlink — receive tarafı reddetmeli (§10 overwrite koruması)
+    let victim = dir.join("victim.txt");
+    std::fs::write(&victim, b"original-content").expect("write victim");
+    let link = dir.join("dest.bin");
+    std::os::unix::fs::symlink(&victim, &link).expect("symlink");
+
+    let link_clone = link.clone();
+    let offer_callback: riflo_net::OfferCallback = std::sync::Arc::new(move |offer| {
+        let dest = link_clone.clone();
+        tokio::spawn(async move {
+            assert!(offer.accept(dest).await);
+        });
+    });
+    let accept_task = tokio::spawn(async move {
+        let conn = pair.host.accept().await.expect("accept");
+        file_accept_loop(conn, offer_callback).await;
+    });
+
+    let client_conn = timeout(Duration::from_secs(5), pair.client.connect(&pair.host_peer))
+        .await
+        .expect("connect timeout")
+        .expect("connect");
+
+    let result = timeout(
+        Duration::from_secs(10),
+        send_file(&client_conn, &src, 2, 0, None),
+    )
+    .await
+    .expect("timeout");
+    assert!(result.is_err(), "symlink hedefe transfer reddedilmeli");
+
+    // victim içeriği korunmalı — overwrite olmadığının kanıtı
+    let content = std::fs::read_to_string(&victim).expect("read victim");
+    assert_eq!(content, "original-content", "symlink hedefi ezilmemeli");
+
+    accept_task.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn clock_offset_estimation_near_zero_on_loopback() {
     // Aynı makinede monotonic saat ortak — gerçek ofset 0, tahmin hatası küçük olmalı.

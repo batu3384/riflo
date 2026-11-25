@@ -6,6 +6,7 @@ import Foundation
 public enum InputInjectionError: Error {
     case accessibilityPermissionMissing
     case eventCreationFailed
+    case screenLocked
 }
 
 public final class InputInjector: @unchecked Sendable {
@@ -19,7 +20,24 @@ public final class InputInjector: @unchecked Sendable {
         AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
     }
 
+    /// SECURITY.md §9: ekran kilitliyken uzak input injection duraklatılır —
+    /// kilit ekranına yazılan parola tuşları dahil hiçbir event enjekte edilmez.
+    /// CGSession sözlüğünden okunur; anahtar yoksa kilitli değil sayılır.
+    private static var screenIsLocked: Bool {
+        guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+        return (dict["kCGSSessionScreenIsLocked"] as? Bool)
+            ?? (dict["CGSSessionScreenIsLocked"] as? Bool)
+            ?? false
+    }
+
+    private static func throwIfLocked() throws {
+        if screenIsLocked {
+            throw InputInjectionError.screenLocked
+        }
+    }
+
     public func injectKey(hidUsage: UInt32, down: Bool) throws {
+        try Self.throwIfLocked()
         guard let macKeyCode = macVirtualKeyCode(forHIDUsage: hidUsage) else { return }
         guard let event = CGEvent(keyboardEventSource: nil, virtualKey: macKeyCode, keyDown: down) else {
             throw InputInjectionError.eventCreationFailed
@@ -28,6 +46,7 @@ public final class InputInjector: @unchecked Sendable {
     }
 
     public func injectMouseMoveAbsolute(x: Int32, y: Int32, screenWidth: Int32, screenHeight: Int32) throws {
+        try Self.throwIfLocked()
         let point = CGPoint(x: CGFloat(x) / 65535.0 * CGFloat(screenWidth),
                             y: CGFloat(y) / 65535.0 * CGFloat(screenHeight))
         guard let event = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) else {
@@ -37,6 +56,7 @@ public final class InputInjector: @unchecked Sendable {
     }
 
     public func injectMouseMoveRelative(dx: Int32, dy: Int32) throws {
+        try Self.throwIfLocked()
         guard let event = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: .zero, mouseButton: .left) else {
             throw InputInjectionError.eventCreationFailed
         }
@@ -46,6 +66,7 @@ public final class InputInjector: @unchecked Sendable {
     }
 
     public func injectMouseButton(button: UInt8, down: Bool, at point: CGPoint) throws {
+        try Self.throwIfLocked()
         let (cgButton, downType, upType): (CGMouseButton, CGEventType, CGEventType) = switch button {
         case 1: (.right, .rightMouseDown, .rightMouseUp)
         case 2: (.center, .otherMouseDown, .otherMouseUp)
@@ -61,6 +82,7 @@ public final class InputInjector: @unchecked Sendable {
     }
 
     public func injectScroll(dx: Int16, dy: Int16) throws {
+        try Self.throwIfLocked()
         guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: Int32(dy), wheel2: Int32(dx), wheel3: 0) else {
             throw InputInjectionError.eventCreationFailed
         }

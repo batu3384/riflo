@@ -262,6 +262,32 @@ pub async fn receive_file(
         return Ok(ReceiveOutcome::Rejected);
     };
 
+    // §10 symlink overwrite koruması: hedef symlink ise yazım reddedilir —
+    // symlink_metadata takip etmeden bakar; trusted peer kötü niyetli olsa bile
+    // kullanıcının bilmediği bir hedefe yönlendirme yapamaz
+    if let Ok(meta) = tokio::fs::symlink_metadata(&dest_path).await
+        && meta.file_type().is_symlink()
+    {
+        write_message(send, &FileTransferMessage::Reject { transfer_id }).await?;
+        let _ = send.finish();
+        return Err(NetError::InvalidConfig(
+            "hedef symlink — overwrite engellendi".to_string(),
+        ));
+    }
+
+    // §10 disk alanı kontrolü yazma öncesi — kalan gerekli bayt için yeterli alan yoksa
+    // transferi başlatmak yerine reddetmek kullanıcıyı dolu diskle bırakmaz
+    let needed = size;
+    if let Some(parent) = dest_path.parent()
+        && !check_disk_space(parent, needed).await
+    {
+        write_message(send, &FileTransferMessage::Reject { transfer_id }).await?;
+        let _ = send.finish();
+        return Err(NetError::InvalidConfig(
+            "yetersiz disk alanı".to_string(),
+        ));
+    }
+
     // resume desteği: hedef varsa mevcut boyuttan devam
     let existing = tokio::fs::metadata(&dest_path)
         .await
@@ -384,3 +410,30 @@ pub async fn file_accept_loop(connection: RifloConnection, offer_callback: Offer
         });
     }
 }
+
+/// Hedef dizinde `needed` bayt boş alan var mı — unix statvfs ile.
+/// Windows'ta şimdilik hep true: windows crate riflo-net'e bağımlılık eklememek için
+/// shortcut; riflo-host-win tarafında ayrıca ele alınmalı.
+async fn check_disk_space(dir: &std::path::Path, needed: u64) -> bool {
+    let dir = dir.to_path_buf();
+    tokio::task::spawn_blocking(move || disk_space_available(&dir, needed))
+        .await
+        .unwrap_or(false)
+}
+
+#[cfg(unix)]
+fn disk_space_available(dir: &std::path::Path, needed: u64) -> bool {
+    // sorgu hatasında güvenli taraf: alan okunamıyorsa izin ver —
+    // yazma hatası zaten transferi durdurur; yanlış pozitif bloklamak istemeyiz
+    let Ok(stat) = nix::sys::statvfs::statvfs(dir) else {
+        return true;
+    };
+    let available = u64::from(stat.blocks_available()) * stat.fragment_size();
+    available >= needed
+}
+
+#[cfg(not(unix))]
+fn disk_space_available(_dir: &std::path::Path, _needed: u64) -> bool {
+    true
+}
+
