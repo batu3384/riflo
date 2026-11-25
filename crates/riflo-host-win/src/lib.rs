@@ -6,6 +6,8 @@ mod decode;
 mod encode;
 #[cfg(windows)]
 mod render;
+#[cfg(windows)]
+mod audio;
 mod error;
 pub mod wire;
 
@@ -17,5 +19,7 @@ pub use decode::{DecodedFrame, MftDecoder};
 pub use encode::{EncodedOutput, EncoderConfig, MftEncoder};
 #[cfg(windows)]
 pub use render::D3D11Renderer;
+#[cfg(windows)]
+pub use audio::{WasapiLoopbackCapture, WasapiRender};
 pub use error::{HostError, Result};
 pub use wire::length_prefixed_to_annexb;
