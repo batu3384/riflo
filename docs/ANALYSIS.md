@@ -155,3 +155,28 @@ iOS sim build temiz, Windows cross clippy temiz
 3. Developer ID imza + notarization
 4. AV1 — encode/decode desteği caps'te var ama implementasyon yok (donanım AV1 encode Apple Silicon'da yok; düşük öncelik)
 5. İnsan bloğu: gerçek cihaz doğrulamaları (TCC ekran kaydı, Windows cihaz runtime, iOS cihaz)
+
+
+## Tur kapanışı — codec fallback + Windows parçaları + iOS app bundle runtime (6 commit)
+
+**Tamamlanan:**
+- **H264 codec fallback uçtan uca** (fa95e8f): caps tabanlı seçim, FFI codec taşıma,
+  harness her iki codec'te wire-assert'li PASS; Windows MftDecoder codec-parametreli (92e3415)
+- **Test altyapısı**: keyring ACL prompt headless takılması bulundu — RIFLO_IDENTITY_MEMORY=1
+  izolasyonu, FFI 5/5 test 2.2s
+- **Windows**: ICodecAPI low-latency+B-frame-off (f50c3a0), cursor tracker 30Hz (df6f5bf)
+- **iOS app bundle + RUNTIME DOĞRULANDI** (ea6092f, 1972532): xcodegen proje, staticlib linking,
+  simulator'de launch → keyring → discovery ekranı render (screenshot doğrulamalı).
+  İki gerçek runtime hatası çözüldü: keyring v1 iOS'ta store register etmiyor (keyring_core bypass),
+  protected store entitlement gerektiriyor (keychain-access-groups)
+- **iOS decoder kritik eksik düzeltmesi**: keyframe paramset beslemesi hiç yoktu
+
+**Doğrulama matrisi:** workspace 96/96, FFI 5/5, E2E H264+HEVC PASS, iOS sim runtime PASS,
+macOS .app launch OK, Windows cross clippy temiz
+
+**Kalan öncelikler:**
+1. RifloWinUI — .NET SDK yok (tek büyük eksik platform parçası)
+2. Developer ID + notarization (insan bloğu — Apple account)
+3. iOS cihaz testi (insan bloğu — provisioning)
+4. AV1 implementasyonu yok (donanım sınırlı, düşük öncelik)
+5. İnsan bloğu: TCC ekran kaydı + gerçek cihaz oturumları
