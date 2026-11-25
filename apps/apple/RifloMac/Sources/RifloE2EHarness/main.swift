@@ -158,7 +158,11 @@ func advertiseOnlyMain() {
     do {
         let host = try RifloHostHandle()
         try host.advertise(deviceName: "riflo-e2e-adv")
-        print("advertise-only: aktif peerId=\((try? host.peerId) ?? "?") — Ctrl+C ile kapat")
+        // XCUITest cross-device oturumu için pairing açık — PIN dosyaya yazılır,
+        // test runner okuyup uygulamaya launch argument olarak geçer
+        let pin = try host.beginPairing(ttl: 3600)
+        try? pin.write(toFile: "/tmp/riflo-test-pin", atomically: true, encoding: .utf8)
+        print("advertise-only: aktif peerId=\((try? host.peerId) ?? "?") pairing-armed — Ctrl+C ile kapat")
         fflush(stdout)
         while true { Thread.sleep(forTimeInterval: 60) }
     } catch {

@@ -15,6 +15,7 @@ public struct SessionView: View {
 
     public var body: some View {
         GestureCaptureView(controller: controller)
+            .accessibilityIdentifier("riflo-session-surface")
             .ignoresSafeArea()
             .overlay(alignment: .top) {
                 if controller.state != .connected {
