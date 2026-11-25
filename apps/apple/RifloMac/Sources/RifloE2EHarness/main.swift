@@ -222,6 +222,20 @@ func streamSyntheticVideo(session: RifloSession) {
             )
         }
     }
+    // ses akışı paralel thread'de — 20ms stereo frame'ler (1920 sample interleaved)
+    Thread.detachNewThread {
+        var phase: Int16 = 0
+        while true {
+            var pcm = [Int16](repeating: 0, count: 1920)
+            for i in 0..<960 {
+                pcm[i * 2] = phase
+                pcm[i * 2 + 1] = phase
+                phase &+= 100
+            }
+            try? session.sendAudioPcm(pcm)
+            usleep(20_000)
+        }
+    }
     var index = 0
     while true {
         guard let frame = makeMovingNV12Frame(width: width, height: height, frameIndex: index) else { return }

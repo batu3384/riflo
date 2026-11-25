@@ -56,5 +56,9 @@ final class RifloIOSAppUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.5)
         }
         XCTAssertFalse(inputLog.isEmpty, "tap host'a ulaşmadı — cross-device input çalışmıyor")
+
+        // 6) cross-device ses — harness PCM akışı client playback'e ulaşmalı
+        let audioIndicator = app.staticTexts["riflo-audio-active"]
+        XCTAssertTrue(audioIndicator.waitForExistence(timeout: 8), "ses frame'leri client'a ulaşmadı — cross-device ses çalışmıyor")
     }
 }

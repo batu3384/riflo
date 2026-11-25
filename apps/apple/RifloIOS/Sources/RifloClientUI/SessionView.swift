@@ -18,14 +18,23 @@ public struct SessionView: View {
             .accessibilityIdentifier("riflo-session-surface")
             .ignoresSafeArea()
             .overlay(alignment: .bottom) {
-                if controller.decodedFrameCount > 0 {
-                    Text("\(controller.decodedFrameCount) kare")
-                        .font(.caption2)
-                        .padding(6)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .padding(.bottom, 8)
-                        .accessibilityIdentifier("riflo-video-frames")
+                HStack(spacing: 8) {
+                    if controller.decodedFrameCount > 0 {
+                        Text("\(controller.decodedFrameCount) kare")
+                            .font(.caption2)
+                            .padding(6)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .accessibilityIdentifier("riflo-video-frames")
+                    }
+                    if controller.receivedAudioFrames > 0 {
+                        Text("ses")
+                            .font(.caption2)
+                            .padding(6)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .accessibilityIdentifier("riflo-audio-active")
+                    }
                 }
+                .padding(.bottom, 8)
             }
             .overlay(alignment: .top) {
                 if controller.state != .connected {

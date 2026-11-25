@@ -15,6 +15,7 @@ public final class ClientSessionController: ObservableObject {
     @Published public private(set) var state: SessionState = .idle
     @Published public private(set) var errorMessage: String?
     @Published public private(set) var decodedFrameCount = 0
+    @Published public private(set) var receivedAudioFrames = 0
 
     public enum SessionState: Equatable {
         case idle
@@ -91,6 +92,9 @@ public final class ClientSessionController: ObservableObject {
                     },
                     onAudio: { pcm in
                         playback.enqueuePcm(pcm)
+                        Task { @MainActor [weak self] in
+                            self?.receivedAudioFrames += 1
+                        }
                     }
                 )
                 if let self { self.decodeEngine.output = self }
