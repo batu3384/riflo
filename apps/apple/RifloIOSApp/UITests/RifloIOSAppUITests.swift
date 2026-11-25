@@ -41,5 +41,20 @@ final class RifloIOSAppUITests: XCTestCase {
         // 4) cross-device video — harness sentetik akışı decode edilip render edilmeli
         let frameIndicator = app.staticTexts["riflo-video-frames"]
         XCTAssertTrue(frameIndicator.waitForExistence(timeout: 20), "video karesi decode edilmedi — cross-device video akışı çalışmıyor")
+
+        // 5) cross-device input — tap gesture motorundan geçip host'a ulaşmalı.
+        // harness input event'leri /tmp/riflo-host-input.log dosyasına yazar
+        try? "".write(toFile: "/tmp/riflo-host-input.log", atomically: true, encoding: .utf8)
+        let center = sessionSurface.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        center.tap()
+        // tap → click üretimi + wire gidişi için bekleme
+        let deadline = Date().addingTimeInterval(8)
+        var inputLog = ""
+        while Date() < deadline {
+            inputLog = (try? String(contentsOfFile: "/tmp/riflo-host-input.log", encoding: .utf8)) ?? ""
+            if !inputLog.isEmpty { break }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        XCTAssertFalse(inputLog.isEmpty, "tap host'a ulaşmadı — cross-device input çalışmıyor")
     }
 }

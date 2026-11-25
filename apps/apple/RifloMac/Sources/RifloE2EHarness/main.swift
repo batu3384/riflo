@@ -167,11 +167,21 @@ func advertiseOnlyMain() {
         // cross-device video doğrulaması: oturum kabul edilince sentetik akış başlar
         Thread.detachNewThread {
             do {
+                // cross-device input doğrulaması: gelen event'ler dosyaya yazılır,
+                // XCUITest tap gönderip bu dosyayı assert eder
+                try? "".write(toFile: "/tmp/riflo-host-input.log", atomically: true, encoding: .utf8)
                 let session = try host.acceptSession(
                     onKeyframeRequest: {},
                     onBitrate: { _ in },
                     onFps: { _ in },
-                    onInput: { _ in },
+                    onInput: { event in
+                        let line = "\(event)\n"
+                        if let handle = FileHandle(forWritingAtPath: "/tmp/riflo-host-input.log") {
+                            handle.seekToEndOfFile()
+                            handle.write(Data(line.utf8))
+                            try? handle.close()
+                        }
+                    },
                     onClipboard: { _ in }
                 )
                 print("advertise-only: oturum kabul edildi — sentetik video akışı başlıyor")
