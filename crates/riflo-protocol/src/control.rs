@@ -37,6 +37,21 @@ pub enum ControlMessage {
         capabilities: u64,
         device_name: String,
     },
+    Capabilities {
+        capabilities: u64,
+        max_fps: u16,
+        max_width: u32,
+        max_height: u32,
+    },
+    MonitorList {
+        monitors: Vec<MonitorInfo>,
+    },
+    SelectMonitor {
+        monitor_id: u8,
+    },
+    QualityProfile {
+        profile: Quality,
+    },
     Telemetry(TelemetrySnapshot),
     RequestKeyframe {
         stream_id: u8,
@@ -54,10 +69,62 @@ impl ControlMessage {
     pub const fn message_type(&self) -> u8 {
         match self {
             Self::Hello { .. } => CONTROL_HELLO,
+            Self::Capabilities { .. } => CONTROL_CAPABILITIES,
+            Self::MonitorList { .. } => CONTROL_MONITOR_LIST,
+            Self::SelectMonitor { .. } => CONTROL_SELECT_MONITOR,
+            Self::QualityProfile { .. } => CONTROL_QUALITY_PROFILE,
             Self::Telemetry(_) => CONTROL_TELEMETRY,
             Self::RequestKeyframe { .. } => CONTROL_REQUEST_KEYFRAME,
             Self::Disconnect { .. } => CONTROL_DISCONNECT,
             Self::ProtocolError { .. } => CONTROL_PROTOCOL_ERROR,
+        }
+    }
+}
+
+pub const MAX_MONITORS: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MonitorInfo {
+    pub monitor_id: u8,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_mhz: u32,
+    pub scale_x100: u16,
+    pub position_x: i32,
+    pub position_y: i32,
+    pub primary: bool,
+}
+
+impl MonitorInfo {
+    pub const WIRE_LEN: usize = 24;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Quality {
+    Fluent,
+    Balanced,
+    Sharp,
+}
+
+impl Quality {
+    pub const fn as_u8(self) -> u8 {
+        match self {
+            Self::Fluent => 0,
+            Self::Balanced => 1,
+            Self::Sharp => 2,
+        }
+    }
+}
+
+impl TryFrom<u8> for Quality {
+    type Error = ProtocolError;
+
+    fn try_from(value: u8) -> Result<Self, ProtocolError> {
+        match value {
+            0 => Ok(Self::Fluent),
+            1 => Ok(Self::Balanced),
+            2 => Ok(Self::Sharp),
+            _ => Err(ProtocolError::MalformedControlPayload),
         }
     }
 }
@@ -103,6 +170,38 @@ pub fn encode_control_payload(message: &ControlMessage) -> Result<Vec<u8>, Proto
             out.put_u8(name.len() as u8);
             out.extend_from_slice(name);
         }
+        ControlMessage::Capabilities {
+            capabilities,
+            max_fps,
+            max_width,
+            max_height,
+        } => {
+            if capabilities & !CAP_KNOWN_MASK != 0 {
+                return Err(ProtocolError::MalformedControlPayload);
+            }
+            out.put_u64(*capabilities);
+            out.put_u16(*max_fps);
+            out.put_u32(*max_width);
+            out.put_u32(*max_height);
+        }
+        ControlMessage::MonitorList { monitors } => {
+            if monitors.is_empty() || monitors.len() > MAX_MONITORS {
+                return Err(ProtocolError::MalformedControlPayload);
+            }
+            out.put_u8(monitors.len() as u8);
+            for monitor in monitors {
+                out.put_u8(monitor.monitor_id);
+                out.put_u32(monitor.width);
+                out.put_u32(monitor.height);
+                out.put_u32(monitor.refresh_mhz);
+                out.put_u16(monitor.scale_x100);
+                out.put_i32(monitor.position_x);
+                out.put_i32(monitor.position_y);
+                out.put_u8(u8::from(monitor.primary));
+            }
+        }
+        ControlMessage::SelectMonitor { monitor_id } => out.put_u8(*monitor_id),
+        ControlMessage::QualityProfile { profile } => out.put_u8(profile.as_u8()),
         ControlMessage::Telemetry(snapshot) => encode_telemetry(snapshot, &mut out)?,
         ControlMessage::RequestKeyframe { stream_id } => out.put_u8(*stream_id),
         ControlMessage::Disconnect { reason_code } => out.put_u16(*reason_code),
@@ -131,6 +230,41 @@ pub fn decode_control_message(
 ) -> Result<ControlMessage, ProtocolError> {
     match message_type {
         CONTROL_HELLO => decode_hello(payload),
+        CONTROL_CAPABILITIES => {
+            if payload.len() != 18 {
+                return Err(ProtocolError::MalformedControlPayload);
+            }
+            let mut cursor = Cursor::new(payload);
+            let mut capability_bytes = [0_u8; 8];
+            capability_bytes.copy_from_slice(cursor.take(8)?);
+            let capabilities = u64::from_be_bytes(capability_bytes);
+            if capabilities & !CAP_KNOWN_MASK != 0 {
+                return Err(ProtocolError::MalformedControlPayload);
+            }
+            Ok(ControlMessage::Capabilities {
+                capabilities,
+                max_fps: cursor.u16()?,
+                max_width: cursor.u32()?,
+                max_height: cursor.u32()?,
+            })
+        }
+        CONTROL_MONITOR_LIST => decode_monitor_list(payload),
+        CONTROL_SELECT_MONITOR => {
+            if payload.len() != 1 {
+                return Err(ProtocolError::MalformedControlPayload);
+            }
+            Ok(ControlMessage::SelectMonitor {
+                monitor_id: payload[0],
+            })
+        }
+        CONTROL_QUALITY_PROFILE => {
+            if payload.len() != 1 {
+                return Err(ProtocolError::MalformedControlPayload);
+            }
+            Ok(ControlMessage::QualityProfile {
+                profile: Quality::try_from(payload[0])?,
+            })
+        }
         CONTROL_TELEMETRY => Ok(ControlMessage::Telemetry(decode_telemetry(payload)?)),
         CONTROL_REQUEST_KEYFRAME => {
             if payload.len() != 1 {
@@ -153,6 +287,36 @@ pub fn decode_control_message(
         CONTROL_PROTOCOL_ERROR => decode_protocol_error(payload),
         other => Err(ProtocolError::InvalidControlMessageType(other)),
     }
+}
+
+fn decode_monitor_list(payload: &[u8]) -> Result<ControlMessage, ProtocolError> {
+    if payload.is_empty() {
+        return Err(ProtocolError::MalformedControlPayload);
+    }
+    let count = usize::from(payload[0]);
+    if count == 0 || count > MAX_MONITORS || payload.len() != 1 + count * MonitorInfo::WIRE_LEN {
+        return Err(ProtocolError::MalformedControlPayload);
+    }
+    let mut monitors = Vec::with_capacity(count);
+    for index in 0..count {
+        let base = 1 + index * MonitorInfo::WIRE_LEN;
+        let chunk = &payload[base..base + MonitorInfo::WIRE_LEN];
+        let primary = chunk[23];
+        if primary > 1 {
+            return Err(ProtocolError::MalformedControlPayload);
+        }
+        monitors.push(MonitorInfo {
+            monitor_id: chunk[0],
+            width: u32::from_be_bytes([chunk[1], chunk[2], chunk[3], chunk[4]]),
+            height: u32::from_be_bytes([chunk[5], chunk[6], chunk[7], chunk[8]]),
+            refresh_mhz: u32::from_be_bytes([chunk[9], chunk[10], chunk[11], chunk[12]]),
+            scale_x100: u16::from_be_bytes([chunk[13], chunk[14]]),
+            position_x: i32::from_be_bytes([chunk[15], chunk[16], chunk[17], chunk[18]]),
+            position_y: i32::from_be_bytes([chunk[19], chunk[20], chunk[21], chunk[22]]),
+            primary: primary == 1,
+        });
+    }
+    Ok(ControlMessage::MonitorList { monitors })
 }
 
 fn decode_hello(payload: &[u8]) -> Result<ControlMessage, ProtocolError> {
@@ -387,6 +551,78 @@ mod tests {
             decode_control_message(CONTROL_TELEMETRY, &payload),
             Err(ProtocolError::InvalidTelemetryMask(0x80))
         );
+    }
+
+    #[test]
+    fn capabilities_roundtrip() {
+        let message = ControlMessage::Capabilities {
+            capabilities: CAP_HEVC_ENCODE | CAP_HOST,
+            max_fps: 120,
+            max_width: 5120,
+            max_height: 2880,
+        };
+        let payload = encode_control_payload(&message).expect("encode");
+        assert_eq!(
+            decode_control_message(CONTROL_CAPABILITIES, &payload),
+            Ok(message)
+        );
+    }
+
+    #[test]
+    fn monitor_list_roundtrip() {
+        let monitors = vec![
+            MonitorInfo {
+                monitor_id: 0,
+                width: 2560,
+                height: 1440,
+                refresh_mhz: 120_000,
+                scale_x100: 200,
+                position_x: 0,
+                position_y: 0,
+                primary: true,
+            },
+            MonitorInfo {
+                monitor_id: 1,
+                width: 1920,
+                height: 1080,
+                refresh_mhz: 60_000,
+                scale_x100: 100,
+                position_x: 2560,
+                position_y: 200,
+                primary: false,
+            },
+        ];
+        let message = ControlMessage::MonitorList { monitors };
+        let payload = encode_control_payload(&message).expect("encode");
+        assert_eq!(
+            decode_control_message(CONTROL_MONITOR_LIST, &payload),
+            Ok(message)
+        );
+    }
+
+    #[test]
+    fn select_monitor_and_quality_roundtrip() {
+        let select = ControlMessage::SelectMonitor { monitor_id: 3 };
+        let payload = encode_control_payload(&select).expect("encode");
+        assert_eq!(
+            decode_control_message(CONTROL_SELECT_MONITOR, &payload),
+            Ok(select)
+        );
+        let quality = ControlMessage::QualityProfile {
+            profile: Quality::Sharp,
+        };
+        let payload = encode_control_payload(&quality).expect("encode");
+        assert_eq!(
+            decode_control_message(CONTROL_QUALITY_PROFILE, &payload),
+            Ok(quality)
+        );
+        assert!(decode_control_message(CONTROL_QUALITY_PROFILE, &[9]).is_err());
+    }
+
+    #[test]
+    fn monitor_list_rejects_truncated_payload() {
+        let payload = [2_u8, 0, 0];
+        assert!(decode_control_message(CONTROL_MONITOR_LIST, &payload).is_err());
     }
 
     #[test]

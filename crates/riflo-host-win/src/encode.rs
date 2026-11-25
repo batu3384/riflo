@@ -1,9 +1,9 @@
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Media::MediaFoundation::{
-    IMFActivate, IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform, MF_VERSION,
-    MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
-    MF_MT_SUBTYPE, MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateMemoryBuffer,
-    MFCreateSample, MFMediaType_Video, MFStartup, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG,
+    IMFActivate, IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform, MF_MT_AVG_BITRATE,
+    MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
+    MF_VERSION, MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
+    MFMediaType_Video, MFStartup, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG,
     MFT_ENUM_FLAG_HARDWARE, MFT_OUTPUT_DATA_BUFFER, MFT_REGISTER_TYPE_INFO, MFTEnumEx,
     MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
 };
@@ -66,7 +66,9 @@ impl MftEncoder {
             let mut last_error = String::from("no activation succeeded");
             let mut encoder = None;
             for activate in activates_slice.iter_mut() {
-                let Some(activate) = activate.take() else { continue };
+                let Some(activate) = activate.take() else {
+                    continue;
+                };
                 match Self::try_activate(&activate, config) {
                     Ok(built) => {
                         encoder = Some(built);
@@ -95,8 +97,8 @@ impl MftEncoder {
             transform
                 .SetInputType(0, &input_type, 0)
                 .map_err(|err| HostError::DeviceCreation(err.message()))?;
-            let output_sample = MFCreateSample()
-                .map_err(|err| HostError::DeviceCreation(err.message()))?;
+            let output_sample =
+                MFCreateSample().map_err(|err| HostError::DeviceCreation(err.message()))?;
             let buffer = MFCreateMemoryBuffer(OUTPUT_BUFFER_SIZE)
                 .map_err(|err| HostError::DeviceCreation(err.message()))?;
             output_sample
@@ -124,7 +126,7 @@ impl MftEncoder {
         unsafe {
             let surface_buffer =
                 MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, texture, 0, false)
-            .map_err(|err| HostError::TextureCopy(err.message()))?;
+                    .map_err(|err| HostError::TextureCopy(err.message()))?;
             let input_sample =
                 MFCreateSample().map_err(|err| HostError::TextureCopy(err.message()))?;
             input_sample
@@ -155,10 +157,8 @@ impl MftEncoder {
                 }];
                 let mut status = 0_u32;
                 let result = self.transform.ProcessOutput(0, &mut data, &mut status);
-                let returned = std::mem::replace(
-                    &mut data[0].pSample,
-                    std::mem::ManuallyDrop::new(None),
-                );
+                let returned =
+                    std::mem::replace(&mut data[0].pSample, std::mem::ManuallyDrop::new(None));
                 drop(std::mem::ManuallyDrop::into_inner(returned));
                 if result.is_err() {
                     break;
@@ -178,9 +178,11 @@ impl MftEncoder {
                         let mut ptr: *mut u8 = std::ptr::null_mut();
                         let mut max_len = 0_u32;
                         let mut cur_len = 0_u32;
-                        if buffer.Lock(&mut ptr, Some(&mut max_len), Some(&mut cur_len)).is_ok() {
-                            let bytes =
-                                std::slice::from_raw_parts(ptr, cur_len as usize).to_vec();
+                        if buffer
+                            .Lock(&mut ptr, Some(&mut max_len), Some(&mut cur_len))
+                            .is_ok()
+                        {
+                            let bytes = std::slice::from_raw_parts(ptr, cur_len as usize).to_vec();
                             let _ = buffer.Unlock();
                             outputs.push(EncodedOutput {
                                 data: bytes,
