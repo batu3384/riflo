@@ -95,6 +95,77 @@ final class DecodeSink: DecodeOutput, @unchecked Sendable {
     func decodeEngineDidDropFrame(_ engine: DecodeEngine) {}
 }
 
+// mDNS discovery uçtan uca doğrulaması: host advertise + client browse
+// gerçek multicast ağında. Bulunan peer'in id/adres/ad bilgileri assert edilir.
+func discoveryMain() {
+    setenv("RIFLO_IDENTITY_ACCOUNT", "e2e-disco-host", 1)
+    setenv("RIFLO_IDENTITY_MEMORY", "1", 1)
+    let host: RifloHostHandle
+    do {
+        host = try RifloHostHandle()
+    } catch {
+        fail("discovery host oluşturulamadı: \(error)")
+    }
+    do {
+        try host.advertise(deviceName: "riflo-e2e-disco")
+    } catch {
+        fail("advertise başlatılamadı: \(error)")
+    }
+    let hostPeerId = (try? host.peerId) ?? ""
+    print("e2e-discovery: host advertise aktif peerId=\(hostPeerId)")
+
+    setenv("RIFLO_IDENTITY_ACCOUNT", "e2e-disco-client", 1)
+    final class DiscoState: @unchecked Sendable {
+        var found: DiscoveredDevice?
+        let sem = DispatchSemaphore(value: 0)
+    }
+    let discoState = DiscoState()
+    let discovery = RifloDiscoveryService()
+    do {
+        try discovery.start { device in
+            if device.name == "riflo-e2e-disco" && discoState.found == nil {
+                discoState.found = device
+                discoState.sem.signal()
+            }
+        }
+    } catch {
+        fail("discovery start hatası: \(error)")
+    }
+    // advertiser registration + multicast propagation için süre
+    let result = discoState.sem.wait(timeout: .now() + 15)
+    if result == .timedOut {
+        fail("15s içinde host keşfedilemedi — mDNS discovery çalışmıyor")
+    }
+    guard let found = discoState.found else {
+        fail("peer bulundu ama state boş")
+    }
+    var failures: [String] = []
+    if found.peerId != hostPeerId { failures.append("peerId uyumsuz: \(found.peerId) != \(hostPeerId)") }
+    if found.name != "riflo-e2e-disco" { failures.append("name hatalı: \(found.name)") }
+    if found.ip.isEmpty { failures.append("adres boş") }
+    if failures.isEmpty {
+        print("DISCOVERY PASS: peerId=\(found.peerId) adres=\(found.ip):\(found.port) ad=\(found.name)")
+    } else {
+        fail(failures.joined(separator: "; "))
+    }
+}
+
+// iOS sim / gerçek cihaz discovery doğrulaması için sürekli advertise eden host.
+// Ayrı process/cihazın keşfini bekler; Ctrl+C ile kapatılır.
+func advertiseOnlyMain() {
+    setenv("RIFLO_IDENTITY_ACCOUNT", "e2e-adv-host", 1)
+    setenv("RIFLO_IDENTITY_MEMORY", "1", 1)
+    do {
+        let host = try RifloHostHandle()
+        try host.advertise(deviceName: "riflo-e2e-adv")
+        print("advertise-only: aktif peerId=\((try? host.peerId) ?? "?") — Ctrl+C ile kapat")
+        fflush(stdout)
+        while true { Thread.sleep(forTimeInterval: 60) }
+    } catch {
+        fail("advertise-only hatası: \(error)")
+    }
+}
+
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("E2E FAIL: \(message)\n".utf8))
     exit(1)
@@ -109,12 +180,22 @@ doneSem.wait()
 exit(0)
 
 func runnerMain() {
+if CommandLine.arguments.contains("--discovery") {
+    discoveryMain()
+    return
+}
+if CommandLine.arguments.contains("--advertise") {
+    advertiseOnlyMain()
+    return
+}
 let codecArg: VideoCodec = CommandLine.arguments.contains("--codec") && CommandLine.arguments.drop(while: { $0 != "--codec" }).dropFirst().first == "h264" ? .h264 : .hevc
 print("e2e-harness: başlatılıyor codec=\(codecArg.rawValue)")
     
     // 1) host + client kurulumu, karşılıklı trust
     let host: RifloHostHandle
     let client: RifloClientHandle
+    // headless ortamda keychain ACL prompt'u takılır — process-içi kimlik store'u
+    setenv("RIFLO_IDENTITY_MEMORY", "1", 1)
     do {
         // tek process'te host ve client farklı kimlik taşımalı (keyring hesabı ayrımı)
         setenv("RIFLO_IDENTITY_ACCOUNT", "e2e-host-identity", 1)
