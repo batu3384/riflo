@@ -37,6 +37,17 @@ extern "C" fn on_input(_user: *mut core::ffi::c_void, kind: i32, a: i32, _b: i32
     INPUT_A.store(a as u32, Ordering::SeqCst);
 }
 
+static CURSOR_KIND: AtomicU32 = AtomicU32::new(0);
+static AUDIO_LEN: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" fn on_cursor(_user: *mut core::ffi::c_void, kind: i32, _a: i32, _b: i32, _c: i64) {
+    CURSOR_KIND.store(kind as u32, Ordering::SeqCst);
+}
+
+extern "C" fn on_audio(_user: *mut core::ffi::c_void, _data: *const i16, len: usize) {
+    AUDIO_LEN.fetch_add(len, Ordering::SeqCst);
+}
+
 #[test]
 fn ffi_host_client_video_and_input_roundtrip() {
     let _guard = ENV_LOCK.lock().expect("env lock");
@@ -124,11 +135,11 @@ fn ffi_host_client_video_and_input_roundtrip() {
             host_peer_c.as_ptr(),
             Some(on_frame),
             std::ptr::null_mut(),
-            None,
+            Some(on_cursor),
             std::ptr::null_mut(),
             None,
             std::ptr::null_mut(),
-            None,
+            Some(on_audio),
             std::ptr::null_mut(),
             &mut client_session,
         )
@@ -202,6 +213,34 @@ fn ffi_host_client_video_and_input_roundtrip() {
         CLIPBOARD_LEN.load(Ordering::SeqCst),
         "pano-testi".len(),
         "clipboard text must reach host through ffi"
+    );
+
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_session_send_cursor_position(host_session, 1000, 2000) },
+        0,
+        "cursor send must succeed"
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while CURSOR_KIND.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        CURSOR_KIND.load(Ordering::SeqCst),
+        6,
+        "cursor position must reach client through ffi"
+    );
+
+    let pcm = vec![100_i16; 1920];
+    let audio_rc =
+        unsafe { riflo_ffi::riflo_session_send_audio_pcm(host_session, pcm.as_ptr(), pcm.len()) };
+    assert_eq!(audio_rc, 0, "audio send must succeed, got rc={audio_rc}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while AUDIO_LEN.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        AUDIO_LEN.load(Ordering::SeqCst) > 0,
+        "audio pcm must reach client through ffi"
     );
 
     let mut rtt = 0_u32;
@@ -426,11 +465,11 @@ fn ffi_pairing_establishes_mutual_trust() {
             host_peer_c.as_ptr(),
             Some(on_frame),
             std::ptr::null_mut(),
-            None,
+            Some(on_cursor),
             std::ptr::null_mut(),
             None,
             std::ptr::null_mut(),
-            None,
+            Some(on_audio),
             std::ptr::null_mut(),
             &mut client_session,
         )

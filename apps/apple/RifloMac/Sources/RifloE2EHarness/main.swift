@@ -20,6 +20,11 @@ final class HarnessState: @unchecked Sendable {
     var latencySamples = 0
     var latencyMinMs = Double.greatestFiniteMagnitude
     var latencyMaxMs = 0.0
+    var hostInputEvents: [String] = []
+    var hostClipboardText: String?
+    var clientClipboardText: String?
+    var clientCursorEvents = 0
+    var clientAudioSamples = 0
     let lock = NSLock()
 }
 
@@ -137,6 +142,7 @@ print("e2e-harness: başlatılıyor")
         let lock = NSLock()
         let sem = DispatchSemaphore(value: 0)
     }
+    let state = HarnessState()
     let holder = SessionHolder()
     Thread.detachNewThread {
         do {
@@ -144,7 +150,16 @@ print("e2e-harness: başlatılıyor")
                 onKeyframeRequest: {},
                 onBitrate: { _ in },
                 onFps: { _ in },
-                onInput: { _ in }
+                onInput: { event in
+                    state.lock.lock()
+                    state.hostInputEvents.append(String(describing: event))
+                    state.lock.unlock()
+                },
+                onClipboard: { text in
+                    state.lock.lock()
+                    state.hostClipboardText = text
+                    state.lock.unlock()
+                }
             )
             holder.lock.lock()
             holder.session = session
@@ -156,7 +171,6 @@ print("e2e-harness: başlatılıyor")
     }
     
     // 3) client bağlantısı + decode pipeline
-    let state = HarnessState()
     let decoder = DecodeEngine()
     let decodeSink = DecodeSink(state: state)
     decoder.output = decodeSink
@@ -188,7 +202,21 @@ print("e2e-harness: başlatılıyor")
                         decoder.decode(accessUnit: data, presentationTimeNs: pts)
                     }
                 },
-                onCursor: { _ in }
+                onCursor: { event in
+                    state.lock.lock()
+                    state.clientCursorEvents += 1
+                    state.lock.unlock()
+                },
+                onClipboard: { text in
+                    state.lock.lock()
+                    state.clientClipboardText = text
+                    state.lock.unlock()
+                },
+                onAudio: { samples in
+                    state.lock.lock()
+                    state.clientAudioSamples += samples.count
+                    state.lock.unlock()
+                }
             )
             clientBox.session = session
             clientBox.sem.signal()
@@ -271,7 +299,41 @@ print("e2e-harness: oturum kuruldu, encode başlıyor (offset: \(decodeSink.cloc
     let keyframes = state.keyframesWithParamSets
     state.lock.unlock()
     
-    state.lock.lock()
+    var failures: [String] = []
+// 6) input/pano/ses/imleç çift yönlü doğrulama
+if let clientSession = clientBox.session {
+    do { try clientSession.sendInput(.key(usageId: 0x04, down: true)) } catch { print("input-send-hata: \(error)") }
+    try? clientSession.sendInput(.key(usageId: 0x04, down: false))
+    try? clientSession.sendInput(.mouseMoveAbsolute(x: 32768, y: 32768))
+    try? clientSession.sendInput(.mouseMoveRelative(dx: 15, dy: -10))
+    try? clientSession.sendInput(.mouseButton(button: 1, down: true))
+    try? clientSession.sendInput(.mouseButton(button: 1, down: false))
+    try? clientSession.sendInput(.scroll(dx: 0, dy: -3))
+    do { try clientSession.sendClipboardText("riflo-e2e-pano-client") } catch { print("clientclip-hata: \(error)") }
+}
+do { try hostSession.sendCursorPosition(x: 1000, y: 2000) } catch { print("cursor-hata: \(error)") }
+do { try hostSession.sendClipboardText("riflo-e2e-pano-host") } catch { print("hostclip-hata: \(error)") }
+do { try hostSession.sendAudioPcm([Int16](repeating: 1000, count: 1920)) } catch { print("audio-hata: \(error)") }
+
+// marshalling için bekle
+usleep(800_000)
+
+state.lock.lock()
+let inputCount = state.hostInputEvents.count
+let hostClip = state.hostClipboardText
+let clientClip = state.clientClipboardText
+let cursorCount = state.clientCursorEvents
+let audioSamples = state.clientAudioSamples
+state.lock.unlock()
+print("e2e-harness: input=\(inputCount) hostClip=\(hostClip ?? "-") clientClip=\(clientClip ?? "-") cursor=\(cursorCount) audioSamples=\(audioSamples)")
+
+if inputCount < 7 { failures.append("host input event sayısı düşük: \(inputCount) < 7") }
+if hostClip != "riflo-e2e-pano-client" { failures.append("client→host pano hatalı: \(hostClip ?? "nil")") }
+if clientClip != "riflo-e2e-pano-host" { failures.append("host→client pano hatalı: \(clientClip ?? "nil")") }
+if cursorCount < 1 { failures.append("imleç pozisyonu client'a ulaşmadı") }
+if audioSamples < 960 { failures.append("ses örnekleri client'a ulaşmadı: \(audioSamples)") }
+
+state.lock.lock()
 let samples = state.latencySamples
 let avgMs = samples > 0 ? state.latencySumMs / Double(samples) : -1
 let minMs = samples > 0 ? state.latencyMinMs : -1
@@ -282,8 +344,7 @@ if samples > 0 {
     print(String(format: "e2e-harness: capture→decode latency avg=%.1fms min=%.1fms max=%.1fms (%d örnek)", avgMs, minMs, maxMs, samples))
 }
     
-    var failures: [String] = []
-    if callbacks < targetFrames / 2 { failures.append("frame callback sayısı düşük: \(callbacks)") }
+        if callbacks < targetFrames / 2 { failures.append("frame callback sayısı düşük: \(callbacks)") }
     if keyframes < 1 { failures.append("hiç keyframe parametre seti çıkarılamadı") }
     if decoded < 30 { failures.append("decoded frame sayısı düşük: \(decoded) < 30") }
     if dims.0 != width || dims.1 != height { failures.append("decode boyutları hatalı: \(dims.0)x\(dims.1)") }

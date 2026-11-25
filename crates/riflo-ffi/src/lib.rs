@@ -806,13 +806,14 @@ unsafe fn send_input(session: *mut RifloSession, message: InputMessage) -> i32 {
         Ok(guard) => guard,
         Err(_) => return -2,
     };
-    match guard.as_ref() {
+    let rc = match guard.as_ref() {
         Some(SessionKind::Client(client)) => runtime()
             .block_on(client.send_input(message))
             .map(|()| 0)
             .unwrap_or(-3),
         _ => -4,
-    }
+    };
+    rc
 }
 
 #[unsafe(no_mangle)]

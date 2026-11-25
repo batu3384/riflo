@@ -309,6 +309,7 @@ extension RifloHostHandle {
         context.onClipboard = onClipboard
         let opaque = Unmanaged.passRetained(context).toOpaque()
 
+
         var callbacks = RifloEncoderCallbacks()
         callbacks.user_data = opaque
         callbacks.on_keyframe_request = hostKeyframeCallback
