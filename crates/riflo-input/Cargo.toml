@@ -1,0 +1,10 @@
+[package]
+name = "riflo-input"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Riflo USB HID usage mapping and macOS/Windows keyboard remap engine"
+
+[dependencies]
+thiserror.workspace = true

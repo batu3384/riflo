@@ -5,6 +5,7 @@ members = [
     "crates/riflo-net",
     "crates/riflo-core",
     "crates/riflo-host-win",
+    "crates/riflo-input",
 ]
 resolver = "3"
 
