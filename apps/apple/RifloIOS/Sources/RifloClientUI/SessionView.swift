@@ -94,6 +94,13 @@ final class TouchCaptureView: UIView {
         renderer.attachExternalLayer(metalLayer)
     }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if bounds.width > 0, bounds.height > 0 {
+            engine.setViewSize(width: bounds.width, height: bounds.height)
+        }
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         forward(touches, phase: .began)
     }

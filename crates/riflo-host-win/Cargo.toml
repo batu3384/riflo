@@ -9,6 +9,10 @@ description = "Riflo Windows host media engine: DXGI Desktop Duplication capture
 [dependencies]
 thiserror.workspace = true
 riflo-input = { path = "../riflo-input" }
+# oturum orkestrasyonu net stack gerektirir — ring cross-compile sınırı nedeniyle feature kapılı;
+# Windows cihazda `--features net-session` ile derlenir
+riflo-net = { path = "../riflo-net", optional = true }
+riflo-protocol = { path = "../riflo-protocol", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [
@@ -26,3 +30,6 @@ windows = { version = "0.62.2", features = [
     "Win32_Media_Audio",
     "Win32_UI_Input_KeyboardAndMouse",
 ] }
+
+[features]
+net-session = ["dep:riflo-net", "dep:riflo-protocol"]

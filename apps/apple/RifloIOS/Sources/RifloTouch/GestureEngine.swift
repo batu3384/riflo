@@ -59,6 +59,8 @@ public struct GestureEngine: Sendable {
     public static let accelerationGain: Double = 2.2
 
     public private(set) var mode: PointerMode
+    /// directTouch mutlak eşleme için view boyutu (pt) — UI katmanı layout değişiminde günceller.
+    private var viewSize: (width: Double, height: Double)?
 
     private enum State: Sendable, Equatable {
         case idle
@@ -91,6 +93,18 @@ public struct GestureEngine: Sendable {
         reset()
     }
 
+    public mutating func setViewSize(width: Double, height: Double) {
+        viewSize = (width, height)
+    }
+
+    /// directTouch normalizasyonu — view size yoksa nil (güvenli boş çıkış).
+    private func absoluteOutput(x: Double, y: Double) -> [GestureOutput] {
+        guard let viewSize, viewSize.width > 0, viewSize.height > 0 else { return [] }
+        let xNorm = min(max(x / viewSize.width, 0), 1)
+        let yNorm = min(max(y / viewSize.height, 0), 1)
+        return [.cursorAbsolute(xNorm: xNorm, yNorm: yNorm)]
+    }
+
     public mutating func reset() {
         state = .idle
         longPressDeadline = nil
@@ -118,6 +132,9 @@ public struct GestureEngine: Sendable {
         case .idle:
             state = .oneFingerDown(id: s.id, startX: s.x, startY: s.y, lastX: s.x, lastY: s.y, downTime: s.time, pathLength: 0)
             longPressDeadline = s.time + Self.longPressDuration
+            if mode == .directTouch {
+                return absoluteOutput(x: s.x, y: s.y)
+            }
             return []
         case let .oneFingerDown(firstId, firstStartX, firstStartY, firstLastX, firstLastY, firstDownTime, _):
             // İkinci parmak join penceresi içinde gelirse iki-parmak jesti
@@ -169,10 +186,16 @@ public struct GestureEngine: Sendable {
             }
             state = .cursorMoving(id: id, lastX: s.x, lastY: s.y, lastTime: s.time)
             longPressDeadline = nil
+            if mode == .directTouch {
+                return absoluteOutput(x: s.x, y: s.y)
+            }
             return moveOutput(fromX: lastX, fromY: lastY, toX: s.x, toY: s.y, dt: max(s.time - downTime, 0.001))
         case let .cursorMoving(id, lastX, lastY, lastTime) where id == s.id:
             let dt = max(s.time - lastTime, 0.001)
             state = .cursorMoving(id: id, lastX: s.x, lastY: s.y, lastTime: s.time)
+            if mode == .directTouch {
+                return absoluteOutput(x: s.x, y: s.y)
+            }
             return moveOutput(fromX: lastX, fromY: lastY, toX: s.x, toY: s.y, dt: dt)
         case let .dragging(id, lastX, lastY) where id == s.id:
             state = .dragging(id: id, lastX: s.x, lastY: s.y)

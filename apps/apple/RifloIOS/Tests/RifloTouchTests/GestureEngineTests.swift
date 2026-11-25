@@ -140,3 +140,51 @@ extension GestureEngineTests {
         XCTAssertFalse(fourth.isEmpty, "tutarlı yavaş hareket ölü kalmamalı")
     }
 }
+
+// MARK: - directTouch mutlak eşleme
+
+extension GestureEngineTests {
+    /// directTouch: dokunma pozisyonu view boyutuna normalize edilerek mutlak imleç konumu üretir.
+    func testDirectTouchBeganProducesAbsolutePosition() {
+        var engine = GestureEngine(mode: .directTouch)
+        engine.setViewSize(width: 400, height: 800)
+        let out = engine.handle(sample(1, .began, 200, 400, 0.0))
+        XCTAssertEqual(out, [.cursorAbsolute(xNorm: 0.5, yNorm: 0.5)])
+    }
+
+    func testDirectTouchMovedTracksAbsolutePosition() {
+        var engine = GestureEngine(mode: .directTouch)
+        engine.setViewSize(width: 400, height: 800)
+        _ = engine.handle(sample(1, .began, 200, 400, 0.0))
+        let out = engine.handle(sample(1, .moved, 100, 200, 0.05))
+        XCTAssertEqual(out, [.cursorAbsolute(xNorm: 0.25, yNorm: 0.25)])
+    }
+
+    /// directTouch'ta tap hâlâ click üretir — imleç zaten dokunulan noktada.
+    func testDirectTouchTapProducesClick() {
+        var engine = GestureEngine(mode: .directTouch)
+        engine.setViewSize(width: 400, height: 800)
+        _ = engine.handle(sample(1, .began, 200, 400, 0.0))
+        let out = engine.handle(sample(1, .ended, 200, 400, 0.15))
+        XCTAssertEqual(out, [.click(button: 1)])
+    }
+
+    /// trackpad modu view size verilse bile göreli davranışını korur.
+    func testTrackpadModeIgnoresViewSize() {
+        var engine = GestureEngine(mode: .trackpad)
+        engine.setViewSize(width: 400, height: 800)
+        _ = engine.handle(sample(1, .began, 200, 400, 0.0))
+        let out = engine.handle(sample(1, .moved, 230, 400, 0.05))
+        // göreli + hızlanma — mutlak değil
+        guard case .cursorRelative = out.first else {
+            return XCTFail("trackpad modu göreli üretmeli, gelen: \(out)")
+        }
+    }
+
+    /// view size bilinmiyorsa directTouch mutlak üretemez — güvenli boş çıkış.
+    func testDirectTouchWithoutViewSizeProducesNothing() {
+        var engine = GestureEngine(mode: .directTouch)
+        let out = engine.handle(sample(1, .began, 200, 400, 0.0))
+        XCTAssertEqual(out, [])
+    }
+}

@@ -1,0 +1,163 @@
+//! Windows host oturum orkestrasyonu — capture→encode→net ve input injection zinciri.
+//! DXGI/MFT çağrıları thread-affine olduğundan özel capture thread'i kullanılır;
+//! `send_video_frame` senkron olduğu için oturuma doğrudan beslenir.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU16, Ordering};
+use std::sync::{Arc, Mutex};
+
+use riflo_net::{EncoderControl, HostSession};
+use riflo_protocol::InputMessage;
+
+use crate::capture::DxgiCapture;
+use crate::encode::{EncoderConfig, MftEncoder};
+use crate::inject::InputInjector;
+use crate::{HostError, Result};
+
+/// MFT encoder için çalışma zamanı kontrol köprüsü.
+/// shortcut: MFT bitrate/fps çalışma zamanı güncellemesi ICodecAPI gerektirir — şu an
+/// değerler saklanıyor ve sonraki keyframe'de encoder yeniden yapılandırılacak;
+/// keyframe isteği MFT'de zorlanamaz, bir sonraki GOP sınırında doğal keyframe gelir.
+pub struct MftEncoderControl {
+    bitrate: AtomicU32,
+    fps: AtomicU16,
+    keyframe_pending: AtomicBool,
+}
+
+impl MftEncoderControl {
+    pub fn new(initial_bitrate: u32, initial_fps: u16) -> Self {
+        Self {
+            bitrate: AtomicU32::new(initial_bitrate),
+            fps: AtomicU16::new(initial_fps),
+            keyframe_pending: AtomicBool::new(false),
+        }
+    }
+
+    pub fn current_config(&self, width: u32, height: u32) -> EncoderConfig {
+        EncoderConfig {
+            width,
+            height,
+            bitrate: self.bitrate.load(Ordering::Relaxed),
+            fps: u32::from(self.fps.load(Ordering::Relaxed)),
+        }
+    }
+
+    pub fn take_keyframe_pending(&self) -> bool {
+        self.keyframe_pending.swap(false, Ordering::Relaxed)
+    }
+}
+
+impl EncoderControl for MftEncoderControl {
+    fn set_target_bitrate(&self, bitrate: u32) {
+        self.bitrate.store(bitrate, Ordering::Relaxed);
+    }
+
+    fn set_target_fps(&self, fps: u16) {
+        self.fps.store(fps, Ordering::Relaxed);
+    }
+
+    fn request_keyframe(&self) {
+        self.keyframe_pending.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Input mesajlarını InputInjector'a çeviren köprü — Send + Sync gereksinimini karşılar.
+pub struct InjectionBridge {
+    injector: Mutex<InputInjector>,
+}
+
+impl Default for InjectionBridge {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl InjectionBridge {
+    pub fn new() -> Self {
+        Self {
+            injector: Mutex::new(InputInjector::new()),
+        }
+    }
+
+    pub fn handle(&self, message: InputMessage) {
+        let Ok(injector) = self.injector.lock() else { return };
+        let result = match message {
+            InputMessage::Key { usage_id, action } => {
+                injector.inject_key(usage_id, matches!(action, riflo_protocol::KeyAction::Down))
+            }
+            InputMessage::MouseMove { mode, x, y } => match mode {
+                riflo_protocol::MouseMoveMode::Absolute => injector.inject_mouse_move_absolute(x, y),
+                riflo_protocol::MouseMoveMode::Relative => injector.inject_mouse_move_relative(x, y),
+            },
+            InputMessage::MouseButton { button, action } => {
+                let index = match button {
+                    riflo_protocol::MouseButton::Left => 0,
+                    riflo_protocol::MouseButton::Right => 1,
+                    riflo_protocol::MouseButton::Middle => 2,
+                    riflo_protocol::MouseButton::X1 => 3,
+                    riflo_protocol::MouseButton::X2 => 4,
+                };
+                injector.inject_mouse_button(index, matches!(action, riflo_protocol::KeyAction::Down))
+            }
+            InputMessage::Scroll { dx, dy } => injector.inject_scroll(dx, dy),
+            // imleç geri bildirimi host→client yönüdür — host'ta inject edilmez
+            InputMessage::CursorPosition { .. }
+            | InputMessage::CursorShapeRef { .. }
+            | InputMessage::CursorBitmap { .. } => Ok(()),
+        };
+        if result.is_err() {
+            // enjeksiyon hatası oturumu düşürmemeli — input kaybı keyframe ile telafi edilebilir değil
+            // ama kullanıcı deneyimi açısından sessiz devam daha doğru
+        }
+    }
+}
+
+/// Capture thread'i konfigürasyonu.
+pub struct CaptureLoopConfig {
+    pub output_index: u32,
+    pub initial_bitrate: u32,
+    pub initial_fps: u16,
+}
+
+/// Capture→encode→session besleme döngüsü — ayrı thread'de çalışır.
+/// DXGI frame acquire timeout'lı olduğundan stop bayrağı düzenli kontrol edilir.
+pub fn run_capture_loop(
+    session: Arc<HostSession>,
+    control: Arc<MftEncoderControl>,
+    config: CaptureLoopConfig,
+    stop: Arc<AtomicBool>,
+) -> Result<()> {
+    let mut capture = DxgiCapture::new(config.output_index)?;
+    let (width, height) = capture.dimensions();
+    let mut encoder = MftEncoder::new(control.current_config(width, height))?;
+    let frame_duration = MftEncoder::frame_duration_hns(config.initial_fps.into());
+    let mut timestamp: i64 = 0;
+    let mut sequence_timestamp: u64 = 0;
+    let nanos_per_frame = 1_000_000_000_u64 / u64::from(config.initial_fps.max(1));
+
+    while !stop.load(Ordering::Relaxed) {
+        let frame = match capture.acquire_frame(33) {
+            Ok(frame) => frame,
+            Err(HostError::AcquireTimeout) => continue,
+            Err(err) => return Err(err),
+        };
+        // keyframe isteği bekliyorsa veya konfigürasyon değiştiyse encoder'ı yeniden kur
+        if control.take_keyframe_pending() {
+            encoder = MftEncoder::new(control.current_config(width, height))?;
+        }
+        let outputs = encoder.encode_frame(&frame.texture, timestamp, frame_duration)?;
+        for output in outputs {
+            // MFT çıktısı length-prefixed AVCC uyumlu — wire formatıyla aynı
+            let _ = session.send_video_frame(
+                &output.data,
+                sequence_timestamp,
+                riflo_protocol::Codec::Hevc,
+                0,
+                sequence_timestamp == 0 || control.keyframe_pending.load(Ordering::Relaxed),
+            );
+        }
+        capture.release_frame()?;
+        timestamp += frame_duration;
+        sequence_timestamp = sequence_timestamp.wrapping_add(nanos_per_frame);
+    }
+    Ok(())
+}

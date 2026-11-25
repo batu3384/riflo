@@ -160,13 +160,26 @@ pub fn monotonic_time_ns() -> u64 {
         (ts.tv_sec as u64) * 1_000_000_000 + (ts.tv_nsec as u64)
     }
     #[cfg(windows)]
+    // allow: cross-machine gecikme ölçümü makine-geneli saat gerektirir; std bunu expose etmez
+    #[allow(unsafe_code)]
     {
-        // shortcut: QPC yerine process-bazlı Instant — Windows host kablolamasında
-        // makine-geneli QPC'ye geçilmeli (cross-machine gecikme ölçümü için)
-        static BASE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-        BASE.get_or_init(std::time::Instant::now)
-            .elapsed()
-            .as_nanos()
-            .min(u128::from(u64::MAX)) as u64
+        // QueryPerformanceCounter makine-geneli monotoniktir — cross-machine
+        // gecikme ölçümünde iki tarafın saat domain'i uyumludur
+        use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+        static FREQUENCY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        let frequency = *FREQUENCY.get_or_init(|| {
+            let mut freq = 0_i64;
+            // safety: freq geçerli yazılabilir bellek
+            unsafe { QueryPerformanceFrequency(&mut freq) };
+            freq.max(1) as u64
+        });
+        let mut counter = 0_i64;
+        // safety: counter geçerli yazılabilir bellek
+        unsafe { QueryPerformanceCounter(&mut counter) };
+        // taşmasız dönüşüm: önce böl, kalanı ölçekle (ring aritmetiği yerine exact)
+        let counter = counter as u64;
+        let secs = counter / frequency;
+        let remainder = counter % frequency;
+        secs * 1_000_000_000 + remainder * 1_000_000_000 / frequency
     }
 }

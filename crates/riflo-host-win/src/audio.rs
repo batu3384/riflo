@@ -8,7 +8,6 @@ use windows::Win32::Media::Audio::{
 use windows::Win32::System::Com::{
     CLSCTX_ALL, CoCreateInstance, CoInitializeEx, COINIT_MULTITHREADED,
 };
-use windows::core::Interface;
 
 use crate::{HostError, Result};
 
@@ -21,7 +20,6 @@ pub struct WasapiLoopbackCapture {
     capture: IAudioCaptureClient,
     channels: u16,
     sample_rate: u32,
-    bits_per_sample: u16,
     format_tag: u16,
 }
 
@@ -30,8 +28,6 @@ pub struct WasapiRender {
     client: IAudioClient,
     render: IAudioRenderClient,
     channels: u16,
-    sample_rate: u32,
-    frame_bytes: u32,
 }
 
 fn com_init() -> Result<()> {
@@ -65,8 +61,6 @@ struct MixFormat {
     format_tag: u16,
     channels: u16,
     sample_rate: u32,
-    bits_per_sample: u16,
-    block_align: u16,
 }
 
 unsafe fn read_mix_format(client: &IAudioClient) -> Result<MixFormat> {
@@ -78,15 +72,11 @@ unsafe fn read_mix_format(client: &IAudioClient) -> Result<MixFormat> {
         let format_tag = base.read_unaligned();
         let channels = base.add(1).read_unaligned();
         let sample_rate = (base.add(2) as *const u32).read_unaligned();
-        let block_align = base.add(6).read_unaligned();
-        let bits_per_sample = base.add(7).read_unaligned();
         windows::Win32::System::Com::CoTaskMemFree(Some(format_ptr.cast()));
         Ok(MixFormat {
             format_tag,
             channels,
             sample_rate,
-            bits_per_sample,
-            block_align,
         })
     }
 }
@@ -121,7 +111,6 @@ impl WasapiLoopbackCapture {
                 capture,
                 channels: mix.channels,
                 sample_rate: mix.sample_rate,
-                bits_per_sample: mix.bits_per_sample,
                 format_tag: mix.format_tag,
             })
         }
@@ -216,8 +205,6 @@ impl WasapiRender {
                 client,
                 render,
                 channels: mix.channels,
-                sample_rate: mix.sample_rate,
-                frame_bytes: u32::from(mix.block_align),
             })
         }
     }

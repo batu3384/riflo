@@ -82,7 +82,7 @@ impl D3D11Renderer {
                 Flags: 0,
             };
             let mut device: Option<ID3D11Device> = None;
-            let mut swapchain: Option<IDXGISwapChain1> = None;
+            let swapchain: Option<IDXGISwapChain1> = None;
             let mut context: Option<ID3D11DeviceContext> = None;
             D3D11CreateDevice(
                 None,
@@ -199,7 +199,7 @@ impl D3D11Renderer {
         width: u32,
         height: u32,
     ) -> Result<(ID3D11Texture2D, ID3D11Texture2D)> {
-        unsafe {
+        {
             let y_size = (width * height) as usize;
             let y_desc = D3D11_TEXTURE2D_DESC {
                 Width: width,

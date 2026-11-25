@@ -43,7 +43,7 @@ Tarih: Faz 2 kapanışı sonrası. Bu belge, şartnameye göre mevcut durumu, t�
 ### D. Faz 5 — Sertleştirme (hiç başlanmadı)
 20. Çoklu monitör canlı geçiş yok.
 21. Windows `RifloService` (Session 0, kilit ekranı/UAC) yok.
-22. Dosya aktarımı (kotalı FileTransferStream) yok.
+22. ~~Dosya aktarımı~~ TAMAM: stream 0x13, offer/accept/reject/chunk/done, sha256 bütünlük, FFI callbackler, RifloMac drag-drop UI + host Downloads otomatik kabul.
 23. QUIC connection migration toparlanması test edilmedi.
 24. Bellek/CPU profilleme ve hot-path tahsis denetimi yapılmadı.
 25. Paketleme: `.dmg` notarization, `.msix`, TestFlight betikleri yok.
@@ -86,7 +86,7 @@ Kalan kritik iş (öncelik sırasıyla):
 3. Client-side input capture (her platform) + usage_id üretimi.
 4. CoreAudio/WASAPI ses yakalama/çalma.
 5. Pairing/PIN FFI + keyring kalıcı kimlik (şu an her açılışta yeni kimlik üretiliyor — bilinen sınır).
-6. RifloIOS + RifloWinUI uygulamaları, dosya aktarımı, H.264 fallback, LAN cam-to-cam ölçümü, Windows runtime doğrulaması.
+6. RifloWinUI uygulaması, H.264 fallback, LAN cam-to-cam ölçümü, Windows runtime doğrulaması. (RifloIOS shell + dosya aktarımı tamam)
 
 Bilinen sınırlar: FFI kimliği kalıcı değil (keyring'e yazılmıyor), discovery FFI'da yok, MetalRenderer textureCache uyarısı doğrulanmadı, hiçbir UI henüz yok.
 

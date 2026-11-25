@@ -6,11 +6,24 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYEVENTF_SCANCODE, MOUSEINPUT, MOUSE_EVENT_FLAGS, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_ABSOLUTE,
-    MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, SendInput, XBUTTON1, XBUTTON2,
+    MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, SendInput,
 };
+
+// windows crate XBUTTON sabitlerini expose etmiyor — Win32 değerleri (mouseData alanı)
+#[cfg(windows)]
+const XBUTTON1: u32 = 0x0001;
+#[cfg(windows)]
+const XBUTTON2: u32 = 0x0002;
 
 #[cfg(windows)]
 pub struct InputInjector;
+
+#[cfg(windows)]
+impl Default for InputInjector {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 #[cfg(windows)]
 impl InputInjector {
@@ -19,7 +32,7 @@ impl InputInjector {
     }
 
     pub fn inject_key(&self, usage_id: u32, down: bool) -> Result<(), HostError> {
-        let Some(scancode) = riflo_input::usage_to_scancode(usage_id) else {
+        let Some(scancode) = riflo_input::windows::usage_to_scancode(usage_id) else {
             return Ok(());
         };
         let mut flags = KEYEVENTF_SCANCODE;
@@ -60,10 +73,10 @@ impl InputInjector {
             (1, false) => (MOUSEEVENTF_RIGHTUP.0, 0),
             (2, true) => (MOUSEEVENTF_MIDDLEDOWN.0, 0),
             (2, false) => (MOUSEEVENTF_MIDDLEUP.0, 0),
-            (3, true) => (MOUSEEVENTF_XDOWN.0, XBUTTON1.0 as i32),
-            (3, false) => (MOUSEEVENTF_XUP.0, XBUTTON1.0 as i32),
-            (4, true) => (MOUSEEVENTF_XDOWN.0, XBUTTON2.0 as i32),
-            (4, false) => (MOUSEEVENTF_XUP.0, XBUTTON2.0 as i32),
+            (3, true) => (MOUSEEVENTF_XDOWN.0, XBUTTON1),
+            (3, false) => (MOUSEEVENTF_XUP.0, XBUTTON1),
+            (4, true) => (MOUSEEVENTF_XDOWN.0, XBUTTON2),
+            (4, false) => (MOUSEEVENTF_XUP.0, XBUTTON2),
             _ => return Ok(()),
         };
         let input = mouse_input(0, 0, flags, data);
@@ -73,10 +86,10 @@ impl InputInjector {
     pub fn inject_scroll(&self, dx: i16, dy: i16) -> Result<(), HostError> {
         let mut inputs = Vec::with_capacity(2);
         if dy != 0 {
-            inputs.push(mouse_input(0, 0, MOUSEEVENTF_WHEEL.0, i32::from(dy) * 120));
+            inputs.push(mouse_input(0, 0, MOUSEEVENTF_WHEEL.0, (i32::from(dy) * 120) as u32));
         }
         if dx != 0 {
-            inputs.push(mouse_input(0, 0, MOUSEEVENTF_HWHEEL.0, i32::from(dx) * 120));
+            inputs.push(mouse_input(0, 0, MOUSEEVENTF_HWHEEL.0, (i32::from(dx) * 120) as u32));
         }
         if inputs.is_empty() {
             return Ok(());
@@ -86,7 +99,7 @@ impl InputInjector {
 }
 
 #[cfg(windows)]
-fn mouse_input(dx: i32, dy: i32, flags: u32, data: i32) -> INPUT {
+fn mouse_input(dx: i32, dy: i32, flags: u32, data: u32) -> INPUT {
     INPUT {
         r#type: INPUT_MOUSE,
         Anonymous: INPUT_0 {
