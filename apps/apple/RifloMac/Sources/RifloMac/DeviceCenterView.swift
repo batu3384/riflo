@@ -164,7 +164,7 @@ private struct PageHeader: View {
                 .font(.system(size: 13))
                 .foregroundStyle(RifloTheme.textSecondary)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity)
     }
 }
 
@@ -258,7 +258,7 @@ private struct ConnectDetail: View {
             }
             .padding(28)
             .frame(maxWidth: 640)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
     }
 
@@ -270,7 +270,7 @@ private struct ConnectDetail: View {
                 .foregroundStyle(RifloTheme.textSecondary)
         }
         .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity)
         .rifloCard()
     }
 
@@ -551,6 +551,7 @@ private struct ApprovalCard: View {
 
 private struct ThisMacDetail: View {
     @Environment(AppState.self) private var appState
+    @State private var peerIdCopied = false
 
     var body: some View {
         ScrollView {
@@ -624,7 +625,7 @@ private struct ThisMacDetail: View {
                                 .truncationMode(.middle)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 8)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(maxWidth: .infinity)
                                 .background {
                                     RoundedRectangle(cornerRadius: 7)
                                         .fill(RifloTheme.canvas)
@@ -636,9 +637,15 @@ private struct ThisMacDetail: View {
                             Button {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(appState.hostPeerId, forType: .string)
+                                peerIdCopied = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                                    peerIdCopied = false
+                                }
                             } label: {
-                                Image(systemName: "doc.on.doc")
+                                Image(systemName: peerIdCopied ? "checkmark" : "doc.on.doc")
                                     .font(.system(size: 12))
+                                    .foregroundStyle(peerIdCopied ? RifloTheme.online : RifloTheme.textPrimary)
+                                    .contentTransition(.symbolEffect(.replace))
                             }
                             .buttonStyle(RifloTheme.SecondaryButtonStyle())
                             .help("Kopyala")
@@ -651,7 +658,7 @@ private struct ThisMacDetail: View {
             }
             .padding(28)
             .frame(maxWidth: 640)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
     }
 
@@ -778,7 +785,7 @@ private struct TrustedDetail: View {
             }
             .padding(28)
             .frame(maxWidth: 640)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
         .onAppear { appState.refreshTrustedPeers() }
     }
@@ -901,7 +908,7 @@ private struct SettingsDetail: View {
             }
             .padding(28)
             .frame(maxWidth: 640)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity)
         }
     }
 

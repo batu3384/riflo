@@ -114,13 +114,21 @@ enum RifloTheme {
         func makeBody(configuration: Configuration) -> some View {
             configuration.label
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(scheme == .dark ? Color.black : Color.white)
+                .foregroundStyle(enabled
+                    ? (scheme == .dark ? Color.black : Color.white)
+                    : RifloTheme.textTertiary)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 6)
                 .background {
-                    Capsule().fill(scheme == .dark ? Color.white : Color(white: 0.13))
+                    if enabled {
+                        Capsule().fill(scheme == .dark ? Color.white : Color(white: 0.13))
+                    } else {
+                        Capsule()
+                            .fill(RifloTheme.elevated)
+                            .overlay(Capsule().strokeBorder(RifloTheme.hairline, lineWidth: 1))
+                    }
                 }
-                .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.35)
+                .opacity(configuration.isPressed ? 0.75 : 1)
                 .scaleEffect(configuration.isPressed ? 0.97 : 1)
                 .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
         }

@@ -20,31 +20,31 @@ public struct DeviceListView: View {
     }
 
     public var body: some View {
-        NavigationStack {
-            ZStack {
-                RifloTheme.canvas.ignoresSafeArea()
+            VStack(spacing: 0) {
+                    header
+                        .padding(.horizontal, 18)
+                        .padding(.top, 8)
+                        .padding(.bottom, 14)
 
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        header
-
-                        if controller.devices.isEmpty {
-                            searchingCard
-                        } else {
-                            VStack(spacing: 8) {
-                                ForEach(controller.devices, id: \.peerId) { device in
-                                    deviceCard(device)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 20) {
+                            if controller.devices.isEmpty {
+                                searchingCard
+                            } else {
+                                VStack(spacing: 8) {
+                                    ForEach(controller.devices, id: \.peerId) { device in
+                                        deviceCard(device)
+                                    }
                                 }
                             }
-                        }
 
-                        wanCard
+                            wanCard
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 30)
                     }
-                    .padding(.horizontal, 18)
-                    .padding(.top, 8)
-                    .padding(.bottom, 30)
                 }
-            }
+                .background(RifloTheme.canvas.ignoresSafeArea())
             .alert("Eşleştirme PIN'i", isPresented: Binding(
                 get: { pinTarget != nil },
                 set: { if !$0 { pinTarget = nil } }
@@ -68,27 +68,6 @@ public struct DeviceListView: View {
                 Text(pairFailed
                     ? "Eşleştirme başarısız — host ekranındaki PIN'i kontrol edin"
                     : "Host ekranında gösterilen PIN'i girin")
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        controller.refreshTrustedPeers()
-                        showTrustedSheet = true
-                    } label: {
-                        Image(systemName: "lock.shield")
-                    }
-                    .accessibilityIdentifier("riflo-trusted-button")
-                }
-                if QrScannerView.isSupported {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            showQrScanner = true
-                        } label: {
-                            Image(systemName: "qrcode.viewfinder")
-                        }
-                        .accessibilityIdentifier("riflo-qr-scan-button")
-                    }
-                }
             }
             .sheet(isPresented: $showQrScanner) {
                 if #available(iOS 16.0, *) {
@@ -114,11 +93,13 @@ public struct DeviceListView: View {
             } message: {
                 Text("Taranan kod Riflo eşleştirme kodu değil — host ekranındaki karekodu taratın")
             }
-            .navigationBarHidden(true)
-            .navigationDestination(isPresented: .constant(controller.state == .connected)) {
+            // Immersive oturum — bağlantı kurulunca tam ekran açılır, kopunca kapanır
+            .fullScreenCover(isPresented: Binding(
+                get: { controller.state == .connected },
+                set: { _ in }
+            )) {
                 SessionView(controller: controller)
             }
-        }
         .onAppear {
             controller.startDiscovery()
             controller.startNetworkMonitoring()
@@ -133,6 +114,40 @@ public struct DeviceListView: View {
                 .font(.system(size: 26, weight: .bold))
                 .foregroundStyle(RifloTheme.textPrimary)
             Spacer()
+            // nav bar gizli — aksiyonlar custom header'da yaşar
+            Button {
+                controller.refreshTrustedPeers()
+                showTrustedSheet = true
+            } label: {
+                Image(systemName: "lock.shield")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(RifloTheme.textSecondary)
+                    .frame(width: 36, height: 36)
+                    .background {
+                        Circle()
+                            .fill(RifloTheme.card)
+                            .overlay(Circle().strokeBorder(RifloTheme.hairlineStrong, lineWidth: 1))
+                    }
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("riflo-trusted-button")
+            if QrScannerView.isSupported {
+                Button {
+                    showQrScanner = true
+                } label: {
+                    Image(systemName: "qrcode.viewfinder")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(RifloTheme.textSecondary)
+                        .frame(width: 36, height: 36)
+                        .background {
+                            Circle()
+                                .fill(RifloTheme.card)
+                                .overlay(Circle().strokeBorder(RifloTheme.hairlineStrong, lineWidth: 1))
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("riflo-qr-scan-button")
+            }
         }
         .padding(.top, 4)
     }
