@@ -2,6 +2,8 @@ use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ProtocolError {
+    #[error("unknown control message type: {0:#x}")]
+    UnknownControlType(u8),
     #[error("malformed input payload")]
     MalformedInputPayload,
     #[error("invalid input message type: {0:#x}")]

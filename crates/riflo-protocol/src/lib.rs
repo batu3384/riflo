@@ -4,6 +4,7 @@ mod clipboard;
 mod control;
 mod datagram;
 mod error;
+pub mod file_transfer;
 mod input;
 pub mod pairing;
 mod stream;

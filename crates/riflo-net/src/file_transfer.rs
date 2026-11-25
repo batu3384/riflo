@@ -1,0 +1,386 @@
+use bytes::BytesMut;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use riflo_protocol::StreamKind;
+use riflo_protocol::file_transfer::{
+    FileTransferMessage, decode_file_message, encode_file_message,
+};
+use sha2::Digest;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use crate::{NetError, Result, RifloConnection};
+
+pub const FILE_STREAM_CHUNK_SIZE: usize = 128 * 1024;
+pub const DEFAULT_RATE_LIMIT_BYTES_PER_SEC: u64 = 8 * 1024 * 1024;
+pub const TRANSFER_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone)]
+pub struct IncomingOffer {
+    pub transfer_id: u32,
+    pub name: String,
+    pub size: u64,
+    reply:
+        std::sync::Arc<tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<Option<PathBuf>>>>>,
+}
+
+impl IncomingOffer {
+    pub async fn accept(self, dest_path: PathBuf) -> bool {
+        let mut guard = self.reply.lock().await;
+        if let Some(reply) = guard.take() {
+            return reply.send(Some(dest_path)).is_ok();
+        }
+        false
+    }
+
+    pub async fn reject(self) -> bool {
+        let mut guard = self.reply.lock().await;
+        if let Some(reply) = guard.take() {
+            return reply.send(None).is_ok();
+        }
+        false
+    }
+}
+
+pub type OfferCallback = Arc<dyn Fn(IncomingOffer) + Send + Sync>;
+pub type ProgressCallback = Arc<dyn Fn(u64, u64) + Send + Sync>;
+
+async fn write_message(
+    send: &mut iroh::endpoint::SendStream,
+    message: &FileTransferMessage,
+) -> Result<()> {
+    crate::write_frame(
+        send,
+        message.message_type(),
+        0,
+        &frame_message_payload(message)?,
+    )
+    .await
+}
+
+fn frame_message_payload(message: &FileTransferMessage) -> Result<Vec<u8>> {
+    let mut payload = BytesMut::new();
+    encode_file_message(message, &mut payload)?;
+    Ok(payload.to_vec())
+}
+
+async fn read_message(recv: &mut iroh::endpoint::RecvStream) -> Result<FileTransferMessage> {
+    let mut scratch = Vec::new();
+    let header = crate::read_frame_into(recv, &mut scratch).await?;
+    Ok(decode_file_message(
+        header.message_type,
+        &scratch[..header.payload_len],
+    )?)
+}
+
+pub struct TransferOutcome {
+    pub bytes_sent: u64,
+    pub sha256: [u8; 32],
+}
+
+/// Dosyayı karşı tarafa gönderir: offer → accept bekle → pacing'li chunk'lar → done+sha256.
+/// Hız sınırı token-bucket benzeri uyku ile uygulanır; input akışını boğmamak için
+/// stream düşük öncelikli sayılır (spec: byte/sec kotası).
+pub async fn send_file(
+    connection: &RifloConnection,
+    path: &Path,
+    transfer_id: u32,
+    rate_limit_bytes_per_sec: u64,
+    progress: Option<ProgressCallback>,
+) -> Result<TransferOutcome> {
+    let metadata = tokio::fs::metadata(path)
+        .await
+        .map_err(|err| NetError::InvalidConfig(format!("file metadata: {err}")))?;
+    let size = metadata.len();
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| NetError::InvalidConfig("invalid file name".to_string()))?
+        .to_string();
+
+    let (mut send, mut recv) = connection.open_bi_stream(StreamKind::FileTransfer).await?;
+    write_message(
+        &mut send,
+        &FileTransferMessage::Offer {
+            transfer_id,
+            name,
+            size,
+        },
+    )
+    .await?;
+
+    let response = tokio::time::timeout(TRANSFER_RESPONSE_TIMEOUT, read_message(&mut recv))
+        .await
+        .map_err(|_| NetError::StreamOpen("file transfer response timeout".to_string()))??;
+    let resume_offset = match response {
+        FileTransferMessage::Accept {
+            transfer_id: id,
+            resume_offset,
+        } if id == transfer_id => resume_offset,
+        FileTransferMessage::Reject { .. } => {
+            return Err(NetError::EndpointClosed);
+        }
+        _ => {
+            return Err(NetError::StreamOpen(
+                "unexpected file transfer response".to_string(),
+            ));
+        }
+    };
+
+    let mut file = tokio::fs::File::open(path)
+        .await
+        .map_err(|err| NetError::InvalidConfig(format!("file open: {err}")))?;
+    if resume_offset > 0 {
+        use tokio::io::AsyncSeekExt;
+        file.seek(std::io::SeekFrom::Start(resume_offset))
+            .await
+            .map_err(|err| NetError::InvalidConfig(format!("file seek: {err}")))?;
+    }
+
+    let mut hasher = sha2::Sha256::new();
+    if resume_offset > 0 {
+        // resume: hash yeniden hesaplanmalı — baştan okuyup atlanan kısmı hash'le
+        let mut skip_file = tokio::fs::File::open(path)
+            .await
+            .map_err(|err| NetError::InvalidConfig(format!("file reopen: {err}")))?;
+        let mut remaining = resume_offset;
+        let mut buf = vec![0_u8; FILE_STREAM_CHUNK_SIZE];
+        while remaining > 0 {
+            let take = remaining.min(FILE_STREAM_CHUNK_SIZE as u64) as usize;
+            let read = skip_file
+                .read(&mut buf[..take])
+                .await
+                .map_err(|err| NetError::StreamRead(err.to_string()))?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buf[..read]);
+            remaining -= read as u64;
+        }
+    }
+
+    let started = tokio::time::Instant::now();
+    let mut offset = resume_offset;
+    let mut buf = vec![0_u8; FILE_STREAM_CHUNK_SIZE];
+    loop {
+        let read = file
+            .read(&mut buf)
+            .await
+            .map_err(|err| NetError::StreamRead(err.to_string()))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+        write_message(
+            &mut send,
+            &FileTransferMessage::Chunk {
+                transfer_id,
+                offset,
+                data: buf[..read].to_vec(),
+            },
+        )
+        .await?;
+        offset += read as u64;
+        if let Some(progress) = &progress {
+            progress(offset, size);
+        }
+        // pacing: hedef hızı aşarsak uyu
+        let elapsed = started.elapsed().as_secs_f64();
+        if elapsed > 0.0 && rate_limit_bytes_per_sec > 0 {
+            let expected = (offset - resume_offset) as f64 / rate_limit_bytes_per_sec as f64;
+            if expected > elapsed {
+                let deficit = expected - elapsed;
+                if deficit > 0.005 {
+                    tokio::time::sleep(Duration::from_secs_f64(deficit.min(0.25))).await;
+                }
+            }
+        }
+    }
+
+    let digest: [u8; 32] = hasher.finalize().into();
+    write_message(
+        &mut send,
+        &FileTransferMessage::Done {
+            transfer_id,
+            sha256: digest,
+        },
+    )
+    .await?;
+    let _ = send.finish();
+    // pairing ile aynı flush gereksinimi
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    Ok(TransferOutcome {
+        bytes_sent: offset - resume_offset,
+        sha256: digest,
+    })
+}
+
+pub enum ReceiveOutcome {
+    Completed { path: PathBuf, size: u64 },
+    Rejected,
+    Cancelled,
+}
+
+/// Tek bir gelen transfer akışını işler (kabul edilmiş stream üzerinde).
+pub async fn receive_file(
+    send: &mut iroh::endpoint::SendStream,
+    recv: &mut iroh::endpoint::RecvStream,
+    offer_callback: &OfferCallback,
+) -> Result<ReceiveOutcome> {
+    let offer = match read_message(recv).await? {
+        FileTransferMessage::Offer {
+            transfer_id,
+            name,
+            size,
+        } => (transfer_id, name, size),
+        _ => {
+            return Err(NetError::StreamOpen(
+                "expected file offer first".to_string(),
+            ));
+        }
+    };
+    let (transfer_id, name, size) = offer;
+
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    let incoming = IncomingOffer {
+        transfer_id,
+        name: name.clone(),
+        size,
+        reply: Arc::new(tokio::sync::Mutex::new(Some(reply_tx))),
+    };
+    offer_callback(incoming);
+
+    let decision = tokio::time::timeout(Duration::from_secs(120), reply_rx)
+        .await
+        .map_err(|_| NetError::StreamOpen("offer decision timeout".to_string()))?
+        .map_err(|_| NetError::EndpointClosed)?;
+
+    let Some(dest_path) = decision else {
+        write_message(send, &FileTransferMessage::Reject { transfer_id }).await?;
+        let _ = send.finish();
+        return Ok(ReceiveOutcome::Rejected);
+    };
+
+    // resume desteği: hedef varsa mevcut boyuttan devam
+    let existing = tokio::fs::metadata(&dest_path)
+        .await
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let resume_offset = if existing < size { existing } else { 0 };
+    write_message(
+        send,
+        &FileTransferMessage::Accept {
+            transfer_id,
+            resume_offset,
+        },
+    )
+    .await?;
+
+    let mut file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(resume_offset == 0)
+        .open(&dest_path)
+        .await
+        .map_err(|err| NetError::InvalidConfig(format!("dest open: {err}")))?;
+    if resume_offset > 0 {
+        use tokio::io::AsyncSeekExt;
+        file.seek(std::io::SeekFrom::Start(resume_offset))
+            .await
+            .map_err(|err| NetError::InvalidConfig(format!("dest seek: {err}")))?;
+    }
+
+    let mut received = resume_offset;
+    let mut hasher = sha2::Sha256::new();
+    if resume_offset > 0 {
+        let mut existing_file = tokio::fs::File::open(&dest_path)
+            .await
+            .map_err(|err| NetError::InvalidConfig(format!("dest read: {err}")))?;
+        let mut remaining = resume_offset;
+        let mut buf = vec![0_u8; FILE_STREAM_CHUNK_SIZE];
+        while remaining > 0 {
+            let take = remaining.min(FILE_STREAM_CHUNK_SIZE as u64) as usize;
+            let read = existing_file
+                .read(&mut buf[..take])
+                .await
+                .map_err(|err| NetError::StreamRead(err.to_string()))?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buf[..read]);
+            remaining -= read as u64;
+        }
+    }
+
+    loop {
+        let message = match read_message(recv).await {
+            Ok(message) => message,
+            Err(_) => return Err(NetError::EndpointClosed),
+        };
+        match message {
+            FileTransferMessage::Chunk {
+                transfer_id: id,
+                offset,
+                data,
+            } if id == transfer_id => {
+                if offset != received {
+                    return Err(NetError::StreamOpen("chunk offset mismatch".to_string()));
+                }
+                file.write_all(&data)
+                    .await
+                    .map_err(|err| NetError::StreamWrite(err.to_string()))?;
+                hasher.update(&data);
+                received += data.len() as u64;
+            }
+            FileTransferMessage::Done {
+                transfer_id: id,
+                sha256,
+            } if id == transfer_id => {
+                let digest: [u8; 32] = hasher.finalize().into();
+                file.flush()
+                    .await
+                    .map_err(|err| NetError::StreamWrite(err.to_string()))?;
+                if digest != sha256 {
+                    return Err(NetError::StreamOpen(
+                        "sha256 mismatch on received file".to_string(),
+                    ));
+                }
+                return Ok(ReceiveOutcome::Completed {
+                    path: dest_path,
+                    size: received,
+                });
+            }
+            FileTransferMessage::Cancel { .. } => {
+                return Ok(ReceiveOutcome::Cancelled);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Bağlantıda uzaktan açılan FileTransfer stream'lerini dinleyen kabul döngüsü.
+pub async fn file_accept_loop(connection: RifloConnection, offer_callback: OfferCallback) {
+    loop {
+        {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open("/tmp/ftdbg.log")
+            {
+                let _ = writeln!(f, "loop: waiting stream");
+            }
+        }
+        let Ok((kind, mut send, mut recv)) = connection.accept_bi_stream().await else {
+            return;
+        };
+        if kind != StreamKind::FileTransfer {
+            continue;
+        }
+        let callback = Arc::clone(&offer_callback);
+        tokio::spawn(async move {
+            let _ = receive_file(&mut send, &mut recv, &callback).await;
+        });
+    }
+}

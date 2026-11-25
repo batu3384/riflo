@@ -955,3 +955,107 @@ async fn pairing_wrong_pin_rejected() {
     assert!(!host_outcome);
     assert!(!host_peers.contains(&client_identity.public_key()));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn file_transfer_roundtrip_with_integrity() {
+    use riflo_net::{file_accept_loop, send_file};
+
+    let pair = endpoint_pair().await;
+
+    // 1 MiB rastgele içerikli test dosyası
+    let dir = std::env::temp_dir().join(format!("riflo-ft-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let src = dir.join("source.bin");
+    let mut content = vec![0_u8; 1024 * 1024 + 7777];
+    for (i, byte) in content.iter_mut().enumerate() {
+        *byte = ((i * 31 + 7) % 251) as u8;
+    }
+    std::fs::write(&src, &content).expect("write source");
+
+    // alıcı taraf: accept döngüsü + otomatik kabul
+    let dest = dir.join("dest.bin");
+    let dest_clone = dest.clone();
+    let content_len = content.len() as u64;
+    let offer_callback: riflo_net::OfferCallback = std::sync::Arc::new(move |offer| {
+        assert_eq!(offer.size, content_len);
+        let dest = dest_clone.clone();
+        tokio::spawn(async move {
+            assert!(offer.accept(dest).await);
+        });
+    });
+    let host_endpoint = pair.host;
+    let accept_task = tokio::spawn(async move {
+        let conn = host_endpoint.accept().await.expect("accept conn");
+        file_accept_loop(conn, offer_callback).await;
+    });
+
+    let client_conn = timeout(Duration::from_secs(5), pair.client.connect(&pair.host_peer))
+        .await
+        .expect("connect timeout")
+        .expect("connect");
+
+    let outcome = timeout(
+        Duration::from_secs(20),
+        send_file(&client_conn, &src, 1, 0, None),
+    )
+    .await
+    .expect("transfer timeout")
+    .expect("transfer");
+    assert_eq!(outcome.bytes_sent, 1024 * 1024 + 7777);
+
+    // alıcı tarafın diski flush etmesini bekle (boyut eşleşene dek)
+    let mut waited = 0_u64;
+    while waited < 5000 {
+        if std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0) == content_len {
+            // sha256 doğrulaması receive tarafında yapılıyor; kısa ek süre flush için
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        waited += 50;
+    }
+    // hedef dosya içeriği birebir eşleşmeli
+    let received = std::fs::read(&dest).expect("read dest");
+    assert_eq!(received.len(), content.len());
+    assert_eq!(received, content, "file content must be byte-exact");
+
+    accept_task.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn file_transfer_reject_propagates() {
+    use riflo_net::{file_accept_loop, send_file};
+
+    let pair = endpoint_pair().await;
+    let dir = std::env::temp_dir().join(format!("riflo-ft-rej-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let src = dir.join("source.bin");
+    std::fs::write(&src, b"tiny").expect("write");
+
+    let offer_callback: riflo_net::OfferCallback = std::sync::Arc::new(move |offer| {
+        tokio::spawn(async move {
+            assert!(offer.reject().await);
+        });
+    });
+    let accept_task = tokio::spawn(async move {
+        let conn = pair.host.accept().await.expect("accept");
+        file_accept_loop(conn, offer_callback).await;
+    });
+
+    let client_conn = timeout(Duration::from_secs(5), pair.client.connect(&pair.host_peer))
+        .await
+        .expect("connect timeout")
+        .expect("connect");
+
+    let result = timeout(
+        Duration::from_secs(10),
+        send_file(&client_conn, &src, 2, 0, None),
+    )
+    .await
+    .expect("timeout");
+    assert!(result.is_err(), "rejected transfer must error");
+
+    accept_task.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}

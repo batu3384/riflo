@@ -8,6 +8,7 @@ mod discovery;
 mod dispatch;
 mod endpoint;
 mod error;
+mod file_transfer;
 mod media;
 mod pairing;
 mod peer;
@@ -28,6 +29,10 @@ pub use discovery::{
 pub use dispatch::{DatagramDispatcher, DispatchStats};
 pub use endpoint::{CONNECTION_CLOSE_AUTH_FAILURE, EndpointConfig, NetworkMode, RifloEndpoint};
 pub use error::{NetError, Result};
+pub use file_transfer::{
+    DEFAULT_RATE_LIMIT_BYTES_PER_SEC, IncomingOffer, OfferCallback, ProgressCallback,
+    ReceiveOutcome, TransferOutcome, file_accept_loop, receive_file, send_file,
+};
 pub use media::{MediaReceiver, MediaSender};
 pub use pairing::{PairingState, client_pair, handle_pairing_connection};
 pub use peer::{DiscoveredPeer, PEER_ID_LEN, PeerId};
