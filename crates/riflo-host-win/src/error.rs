@@ -18,6 +18,8 @@ pub enum HostError {
     TextureCopy(String),
     #[error("invalid capture configuration: {0}")]
     InvalidConfig(&'static str),
+    #[error("input injection failed: sent {sent}/{expected} inputs")]
+    InputInjectionFailed { expected: usize, sent: usize },
 }
 
 pub type Result<T> = std::result::Result<T, HostError>;

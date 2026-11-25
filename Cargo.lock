@@ -2843,6 +2843,7 @@ dependencies = [
 name = "riflo-host-win"
 version = "0.1.0"
 dependencies = [
+ "riflo-input",
  "thiserror 2.0.21",
  "windows",
 ]
