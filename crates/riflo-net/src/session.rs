@@ -12,8 +12,8 @@ use tokio::task::JoinHandle;
 
 use crate::{
     DatagramDispatcher, EncoderControl, MediaReceiver, MediaSender, NetError, Result,
-    RifloConnection, apply_control_message, apply_telemetry, read_frame_into, recv_control_message,
-    send_control_message, write_encoded_frame,
+    RifloConnection, apply_control_message, apply_telemetry_capped, quality_caps, read_frame_into,
+    recv_control_message, send_control_message, write_encoded_frame,
 };
 
 pub const CONTROL_STREAM_INTERVAL_MS: u64 = 150;
@@ -64,6 +64,9 @@ impl HostSession {
         let mut tasks = Vec::new();
         tasks.push(tokio::spawn(async move {
             let mut abr = AbrController::new(AbrConfig::default());
+            // kalite profili tavanları: ABR kararları bu sınırlar içinde uygulanır
+            let mut bitrate_cap = u32::MAX;
+            let mut fps_cap = u16::MAX;
             let mut scratch = Vec::new();
             loop {
                 let message = match recv_control_message(&mut control_recv, &mut scratch).await {
@@ -71,12 +74,28 @@ impl HostSession {
                     Err(_) => break,
                 };
                 match message {
+                    ControlMessage::QualityProfile { profile } => {
+                        let (cap, fps) = quality_caps(profile);
+                        bitrate_cap = cap;
+                        fps_cap = fps;
+                        // mevcut hedefleri de tavan içine çek — sonraki telemetriyi beklemeden
+                        let current = abr.current_bitrate();
+                        if current > cap {
+                            encoder.set_target_bitrate(cap);
+                        }
+                        let current_fps = abr.current_fps();
+                        if current_fps > fps {
+                            encoder.set_target_fps(fps);
+                        }
+                    }
                     ControlMessage::Telemetry(snapshot) => {
-                        apply_telemetry(
+                        apply_telemetry_capped(
                             &snapshot,
                             &mut abr,
                             &encoder,
                             Duration::from_millis(CONTROL_STREAM_INTERVAL_MS),
+                            bitrate_cap,
+                            fps_cap,
                         );
                     }
                     ControlMessage::RequestKeyframe { stream_id } => {
@@ -365,6 +384,11 @@ impl ClientSession {
         encode_input_frame(&message, &mut wire)?;
         let mut guard = self.input_send.lock().await;
         write_encoded_frame(&mut guard, &wire).await
+    }
+
+    pub async fn send_quality_profile(&self, profile: riflo_protocol::Quality) -> Result<()> {
+        let mut guard = self.control_send.lock().await;
+        send_control_message(&mut guard, &ControlMessage::QualityProfile { profile }).await
     }
 
     pub async fn request_keyframe(&self) -> Result<()> {

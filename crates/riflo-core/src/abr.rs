@@ -94,6 +94,14 @@ impl AbrController {
         }
     }
 
+    pub fn current_bitrate(&self) -> u32 {
+        self.bitrate
+    }
+
+    pub fn current_fps(&self) -> u16 {
+        FPS_TIERS[self.fps_tier]
+    }
+
     pub fn update(&mut self, measurement: AbrMeasurement, _elapsed: Duration) -> AbrDecision {
         let signal = classify(measurement, self.config);
         let previous_bitrate = self.bitrate;

@@ -95,3 +95,39 @@ pub async fn report_once(
     send_control_message(send, &ControlMessage::Telemetry(snapshot.clone())).await?;
     Ok(snapshot)
 }
+
+/// Kalite profili tavanları uygulanmış telemetri sürümü.
+pub fn apply_telemetry_capped(
+    snapshot: &TelemetrySnapshot,
+    abr: &mut AbrController,
+    encoder: &Arc<dyn EncoderControl>,
+    elapsed: Duration,
+    bitrate_cap: u32,
+    fps_cap: u16,
+) -> riflo_core::AbrDecision {
+    use riflo_core::AbrMeasurement;
+    let measurement = AbrMeasurement {
+        rtt_us: snapshot.rtt_us,
+        jitter_us: snapshot.jitter_us,
+        loss_permille: snapshot.loss_permille,
+    };
+    let decision = abr.update(measurement, elapsed);
+    if decision.bitrate_changed {
+        encoder.set_target_bitrate(decision.target_bitrate.min(bitrate_cap));
+    }
+    if decision.fps_changed {
+        encoder.set_target_fps(decision.fps.min(fps_cap));
+    }
+    decision
+}
+
+/// Profil başına (bitrate tavanı, fps tavanı).
+/// Fluent: hareket öncelikli — düşük bitrate tavanı, fps serbest.
+/// Keskin: doku öncelikli — bitrate serbest.
+pub fn quality_caps(profile: riflo_protocol::Quality) -> (u32, u16) {
+    match profile {
+        riflo_protocol::Quality::Fluent => (8_000_000, u16::MAX),
+        riflo_protocol::Quality::Balanced => (20_000_000, 60),
+        riflo_protocol::Quality::Sharp => (u32::MAX, 60),
+    }
+}

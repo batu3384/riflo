@@ -40,6 +40,9 @@ pub use session::{
     ClientMediaPipeline, ClientSession, ClipboardCallback, FrameCallback, HostSession,
     InputCallback,
 };
-pub use telemetry::{TelemetryReporter, apply_control_message, apply_telemetry, report_once};
+pub use telemetry::{
+    TelemetryReporter, apply_control_message, apply_telemetry, apply_telemetry_capped,
+    quality_caps, report_once,
+};
 pub use trust::TrustPolicy;
 pub use wol::{WOL_DEFAULT_PORT, WOL_PACKET_LEN, magic_packet, send_wake_on_lan};

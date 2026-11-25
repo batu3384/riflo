@@ -301,7 +301,8 @@ async fn datagram_dispatcher_routes_video_and_ping_without_interference() {
 
     let (host_video_tx, mut host_video_rx) = mpsc::channel(64);
     let (host_audio_tx, _host_audio_rx) = mpsc::channel(64);
-    let host_dispatch = DatagramDispatcher::start(host_conn.clone(), host_video_tx, host_audio_tx);
+    let host_dispatch =
+        riflo_net::DatagramDispatcher::start(host_conn.clone(), host_video_tx, host_audio_tx);
     let (client_video_tx, _client_video_rx) = mpsc::channel(64);
     let (client_audio_tx, _client_audio_rx) = mpsc::channel(64);
     let client_dispatch =
@@ -379,9 +380,10 @@ async fn media_loopback_end_to_end() {
     let (client_audio_tx, _audio_rx) = mpsc::channel(64);
     let client_dispatch =
         DatagramDispatcher::start(client_conn.clone(), client_video_tx, client_audio_tx);
-    let (host_video_tx, _hv) = mpsc::channel(64);
-    let (host_audio_tx, _ha) = mpsc::channel(64);
-    let host_dispatch = DatagramDispatcher::start(host_conn.clone(), host_video_tx, host_audio_tx);
+    let (host_video_tx, _hv) = tokio::sync::mpsc::channel(64);
+    let (host_audio_tx, _ha) = tokio::sync::mpsc::channel(64);
+    let host_dispatch =
+        riflo_net::DatagramDispatcher::start(host_conn.clone(), host_video_tx, host_audio_tx);
 
     let control_task = tokio::spawn({
         let host_conn = host_conn.clone();
@@ -636,7 +638,7 @@ async fn full_session_video_input_cursor_and_telemetry() {
     let host_task = tokio::spawn({
         let encoder = Arc::clone(&encoder);
         async move {
-            HostSession::new(host_conn, encoder, input_cb, host_clip_cb, 1100)
+            riflo_net::HostSession::new(host_conn, encoder, input_cb, host_clip_cb, 1100)
                 .await
                 .expect("host session")
         }
@@ -658,7 +660,7 @@ async fn full_session_video_input_cursor_and_telemetry() {
     let audio_cb = Box::new(move |pcm: &[i16]| {
         let _ = audio_tx.try_send(pcm.to_vec());
     });
-    let client_session = ClientSession::new(
+    let client_session = riflo_net::ClientSession::new(
         client_conn,
         Arc::clone(&client_dispatch),
         riflo_net::ClientMediaPipeline {
@@ -669,9 +671,9 @@ async fn full_session_video_input_cursor_and_telemetry() {
             clipboard_callback: client_clip_cb,
             audio_pcm_callback: audio_cb,
         },
-        ReassemblerConfig {
+        riflo_core::ReassemblerConfig {
             fragment_stride: 1100,
-            ..ReassemblerConfig::default()
+            ..riflo_core::ReassemblerConfig::default()
         },
     )
     .await
@@ -1100,4 +1102,98 @@ async fn clock_offset_estimation_near_zero_on_loopback() {
         offset.abs() < 20_000_000,
         "loopback offset should be near zero, got {offset} ns"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn quality_profile_caps_encoder_bitrate() {
+    use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
+    struct CapProbe {
+        bitrates: std::sync::Mutex<Vec<u32>>,
+    }
+    impl riflo_net::EncoderControl for CapProbe {
+        fn set_target_bitrate(&self, bitrate: u32) {
+            self.bitrates.lock().expect("lock").push(bitrate);
+        }
+        fn set_target_fps(&self, _fps: u16) {}
+        fn request_keyframe(&self) {}
+    }
+
+    let pair = endpoint_pair().await;
+    let accept_task = tokio::spawn({
+        let host = pair.host.clone();
+        async move { host.accept().await.expect("accept") }
+    });
+    let client_conn = pair.client.connect(&pair.host_peer).await.expect("connect");
+    let host_conn = accept_task.await.expect("join");
+
+    let (host_video_tx, _hv) = tokio::sync::mpsc::channel(64);
+    let (host_audio_tx, _ha) = tokio::sync::mpsc::channel(64);
+    let host_dispatch =
+        riflo_net::DatagramDispatcher::start(host_conn.clone(), host_video_tx, host_audio_tx);
+    let (client_video_tx, cv_rx) = tokio::sync::mpsc::channel(64);
+    let (client_audio_tx, ca_rx) = tokio::sync::mpsc::channel(64);
+    let client_dispatch = Arc::new(riflo_net::DatagramDispatcher::start(
+        client_conn.clone(),
+        client_video_tx,
+        client_audio_tx,
+    ));
+
+    let probe = Arc::new(CapProbe {
+        bitrates: std::sync::Mutex::new(Vec::new()),
+    });
+    let host_task = tokio::spawn({
+        let encoder = Arc::clone(&probe);
+        async move {
+            riflo_net::HostSession::new(
+                host_conn,
+                encoder,
+                Box::new(|_| {}),
+                Box::new(|_| {}),
+                1100,
+            )
+            .await
+            .expect("host session")
+        }
+    });
+
+    let client_session = riflo_net::ClientSession::new(
+        client_conn,
+        Arc::clone(&client_dispatch),
+        riflo_net::ClientMediaPipeline {
+            video_rx: cv_rx,
+            audio_rx: ca_rx,
+            frame_callback: Box::new(|_, _| {}),
+            cursor_callback: Box::new(|_| {}),
+            clipboard_callback: Box::new(|_| {}),
+            audio_pcm_callback: Box::new(|_| {}),
+        },
+        riflo_core::ReassemblerConfig {
+            fragment_stride: 1100,
+            ..riflo_core::ReassemblerConfig::default()
+        },
+    )
+    .await
+    .expect("client session");
+    let _host_session = host_task.await.expect("host task");
+    drop(host_dispatch);
+
+    client_session
+        .send_quality_profile(riflo_protocol::Quality::Fluent)
+        .await
+        .expect("send quality");
+
+    // host ABR start bitrate'i (20M) Fluent tavanının (8M) üstünde — profil anında tavana çekmeli
+    timeout(Duration::from_secs(3), async {
+        loop {
+            {
+                let seen = probe.bitrates.lock().expect("lock");
+                if seen.iter().any(|&b| b <= 8_000_000) {
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("fluent cap applied");
 }
