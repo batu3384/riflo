@@ -58,6 +58,18 @@ public struct SessionView: View {
                                 .background(.ultraThinMaterial, in: Capsule())
                                 .accessibilityIdentifier("riflo-transfer-progress")
                         }
+                        Menu {
+                            Picker("Kalite", selection: $controller.quality) {
+                                Text("Akıcı").tag(UInt8(0))
+                                Text("Dengeli").tag(UInt8(1))
+                                Text("Keskin").tag(UInt8(2))
+                            }
+                        } label: {
+                            Image(systemName: "slider.horizontal.3")
+                                .padding(8)
+                                .background(.ultraThinMaterial, in: Circle())
+                        }
+                        .accessibilityIdentifier("riflo-quality-menu")
                         Button {
                             showFilePicker = true
                         } label: {

@@ -19,6 +19,15 @@ public final class ClientSessionController: ObservableObject {
     @Published public var incomingOffer: RifloSession.IncomingFileOffer?
     @Published public private(set) var transferProgressText: String?
     @Published public private(set) var transferActive = false
+    @Published public var quality: UInt8 = 1 {
+        didSet {
+            let value = quality
+            let session = session
+            Task.detached(priority: .userInitiated) {
+                try? session?.setQuality(value)
+            }
+        }
+    }
 
     public enum SessionState: Equatable {
         case idle
