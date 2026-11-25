@@ -154,7 +154,7 @@ impl DxgiCapture {
     pub fn read_dirty_rects(&self, buffer: &mut [RECT]) -> Result<u32> {
         unsafe {
             let mut size_needed = 0_u32;
-            let byte_len = (buffer.len() * std::mem::size_of::<RECT>()) as u32;
+            let byte_len = std::mem::size_of_val(buffer) as u32;
             self.duplication
                 .GetFrameDirtyRects(byte_len, buffer.as_mut_ptr(), &mut size_needed)
                 .map_err(|err| HostError::AcquireFailed(err.message()))?;
