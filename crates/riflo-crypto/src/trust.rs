@@ -80,30 +80,7 @@ impl TrustedPeers {
         let entry = entry?;
         let Ok(secret) = entry.get_secret() else { return Ok(()) };
         let Ok(text) = String::from_utf8(secret) else { return Ok(()) };
-        let mut loaded = HashMap::new();
-        for line in text.lines() {
-            let line = line.trim_end_matches('\n');
-            if line.is_empty() {
-                continue;
-            }
-            let mut fields = line.split('\t');
-            let Some(hex_part) = fields.next() else { continue };
-            if hex_part.len() != 64 {
-                continue;
-            }
-            let Ok(bytes) = hex_decode(hex_part) else { continue };
-            let mut raw = [0_u8; 32];
-            raw.copy_from_slice(&bytes);
-            let Ok(key) = DevicePublicKey::from_bytes(&raw) else { continue };
-            // eski format: sadece hex — metadata alanları yok sayılır
-            let metadata = PeerMetadata {
-                name: fields.next().unwrap_or("").to_owned(),
-                paired_at: fields.next().and_then(|v| v.parse().ok()).unwrap_or(0),
-                last_used: fields.next().and_then(|v| v.parse().ok()).unwrap_or(0),
-                revoked: fields.next().is_some_and(|v| v == "revoked"),
-            };
-            loaded.insert(key, metadata);
-        }
+        let loaded = parse_peers(&text);
         let mut peers = self.peers.write().map_err(|_| CryptoError::StorePoisoned)?;
         *peers = loaded;
         Ok(())
@@ -113,23 +90,8 @@ impl TrustedPeers {
         let Some(entry) = self.entry() else { return Ok(()) };
         let entry = entry?;
         let peers = self.peers.read().map_err(|_| CryptoError::StorePoisoned)?;
-        let mut lines: Vec<String> = peers
-            .iter()
-            .map(|(key, meta)| {
-                let flags = if meta.revoked { "revoked" } else { "" };
-                format!(
-                    "{}\t{}\t{}\t{}\t{}",
-                    hex_encode(key.as_bytes()),
-                    sanitize_name(&meta.name),
-                    meta.paired_at,
-                    meta.last_used,
-                    flags
-                )
-            })
-            .collect();
-        lines.sort();
         entry
-            .set_secret(lines.join("\n").as_bytes())
+            .set_secret(serialize_peers(&peers).as_bytes())
             .map_err(|err| CryptoError::Keyring(err.to_string()))
     }
 
@@ -251,6 +213,55 @@ impl TrustedPeers {
     }
 }
 
+/// Persist formatı serialize — satır başına hex<TAB>name<TAB>paired<TAB>last_used<TAB>flags.
+fn serialize_peers(peers: &HashMap<DevicePublicKey, PeerMetadata>) -> String {
+    let mut lines: Vec<String> = peers
+        .iter()
+        .map(|(key, meta)| {
+            let flags = if meta.revoked { "revoked" } else { "" };
+            format!(
+                "{}\t{}\t{}\t{}\t{}",
+                hex_encode(key.as_bytes()),
+                sanitize_name(&meta.name),
+                meta.paired_at,
+                meta.last_used,
+                flags
+            )
+        })
+        .collect();
+    lines.sort();
+    lines.join("\n")
+}
+
+/// Persist parse — bütünlüğü bozuk satırlar atlanır (spec: bozulan peer bağlanamaz).
+/// Geriye uyumlu: eski hex-only satırlar metadata'sız yüklenir.
+fn parse_peers(text: &str) -> HashMap<DevicePublicKey, PeerMetadata> {
+    let mut loaded = HashMap::new();
+    for line in text.lines() {
+        let line = line.trim_end_matches('\n');
+        if line.is_empty() {
+            continue;
+        }
+        let mut fields = line.split('\t');
+        let Some(hex_part) = fields.next() else { continue };
+        if hex_part.len() != 64 {
+            continue;
+        }
+        let Ok(bytes) = hex_decode(hex_part) else { continue };
+        let mut raw = [0_u8; 32];
+        raw.copy_from_slice(&bytes);
+        let Ok(key) = DevicePublicKey::from_bytes(&raw) else { continue };
+        let metadata = PeerMetadata {
+            name: fields.next().unwrap_or("").to_owned(),
+            paired_at: fields.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+            last_used: fields.next().and_then(|v| v.parse().ok()).unwrap_or(0),
+            revoked: fields.next().is_some_and(|v| v == "revoked"),
+        };
+        loaded.insert(key, metadata);
+    }
+    loaded
+}
+
 fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -269,6 +280,59 @@ fn hex_decode(text: &str) -> std::result::Result<Vec<u8>, ()> {
 mod tests {
     use super::*;
     use crate::DeviceIdentity;
+
+    #[test]
+    fn persist_roundtrip_preserves_metadata() {
+        // keychain'e yazılan formatın geri okunması — restart sonrası trust kalıcılığının özü
+        let mut peers = HashMap::new();
+        let id1 = DeviceIdentity::generate().expect("id1");
+        let id2 = DeviceIdentity::generate().expect("id2");
+        peers.insert(
+            id1.public_key(),
+            PeerMetadata {
+                name: "Batu iPad".to_owned(),
+                paired_at: 1_700_000_000,
+                last_used: 1_700_100_000,
+                revoked: false,
+            },
+        );
+        peers.insert(
+            id2.public_key(),
+            PeerMetadata {
+                name: "eski cihaz".to_owned(),
+                paired_at: 1_600_000_000,
+                last_used: 1_600_000_000,
+                revoked: true,
+            },
+        );
+        let text = serialize_peers(&peers);
+        let parsed = parse_peers(&text);
+        assert_eq!(parsed.len(), 2);
+        let rec1 = parsed.get(&id1.public_key()).expect("id1");
+        assert_eq!(rec1.name, "Batu iPad");
+        assert_eq!(rec1.paired_at, 1_700_000_000);
+        assert_eq!(rec1.last_used, 1_700_100_000);
+        assert!(!rec1.revoked);
+        let rec2 = parsed.get(&id2.public_key()).expect("id2");
+        assert!(rec2.revoked, "revoked flag roundtrip korunmalı");
+    }
+
+    #[test]
+    fn persist_parse_tolerates_corruption_and_legacy() {
+        let id1 = DeviceIdentity::generate().expect("id1");
+        let hex1 = hex_encode(id1.public_key().as_bytes());
+        // legacy hex-only satır + bozuk satırlar karışık — spec: bütünlüğü bozulan atlanır
+        let text = format!(
+            "{hex1}\nnot-valid-hex-line\n{kisa}\t\t\n\n{bozuk}",
+            kisa = "abcd",
+            bozuk = "zz".repeat(32)
+        );
+        let parsed = parse_peers(&text);
+        assert_eq!(parsed.len(), 1, "yalnızca geçerli legacy satır yüklenmeli");
+        let meta = parsed.get(&id1.public_key()).expect("legacy");
+        assert_eq!(meta.name, "", "legacy kayıt metadata'sız");
+        assert!(!meta.revoked);
+    }
 
     #[test]
     fn metadata_lifecycle() {

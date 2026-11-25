@@ -81,6 +81,14 @@ impl RifloEndpoint {
         })
     }
 
+    /// İşletim sisteminin ağ değişimini algılayamadığı durumlar için bildirim —
+    /// spec §8 migration altyapısı: iroh path'leri yeniden değerlendirip QUIC migration'ı
+    /// tetikler. macOS'ta iroh değişimi kendisi algılar; mobil platformlarda uygulama
+    /// ağ değişimini buradan bildirmeli.
+    pub async fn network_change_notify(&self) {
+        self.endpoint.network_change().await;
+    }
+
     pub fn local_peer(&self) -> PeerId {
         self.local_peer
     }

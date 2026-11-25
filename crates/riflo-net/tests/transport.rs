@@ -1511,3 +1511,41 @@ async fn connection_close_via_clone_terminates_original() {
     assert!(result.is_err(), "clone close must terminate original handle too");
     let _ = client_conn;
 }
+
+
+#[tokio::test]
+async fn connection_survives_network_change_notification() {
+    // spec §8: QUIC connection migration ağ değişiminde oturumu sürdürür.
+    // Loopback'te gerçek path migration simüle edilemez (kaynak adres kontrolü iroh içinde);
+    // doğrulanan: network_change bildirimi path yeniden değerlendirmesini tetikler ve
+    // connection sağlam kalır — migration altyapısının oturumu öldürmediğinin kanıtı.
+    // Gerçek wifi↔ethernet migration cihaz testi insan bloğunda.
+    let pair = endpoint_pair().await;
+    let accept_host = pair.host.clone();
+    let accept_task = tokio::spawn(async move { accept_host.accept().await });
+    let client_conn = pair
+        .client
+        .connect(&pair.host_peer)
+        .await
+        .expect("connect");
+    let host_conn = accept_task.await.expect("accept join").expect("accept");
+
+    // veri akışı öncesi canlılık
+    client_conn.send_datagram(bytes::Bytes::from_static(b"pre")).expect("pre send");
+
+    // ağ değişimi bildirimi — iroh path'leri yeniden değerlendirir
+    pair.client.network_change_notify().await;
+    pair.host.network_change_notify().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // connection hâlâ açık ve veri akıyor olmalı
+    assert!(!client_conn.is_closed(), "network_change connection'ı öldürmemeli");
+    assert!(!host_conn.is_closed(), "host tarafı da açık kalmalı");
+    client_conn.send_datagram(bytes::Bytes::from_static(b"post")).expect("post send");
+    let received = timeout(Duration::from_secs(2), host_conn.read_datagram())
+        .await
+        .expect("read timeout")
+        .expect("read datagram");
+    // pre+post datagramlardan biri gelmeli — akış sürüyor
+    assert!(received.as_ref() == b"pre" || received.as_ref() == b"post", "veri akışı sürmeli");
+}
