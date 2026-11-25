@@ -93,14 +93,22 @@ struct GestureCaptureView: UIViewRepresentable {
                 }
             }
         }
+        view.onKey = { usage, down in
+            controller.sendGestureInput(.key(usageId: usage, down: down))
+        }
         return view
     }
 
-    func updateUIView(_ uiView: TouchCaptureView, context: Context) {}
+    func updateUIView(_ uiView: TouchCaptureView, context: Context) {
+        if uiView.window != nil, !uiView.isFirstResponder {
+            uiView.becomeFirstResponder()
+        }
+    }
 }
 
 final class TouchCaptureView: UIView {
     var onOutputs: ([GestureOutput]) -> Void = { _ in }
+    var onKey: (UInt32, Bool) -> Void = { _, _ in }
     private var engine = GestureEngine()
     private var touchIds: [ObjectIdentifier: Int] = [:]
     private var nextId = 1
@@ -138,6 +146,40 @@ final class TouchCaptureView: UIView {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         forward(touches, phase: .cancelled)
         longPressTimer?.invalidate()
+    }
+
+    // hardware keyboard — iPad klavye/trackpad kullanımı için uzak masaüstünde kritik.
+    // first responder olmazsak press'ler bize ulaşmaz.
+    override var canBecomeFirstResponder: Bool { true }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        // updateUIView timing'i güvenilmez — window'a eklenir eklenmez klavye odağı alınır.
+        if window != nil {
+            becomeFirstResponder()
+        }
+    }
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var handled = false
+        for press in presses {
+            if let key = press.key {
+                onKey(UInt32(key.keyCode.rawValue), true)
+                handled = true
+            }
+        }
+        if !handled { super.pressesBegan(presses, with: event) }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var handled = false
+        for press in presses {
+            if let key = press.key {
+                onKey(UInt32(key.keyCode.rawValue), false)
+                handled = true
+            }
+        }
+        if !handled { super.pressesEnded(presses, with: event) }
     }
 
     private func forward(_ touches: Set<UITouch>, phase: TouchSample.Phase) {

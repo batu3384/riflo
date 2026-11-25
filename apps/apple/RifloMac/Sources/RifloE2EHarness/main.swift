@@ -166,6 +166,8 @@ func advertiseOnlyMain() {
         fflush(stdout)
         // cross-device video doğrulaması: oturum kabul edilince sentetik akış başlar
         Thread.detachNewThread {
+            // accept loop — test iterasyonları ard arda oturum açar, her biri kabul edilmeli
+            while true {
             do {
                 // cross-device input doğrulaması: gelen event'ler dosyaya yazılır,
                 // XCUITest tap gönderip bu dosyayı assert eder
@@ -189,6 +191,8 @@ func advertiseOnlyMain() {
                 streamSyntheticVideo(session: session)
             } catch {
                 FileHandle.standardError.write(Data("advertise accept hatası: \(error)\n".utf8))
+                Thread.sleep(forTimeInterval: 1)
+            }
             }
         }
         while true { Thread.sleep(forTimeInterval: 60) }
