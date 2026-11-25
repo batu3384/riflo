@@ -231,10 +231,35 @@ final class HostController: NSObject, @unchecked Sendable {
     }
 
     private func startCapturePipeline(display: SCDisplay) async throws {
+        // caps enforcement: client connect'te ilk kontrol mesajı olarak capabilities
+        // gönderiyor — kısa bekleme çoğu durumda caps'in gelmesini sağlar. Client'ın
+        // ilan ettiği fps/çözünürlük tavanları encode yapılandırmasını sınırlar:
+        // 5K host → 1440p client senaryosunda bant/CPU israfı önlenir.
+        var capsWaited = 0
+        while session?.peerCapabilities() == nil && capsWaited < 20 {
+            try? await Task.sleep(for: .milliseconds(25))
+            capsWaited += 1
+        }
+        let peer = session?.peerCapabilities()
+        let fpsCap = peer.map { Int(min($0.maxFps, 120)) } ?? 60
+        let targetFps = min(60, max(24, fpsCap))
+        // en-boy oranını koruyarak client tavanına küçült
+        var encWidth = display.width
+        var encHeight = display.height
+        if let peer, peer.maxWidth > 0, peer.maxHeight > 0 {
+            let maxW = Int(peer.maxWidth), maxH = Int(peer.maxHeight)
+            if encWidth > maxW || encHeight > maxH {
+                let scale = min(Double(maxW) / Double(encWidth), Double(maxH) / Double(encHeight))
+                encWidth = Int(Double(encWidth) * scale) & ~1
+                encHeight = Int(Double(encHeight) * scale) & ~1
+            }
+        }
+        // capture çıkışı encode boyutunda: SCK streamConfig width/height kaynağı
+        // donanımda scale eder — VT session kaynak/encode boyutu eşleşmesi sağlanır
         let configuration = CaptureConfiguration(
-            width: display.width,
-            height: display.height,
-            fps: 60,
+            width: encWidth,
+            height: encHeight,
+            fps: targetFps,
             captureAudio: true
         )
         let capture = CaptureEngine()
@@ -246,10 +271,10 @@ final class HostController: NSObject, @unchecked Sendable {
         // shortcut: caps geç gelirse codec değişimi yapılmıyor, monitör değişiminde yeniden seçilir
         let codec = self.negotiatedCodec()
         try encoder.start(configuration: EncodeConfiguration(
-            width: display.width,
-            height: display.height,
+            width: encWidth,
+            height: encHeight,
             bitrate: 12_000_000,
-            expectedFrameRate: 60,
+            expectedFrameRate: targetFps,
             codec: codec
         ))
         capture.output = self

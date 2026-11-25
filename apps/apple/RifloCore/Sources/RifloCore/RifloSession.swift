@@ -345,7 +345,9 @@ extension RifloHostHandle {
         }
         let rifloSession = RifloSession(handle: session, context: opaque)
         // macOS donanımı HEVC encode destekler — CAP_HEVC_ENCODE(2) | CAP_HOST(64) = 66
-        try? rifloSession.announceCapabilities(66, maxFps: 120, maxWidth: 5120, maxHeight: 2880)
+        // CAP_HEVC_ENCODE(2) | CAP_H264_ENCODE(32) | CAP_HOST(64) | CAP_OPUS_AUDIO(512)
+        // | CAP_CLIPBOARD(1024) | CAP_FILE_TRANSFER(2048) = 3682
+        try? rifloSession.announceCapabilities(3682, maxFps: 120, maxWidth: 5120, maxHeight: 2880)
         return rifloSession
     }
 }
@@ -404,7 +406,11 @@ extension RifloClientHandle {
         }
         let rifloSession = RifloSession(handle: session, context: opaque)
         // CAP_HEVC_DECODE(1) | CAP_CLIENT(128) = 129
-        try? rifloSession.announceCapabilities(129, maxFps: 60, maxWidth: 2560, maxHeight: 1440)
+        // CAP_HEVC_DECODE(1) | CAP_H264_DECODE(16) | CAP_CLIENT(128) | CAP_CURSOR_CACHE(256)
+        // | CAP_OPUS_AUDIO(512) | CAP_CLIPBOARD(1024) | CAP_FILE_TRANSFER(2048) = 3937
+        // VideoToolbox her iki codec'i de decode eder; eksik bit ilanı host'un codec
+        // negotiation'ını bozuyordu (H264 fallback kararı verilemezdi)
+        try? rifloSession.announceCapabilities(3937, maxFps: 60, maxWidth: 2560, maxHeight: 1440)
         return rifloSession
     }
 }
