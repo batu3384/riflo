@@ -13,6 +13,7 @@ import Network
 @MainActor
 public final class ClientSessionController: ObservableObject {
     @Published public private(set) var devices: [DiscoveredDevice] = []
+    @Published public private(set) var localPeerId = ""
     @Published public private(set) var state: SessionState = .idle
     @Published public private(set) var errorMessage: String?
     @Published public private(set) var decodedFrameCount = 0
@@ -55,6 +56,7 @@ public final class ClientSessionController: ObservableObject {
         do {
             client = try RifloClientHandle()
             try? client.setDeviceName(UIDevice.current.name)
+            localPeerId = (try? client.peerId) ?? ""
         } catch {
             print("riflo-ios: client init hatası: \(error)")
             throw error

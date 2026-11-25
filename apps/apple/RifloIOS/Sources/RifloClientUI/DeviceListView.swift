@@ -1,6 +1,7 @@
 #if os(iOS)
 import RifloCore
 import SwiftUI
+import UIKit
 
 /// LAN'daki host cihazları listeleyen ana ekran — v3 disiplini (macOS ile aynı dil).
 /// XCUITest kısıtları: cihaz butonu identifier'ı cihaz adıdır; PIN alert
@@ -27,18 +28,24 @@ public struct DeviceListView: View {
                         .padding(.bottom, 14)
 
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 20) {
-                            if controller.devices.isEmpty {
-                                searchingCard
-                            } else {
-                                VStack(spacing: 8) {
-                                    ForEach(controller.devices, id: \.peerId) { device in
-                                        deviceCard(device)
+                        VStack(alignment: .leading, spacing: 18) {
+                            heroSection
+
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("AĞDAKİ CİHAZLAR")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .tracking(0.6)
+                                    .foregroundStyle(RifloTheme.textTertiary)
+                                if controller.devices.isEmpty {
+                                    searchingCard
+                                } else {
+                                    VStack(spacing: 8) {
+                                        ForEach(controller.devices, id: \.peerId) { device in
+                                            deviceCard(device)
+                                        }
                                     }
                                 }
                             }
-
-                            wanCard
                         }
                         .padding(.horizontal, 18)
                         .padding(.bottom, 30)
@@ -152,6 +159,35 @@ public struct DeviceListView: View {
         .padding(.top, 4)
     }
 
+    private var heroSection: some View {
+        VStack(spacing: 10) {
+            ownIdCard
+            wanCard
+        }
+    }
+
+    private var ownIdCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("BU CİHAZIN KİMLİĞİ")
+                .font(.system(size: 11, weight: .semibold))
+                .tracking(0.6)
+                .foregroundStyle(RifloTheme.textTertiary)
+            HStack(spacing: 9) {
+                Text(controller.localPeerId.isEmpty ? "Kimlik yükleniyor…" : controller.localPeerId)
+                    .font(.system(size: 14, weight: .medium, design: .monospaced))
+                    .foregroundStyle(controller.localPeerId.isEmpty ? RifloTheme.textTertiary : RifloTheme.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .layoutPriority(1)
+                Spacer(minLength: 0)
+                CopyButton(text: controller.localPeerId)
+                    .disabled(controller.localPeerId.isEmpty)
+            }
+        }
+        .padding(14)
+        .rifloCard()
+    }
+
     private var searchingCard: some View {
         HStack(spacing: 10) {
             ProgressView()
@@ -219,15 +255,12 @@ public struct DeviceListView: View {
     }
 
     private var wanCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("UZAK CİHAZ")
+        VStack(alignment: .leading, spacing: 8) {
+            Text("UZAK CİHAZA BAĞLAN")
                 .font(.system(size: 11, weight: .semibold))
                 .tracking(0.6)
                 .foregroundStyle(RifloTheme.textTertiary)
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Farklı ağdaki bir cihaza peer kimliğiyle bağlan")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(RifloTheme.textSecondary)
+            HStack(spacing: 8) {
                 TextField("Peer kimliği", text: $remotePeerId)
                     .font(.system(size: 13, design: .monospaced))
                     .foregroundStyle(RifloTheme.textPrimary)
@@ -254,16 +287,45 @@ public struct DeviceListView: View {
                     controller.connect(to: device)
                 } label: {
                     Text("Bağlan")
-                        .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(RifloTheme.PrimaryButtonStyle(
                     enabled: remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines).count >= 32
                 ))
                 .disabled(remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines).count < 32)
             }
-            .padding(14)
-            .rifloCard()
         }
+        .padding(14)
+        .rifloCard()
+    }
+
+}
+
+private struct CopyButton: View {
+    let text: String
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            UIPasteboard.general.string = text
+            copied = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
+        } label: {
+            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(copied ? RifloTheme.online : RifloTheme.textSecondary)
+                .frame(width: 30, height: 30)
+                .background {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(RifloTheme.elevated)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 8)
+                                .strokeBorder(RifloTheme.hairline, lineWidth: 1)
+                        }
+                }
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Kimliği kopyala")
     }
 }
 
