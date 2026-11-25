@@ -417,3 +417,7 @@ iOS'ta onCursor boştu — host imleci hiç render edilmiyordu. Controller state
 
 - Oturum kopunca host capture+encode devam ediyordu — startSessionWatch ile durdurma; pipeline yeni oturumda yeniden kuruluyor.
 - network_change notify zinciri: FFI export + NWPathMonitor (iOS+macOS) — QUIC migration ağ geçişinde oturumu koruyor.
+
+### WAN bağlantısı — peer ID ile relay üzerinden oturum
+
+Remote desktop'un çekirdek senaryosu tamamlandı: discovery LAN-only olduğundan farklı ağlardaki cihazlara bağlanmak imkansızdı. DiscoveredPeer::remote + connect_remote FFI + her iki platformda peer ID giriş UI'ı. Swift connect wrapper'ında ip 0.0.0.0 delegasyonu — controller'lar tek yol kullanıyor. Gerçek WAN doğrulaması (farklı ağlarda iki cihaz) insan bloğuna eklendi.
