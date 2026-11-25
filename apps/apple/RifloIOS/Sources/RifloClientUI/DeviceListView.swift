@@ -125,36 +125,8 @@ public struct DeviceListView: View {
                 }
             }
             .sheet(isPresented: $showTrustedSheet) {
-                NavigationStack {
-                    List {
-                        if controller.trustedPeers.isEmpty {
-                            Text("Güvenilen cihaz yok — bir host ile eşleştirme yaptığınızda burada listelenir")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        ForEach(controller.trustedPeers) { peer in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(peer.name.isEmpty ? "İsimsiz cihaz" : peer.name)
-                                    .font(.subheadline)
-                                Text(String(peer.peerId.prefix(16)) + "…")
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .onDelete { indexSet in
-                            for index in indexSet {
-                                controller.revokeTrustedPeer(controller.trustedPeers[index].peerId)
-                            }
-                        }
-                    }
-                    .navigationTitle("Güvenilen Cihazlar")
-                    .toolbar {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("Kapat") { showTrustedSheet = false }
-                        }
-                    }
-                }
-                .presentationDetents([.medium])
+                TrustedPeersSheet(controller: controller)
+                    .presentationDetents([.medium])
             }
             .alert("Geçersiz QR", isPresented: $qrError) {
                 Button("Tamam", role: .cancel) {}
@@ -169,6 +141,44 @@ public struct DeviceListView: View {
         .onAppear {
             controller.startDiscovery()
             controller.startNetworkMonitoring()
+        }
+    }
+}
+/// §6 güvenilen cihaz yönetim sheet'i — DeviceListView body'sinden ayrılmıştır
+/// (type-checker karmaşıklık sınırı).
+private struct TrustedPeersSheet: View {
+    @ObservedObject var controller: ClientSessionController
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if controller.trustedPeers.isEmpty {
+                    Text("Güvenilen cihaz yok — bir host ile eşleştirme yaptığınızda burada listelenir")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(controller.trustedPeers) { peer in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(peer.name.isEmpty ? "İsimsiz cihaz" : peer.name)
+                            .font(.subheadline)
+                        Text(String(peer.id.prefix(16)) + "…")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .onDelete { indexSet in
+                    for index in indexSet {
+                        controller.revokeTrustedPeer(controller.trustedPeers[index].id)
+                    }
+                }
+            }
+            .navigationTitle("Güvenilen Cihazlar")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Kapat") { dismiss() }
+                }
+            }
         }
     }
 }
