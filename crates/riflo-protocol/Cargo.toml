@@ -1,0 +1,11 @@
+[package]
+name = "riflo-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Riflo binary protocol types and zero-copy codecs"
+
+[dependencies]
+bytes.workspace = true
+thiserror.workspace = true

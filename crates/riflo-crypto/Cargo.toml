@@ -1,0 +1,15 @@
+[package]
+name = "riflo-crypto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Riflo device identity, secure key storage, pairing primitives"
+
+[dependencies]
+ed25519-dalek.workspace = true
+keyring.workspace = true
+getrandom.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true

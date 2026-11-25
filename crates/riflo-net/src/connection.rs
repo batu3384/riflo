@@ -1,0 +1,156 @@
+use std::{
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use bytes::Bytes;
+use bytes::BytesMut;
+use iroh::endpoint::{Connection, RecvStream, SendStream, VarInt};
+use riflo_protocol::{
+    DatagramType, PingPayload, STREAM_PREAMBLE_LEN, StreamKind, datagram_type, decode_preamble,
+    encode_ping, encode_preamble, parse_ping,
+};
+use tokio::time::timeout;
+
+use crate::{NetError, PeerId, Result};
+
+#[derive(Clone)]
+pub struct RifloConnection {
+    inner: Connection,
+    remote_peer: PeerId,
+    rtt_measurement_lock: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl RifloConnection {
+    pub(crate) fn new(inner: Connection, remote_peer: PeerId) -> Self {
+        Self {
+            inner,
+            remote_peer,
+            rtt_measurement_lock: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+
+    pub const fn remote_peer(&self) -> PeerId {
+        self.remote_peer
+    }
+
+    pub fn max_datagram_size(&self) -> Option<usize> {
+        self.inner.max_datagram_size()
+    }
+
+    pub async fn open_bi_stream(&self, kind: StreamKind) -> Result<(SendStream, RecvStream)> {
+        let (mut send, recv) = self
+            .inner
+            .open_bi()
+            .await
+            .map_err(|err| NetError::StreamOpen(err.to_string()))?;
+        write_preamble(&mut send, kind).await?;
+        Ok((send, recv))
+    }
+
+    pub async fn accept_bi_stream(&self) -> Result<(StreamKind, SendStream, RecvStream)> {
+        let (send, mut recv) = self
+            .inner
+            .accept_bi()
+            .await
+            .map_err(|err| NetError::StreamOpen(err.to_string()))?;
+        let kind = read_preamble(&mut recv).await?;
+        Ok((kind, send, recv))
+    }
+
+    pub async fn measure_rtt(&self, timeout_duration: Duration) -> Result<Duration> {
+        let _guard = self.rtt_measurement_lock.lock().await;
+        let ping = PingPayload {
+            nonce: next_ping_nonce(),
+            sender_time_ns: monotonic_time_ns(),
+        };
+        let mut encoded = BytesMut::new();
+        encode_ping(DatagramType::Ping, ping, &mut encoded)?;
+        let started = Instant::now();
+        self.send_datagram(encoded.freeze())?;
+        let measurement = async {
+            loop {
+                let datagram = self.read_datagram().await?;
+                let kind = datagram_type(&datagram)?;
+                if kind != DatagramType::Pong {
+                    return Err(riflo_protocol::ProtocolError::UnexpectedDatagramType {
+                        expected: DatagramType::Pong.as_u8(),
+                        actual: kind.as_u8(),
+                    }
+                    .into());
+                }
+                let pong = parse_ping(&datagram, DatagramType::Pong)?;
+                if pong == ping {
+                    return Ok(started.elapsed());
+                }
+            }
+        };
+        match timeout(timeout_duration, measurement).await {
+            Ok(result) => result,
+            Err(_) => Err(NetError::Timeout),
+        }
+    }
+
+    pub async fn respond_to_ping(&self) -> Result<PingPayload> {
+        let datagram = self.read_datagram().await?;
+        let ping = parse_ping(&datagram, DatagramType::Ping)?;
+        let mut encoded = BytesMut::new();
+        encode_ping(DatagramType::Pong, ping, &mut encoded)?;
+        self.send_datagram(encoded.freeze())?;
+        Ok(ping)
+    }
+
+    pub fn send_datagram(&self, data: Bytes) -> Result<()> {
+        self.inner
+            .send_datagram(data)
+            .map_err(|err| NetError::DatagramSend(err.to_string()))
+    }
+
+    pub async fn read_datagram(&self) -> Result<Bytes> {
+        self.inner
+            .read_datagram()
+            .await
+            .map_err(|err| NetError::DatagramReceive(err.to_string()))
+    }
+
+    pub fn close(&self, error_code: u32, reason: &[u8]) {
+        self.inner.close(VarInt::from_u32(error_code), reason);
+    }
+}
+
+async fn write_preamble(send: &mut SendStream, kind: StreamKind) -> Result<()> {
+    let mut preamble = [0_u8; STREAM_PREAMBLE_LEN];
+    encode_preamble(kind, &mut preamble);
+    send.write_all(&preamble)
+        .await
+        .map_err(|err| NetError::StreamWrite(err.to_string()))
+}
+
+async fn read_preamble(recv: &mut RecvStream) -> Result<StreamKind> {
+    let mut preamble = [0_u8; STREAM_PREAMBLE_LEN];
+    recv.read_exact(&mut preamble)
+        .await
+        .map_err(|err| NetError::StreamRead(err.to_string()))?;
+    Ok(decode_preamble(&preamble)?.kind)
+}
+
+fn next_ping_nonce() -> u64 {
+    static PING_NONCE_COUNTER: AtomicU64 = AtomicU64::new(1);
+    PING_NONCE_COUNTER.fetch_add(1, Ordering::Relaxed)
+}
+
+fn monotonic_time_ns() -> u64 {
+    static MONOTONIC_BASE: OnceLock<Instant> = OnceLock::new();
+    let nanos = MONOTONIC_BASE
+        .get_or_init(Instant::now)
+        .elapsed()
+        .as_nanos();
+    if nanos > u128::from(u64::MAX) {
+        u64::MAX
+    } else {
+        nanos as u64
+    }
+}
