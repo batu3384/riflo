@@ -412,3 +412,8 @@ session kanalını kirletebiliyordu.
 ### iOS uzak imleç render + cursor doğrulaması
 
 iOS'ta onCursor boştu — host imleci hiç render edilmiyordu. Controller state + overlay + harness periyodik cursor + XCUITest 9. aşama. PASS (23.9s) — tek testte 9 kanal/aşama doğrulanıyor.
+
+### Host kaynak sağlamlığı + ağ migration zinciri
+
+- Oturum kopunca host capture+encode devam ediyordu — startSessionWatch ile durdurma; pipeline yeni oturumda yeniden kuruluyor.
+- network_change notify zinciri: FFI export + NWPathMonitor (iOS+macOS) — QUIC migration ağ geçişinde oturumu koruyor.
