@@ -78,7 +78,7 @@ final class PreviewCaptureCounter: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         count += 1
-        return count % interval == 0
+        return count == 15 || count % interval == 0
     }
 }
 
