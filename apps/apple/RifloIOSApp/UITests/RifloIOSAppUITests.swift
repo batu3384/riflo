@@ -81,5 +81,13 @@ final class RifloIOSAppUITests: XCTestCase {
         let audioIndicator = app.staticTexts["riflo-audio-active"]
         XCTAssertTrue(audioIndicator.waitForExistence(timeout: 8), "ses frame'leri client'a ulaşmadı — cross-device ses çalışmıyor")
 
+        // 8) cross-device dosya transferi — harness oturum açılıştan 3s sonra
+        // test dosyasını teklif eder; alert kabul edilince progress badge'i görünmeli
+        let offerAlert = app.alerts["Dosya alınsın mı?"]
+        XCTAssertTrue(offerAlert.waitForExistence(timeout: 15), "dosya teklifi client'a ulaşmadı — cross-device file transfer çalışmıyor")
+        offerAlert.buttons["Kabul"].tap()
+        let transferProgress = app.staticTexts["riflo-transfer-progress"]
+        XCTAssertTrue(transferProgress.waitForExistence(timeout: 8), "transfer progress görünmedi — dosya alımı başlamadı")
+
     }
 }

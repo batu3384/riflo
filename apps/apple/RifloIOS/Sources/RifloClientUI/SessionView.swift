@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import UniformTypeIdentifiers
 import QuartzCore
 import RifloCore
 import RifloMedia
@@ -9,6 +10,7 @@ import RifloTouch
 public struct SessionView: View {
     @ObservedObject var controller: ClientSessionController
     @Environment(\.scenePhase) private var scenePhase
+    @State private var showFilePicker = false
 
     public init(controller: ClientSessionController) {
         self.controller = controller
@@ -46,11 +48,54 @@ public struct SessionView: View {
                         .padding(.top, 8)
                 }
             }
+            .overlay(alignment: .topTrailing) {
+                if controller.state == .connected {
+                    HStack(spacing: 8) {
+                        if let progress = controller.transferProgressText {
+                            Text(progress)
+                                .font(.caption2)
+                                .padding(6)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .accessibilityIdentifier("riflo-transfer-progress")
+                        }
+                        Button {
+                            showFilePicker = true
+                        } label: {
+                            Image(systemName: "doc.badge.arrow.up")
+                                .padding(8)
+                                .background(.ultraThinMaterial, in: Circle())
+                        }
+                        .accessibilityIdentifier("riflo-send-file-button")
+                    }
+                    .padding(.top, 8)
+                    .padding(.trailing, 10)
+                }
+            }
+            .alert("Dosya alınsın mı?", isPresented: offerPresented) {
+                Button("Kabul") { controller.acceptIncomingOffer() }
+                Button("Reddet", role: .cancel) { controller.rejectIncomingOffer() }
+            } message: {
+                if let offer = controller.incomingOffer {
+                    Text("\(offer.name) — \(String(format: "%.1f", Double(offer.size) / 1_048_576.0)) MB")
+                }
+            }
+            .fileImporter(isPresented: $showFilePicker, allowedContentTypes: [.item]) { result in
+                if case .success(let url) = result {
+                    controller.sendFile(url: url)
+                }
+            }
             .onChange(of: scenePhase) { _, phase in
                 if phase == .active {
                     controller.syncClipboardToHost()
                 }
             }
+    }
+
+    private var offerPresented: Binding<Bool> {
+        Binding(
+            get: { controller.incomingOffer != nil },
+            set: { if !$0 { controller.incomingOffer = nil } }
+        )
     }
 
     private var statusText: String {

@@ -198,6 +198,18 @@ func advertiseOnlyMain() {
                 Thread.detachNewThread {
                     streamSyntheticVideo(session: session)
                 }
+                // cross-device file transfer doğrulaması: küçük test dosyası client'a
+                // teklif edilir; XCUITest alert'i kabul edip progress badge'ini assert eder
+                Thread.detachNewThread {
+                    Thread.sleep(forTimeInterval: 3)
+                    let testFile = "/tmp/riflo-xfer-test.txt"
+                    try? "riflo cross-device file transfer testi — bütünlük doğrulaması".write(
+                        toFile: testFile, atomically: true, encoding: .utf8)
+                    try? session.sendFile(path: testFile) { _, _ in } done: { status in
+                        print("advertise-only: dosya transferi tamamlandı status=\(status)")
+                        fflush(stdout)
+                    }
+                }
             } catch {
                 FileHandle.standardError.write(Data("advertise accept hatası: \(error)\n".utf8))
                 Thread.sleep(forTimeInterval: 1)

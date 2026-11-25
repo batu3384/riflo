@@ -62,7 +62,7 @@ extern "C" fn on_audio(_user: *mut core::ffi::c_void, _data: *const i16, len: us
 
 #[test]
 fn ffi_host_client_video_and_input_roundtrip() {
-    let _guard = ENV_LOCK.lock().expect("env lock");
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     unsafe { std::env::set_var("RIFLO_IDENTITY_MEMORY", "1") };
     assert_eq!(riflo_ffi::riflo_init(), 0);
 
@@ -300,7 +300,7 @@ fn ffi_host_client_video_and_input_roundtrip() {
 
 #[test]
 fn ffi_identity_is_persistent_across_handles() {
-    let _guard = ENV_LOCK.lock().expect("env lock");
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     unsafe { std::env::remove_var("RIFLO_IDENTITY_ACCOUNT") };
     unsafe { std::env::set_var("RIFLO_IDENTITY_MEMORY", "1") };
     assert_eq!(riflo_ffi::riflo_init(), 0);
@@ -340,20 +340,24 @@ extern "C" fn on_discovered(
     _ip: *const i8,
     port: u16,
 ) {
-    DISCOVERED_PORT.store(port, Ordering::SeqCst);
     if !name.is_null() {
         let text = unsafe { std::ffi::CStr::from_ptr(name) }
             .to_string_lossy()
             .into_owned();
-        if let Ok(mut guard) = DISCOVERED_NAME.lock() {
-            *guard = text;
+        // ağda başka Riflo advertiser'ları olabilir (ör. XCUITest harness'ı) —
+        // yalnızca bu testin kendi hostu kaydedilir, yoksa test ortama bağlı flaky olur
+        if text == "riflo-test-host" {
+            DISCOVERED_PORT.store(port, Ordering::SeqCst);
+            if let Ok(mut guard) = DISCOVERED_NAME.lock() {
+                *guard = text;
+            }
         }
     }
 }
 
 #[test]
 fn ffi_discovery_finds_advertised_host() {
-    let _guard = ENV_LOCK.lock().expect("env lock");
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     unsafe { std::env::set_var("RIFLO_IDENTITY_MEMORY", "1") };
     assert_eq!(riflo_ffi::riflo_init(), 0);
     unsafe { std::env::set_var("RIFLO_IDENTITY_ACCOUNT", "test-discovery-host") };
@@ -401,7 +405,7 @@ fn ffi_discovery_finds_advertised_host() {
 
 #[test]
 fn ffi_pairing_establishes_mutual_trust() {
-    let _guard = ENV_LOCK.lock().expect("env lock");
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     unsafe { std::env::set_var("RIFLO_IDENTITY_MEMORY", "1") };
     assert_eq!(riflo_ffi::riflo_init(), 0);
 
@@ -693,7 +697,7 @@ extern "C" fn on_file_done(user_data: *mut core::ffi::c_void, status: i32) {
 
 #[test]
 fn ffi_file_transfer_roundtrip() {
-    let _guard = ENV_LOCK.lock().expect("env lock");
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     unsafe { std::env::set_var("RIFLO_IDENTITY_MEMORY", "1") };
     assert_eq!(riflo_ffi::riflo_init(), 0);
 
@@ -906,7 +910,7 @@ fn ffi_file_transfer_roundtrip() {
 
 #[test]
 fn ffi_approval_policy_gates_connection() {
-    let _guard = ENV_LOCK.lock().expect("env lock");
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     unsafe { std::env::set_var("RIFLO_IDENTITY_MEMORY", "1") };
     assert_eq!(riflo_ffi::riflo_init(), 0);
 

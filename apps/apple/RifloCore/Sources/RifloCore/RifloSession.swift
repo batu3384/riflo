@@ -147,7 +147,7 @@ public final class RifloSession: @unchecked Sendable {
         return rtt
     }
 
-    public struct IncomingFileOffer {
+    public struct IncomingFileOffer: Sendable {
         public let transferId: UInt32
         public let name: String
         public let size: UInt64

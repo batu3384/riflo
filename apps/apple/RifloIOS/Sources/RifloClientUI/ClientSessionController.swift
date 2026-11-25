@@ -16,6 +16,9 @@ public final class ClientSessionController: ObservableObject {
     @Published public private(set) var errorMessage: String?
     @Published public private(set) var decodedFrameCount = 0
     @Published public private(set) var receivedAudioFrames = 0
+    @Published public var incomingOffer: RifloSession.IncomingFileOffer?
+    @Published public private(set) var transferProgressText: String?
+    @Published public private(set) var transferActive = false
 
     public enum SessionState: Equatable {
         case idle
@@ -106,6 +109,12 @@ public final class ClientSessionController: ObservableObject {
                     }
                 )
                 if let self { self.decodeEngine.output = self }
+                guard let session else { return }
+                session.setFileOfferHandler { offer in
+                    Task { @MainActor [weak self] in
+                        self?.incomingOffer = offer
+                    }
+                }
                 await MainActor.run {
                     self?.session = session
                     self?.state = .connected
@@ -154,6 +163,52 @@ public final class ClientSessionController: ObservableObject {
                     }
                 }
                 try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
+    }
+
+    /// Gelen dosya teklifini kabul et — iOS Documents dizinine indirilir.
+    public func acceptIncomingOffer() {
+        guard let offer = incomingOffer, let session else { return }
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        guard let docs else { return }
+        let safeName = offer.name.components(separatedBy: "/").last ?? "riflo-dosya"
+        let dest = docs.appendingPathComponent(safeName)
+        try? session.acceptFile(transferId: offer.transferId, destPath: dest.path)
+        incomingOffer = nil
+        transferActive = true
+        transferProgressText = "Alınıyor…"
+    }
+
+    public func rejectIncomingOffer() {
+        guard let offer = incomingOffer, let session else { return }
+        try? session.rejectFile(transferId: offer.transferId)
+        incomingOffer = nil
+    }
+
+    /// Dosya gönder — UIDocumentPicker'dan gelen security-scoped URL ile çağrılır.
+    public func sendFile(url: URL) {
+        guard let session else { return }
+        // security-scoped resource: picker dışından gelen URL'lerde erişim için gerekli
+        let scoped = url.startAccessingSecurityScopedResource()
+        transferActive = true
+        transferProgressText = "Hazırlanıyor…"
+        let path = url.path
+        Task.detached { [weak self] in
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            try? session.sendFile(path: path) { done, total in
+                Task { @MainActor in
+                    guard let self else { return }
+                    let mb = Double(done) / 1_048_576.0
+                    let totalMb = Double(total) / 1_048_576.0
+                    self.transferProgressText = String(format: "%.1f / %.1f MB", mb, totalMb)
+                }
+            } done: { status in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.transferActive = false
+                    self.transferProgressText = status == 0 ? "Gönderildi" : "Gönderim başarısız"
+                }
             }
         }
     }
