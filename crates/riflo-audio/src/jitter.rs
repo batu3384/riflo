@@ -76,10 +76,10 @@ impl JitterBuffer {
                 .saturating_add(deviation_x16.saturating_sub(self.jitter_x16) / 16);
         }
         self.last_transit_us = Some(transit_us);
-        if self.packets.len() >= 64 {
-            if let Some(oldest) = self.packets.keys().next().copied() {
-                self.packets.remove(&oldest);
-            }
+        if self.packets.len() >= 64
+            && let Some(oldest) = self.packets.keys().next().copied()
+        {
+            self.packets.remove(&oldest);
         }
         self.packets.entry(seq).or_insert_with(|| packet.to_vec());
     }
