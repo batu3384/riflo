@@ -244,3 +244,21 @@ Windows cross-compile temiz, macOS .app launch OK
 
 **İnsan blokları:** TCC ekran kaydı, Windows cihaz runtime, RifloWinUI (.NET+Windows),
 notarization, iOS cihaz provisioning, AV1 donanımı
+
+
+## Tur kapanışı — cross-device input+ses, tüm kanallar kanıtlı (2e956d5, HEAD)
+
+**Tamamlanan:**
+- Cross-device input: XCUITest tap → gesture engine → wire → host mouseButton logu PASS
+- Cross-device ses: harness PCM akışı → iOS playback counter PASS
+- **XCUITest tek testte 6 aşama PASS (12.4s): discovery, pairing, connect, video,
+  input, ses — cross-device yüzeyin tamamı otomatik doğrulanıyor**
+
+**Kalan işler (ajan-işlenebilir):**
+1. iOS hardware keyboard input (UIPress) — iPad kullanımı için kritik
+2. macOS monitör bilgisi gerçek değerler (shortcut)
+3. iOS client→host clipboard gönderimi (tek yönlü bağlı)
+4. QUIC reconnect/migration davranışı
+5. macOS tarafının XCUITest benzeri UI doğrulaması
+
+**İnsan blokları değişmedi:** TCC, Windows cihaz, RifloWinUI, notarization, provisioning, AV1
