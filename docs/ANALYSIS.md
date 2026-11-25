@@ -221,3 +221,26 @@ iOS sim runtime PASS, workspace 96/96, xcodebuild temiz
 2. iOS hardware keyboard input (UIPress)
 3. macOS monitör bilgisi gerçek değerler (shortcut)
 4. QUIC reconnect/migration, RifloWinUI, notarization, cihaz provisioning
+
+
+## Tur kapanışı — cross-device video akışı kanıtlı (41260fe)
+
+**Tamamlanan:**
+- **İlk tam medya cross-device oturum**: macOS harness sentetik HEVC encode → gerçek ağ
+  QUIC → iOS sim VideoToolbox decode → Metal render — XCUITest PASS (12.2s)
+- Harness --advertise modu oturum kabulünde 60fps sentetik akış üretiyor
+- iOS decodedFrameCount + frame indicator (ürün HUD değeri de var)
+- E2E regression PASS
+
+**Doğrulama matrisi final:** E2E PASS (hevc+h264), DISCOVERY PASS, XCUITest PASS
+(pairing+connect+video), iOS runtime PASS, workspace 96/96, clippy temiz,
+Windows cross-compile temiz, macOS .app launch OK
+
+**Kalan işler (ajan-işlenebilir):**
+1. iOS hardware keyboard input (UIPress)
+2. macOS monitör bilgisi gerçek değerler (shortcut — pozisyon/scale/refresh yaklaşık)
+3. QUIC reconnect/migration davranışı
+4. Cross-device input/clipboard/ses doğrulaması (XCUITest genişletme)
+
+**İnsan blokları:** TCC ekran kaydı, Windows cihaz runtime, RifloWinUI (.NET+Windows),
+notarization, iOS cihaz provisioning, AV1 donanımı
