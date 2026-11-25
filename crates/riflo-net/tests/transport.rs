@@ -1059,3 +1059,45 @@ async fn file_transfer_reject_propagates() {
     accept_task.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn clock_offset_estimation_near_zero_on_loopback() {
+    // Aynı makinede monotonic saat ortak — gerçek ofset 0, tahmin hatası küçük olmalı.
+    let pair = endpoint_pair().await;
+
+    let host_conn_task = tokio::spawn({
+        let host = pair.host.clone();
+        async move { host.accept().await.expect("accept") }
+    });
+    let client_conn = timeout(Duration::from_secs(5), pair.client.connect(&pair.host_peer))
+        .await
+        .expect("connect timeout")
+        .expect("connect");
+    let host_conn = timeout(Duration::from_secs(5), host_conn_task)
+        .await
+        .expect("accept timeout")
+        .expect("join");
+
+    let (video_tx, _v) = tokio::sync::mpsc::channel(64);
+    let (audio_tx, _a) = tokio::sync::mpsc::channel(64);
+    let client_dispatcher =
+        riflo_net::DatagramDispatcher::start(client_conn.clone(), video_tx, audio_tx);
+    let (video_tx2, _v2) = tokio::sync::mpsc::channel(64);
+    let (audio_tx2, _a2) = tokio::sync::mpsc::channel(64);
+    let _host_dispatcher = riflo_net::DatagramDispatcher::start(host_conn, video_tx2, audio_tx2);
+
+    let rtt = client_dispatcher
+        .measure_rtt(Duration::from_secs(2))
+        .await
+        .expect("rtt");
+    assert!(rtt.as_millis() < 500, "loopback rtt should be small");
+
+    let offset = client_dispatcher
+        .host_clock_offset_ns()
+        .expect("offset after first pong");
+    // tahmin hatası rtt'nin yarısından küçük olmalı; loopback'te birkaç ms tolerans
+    assert!(
+        offset.abs() < 20_000_000,
+        "loopback offset should be near zero, got {offset} ns"
+    );
+}

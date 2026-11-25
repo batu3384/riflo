@@ -1,6 +1,6 @@
 use std::{
     sync::{
-        Arc, OnceLock,
+        Arc,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -66,6 +66,7 @@ impl RifloConnection {
         let ping = PingPayload {
             nonce: next_ping_nonce(),
             sender_time_ns: monotonic_time_ns(),
+            responder_time_ns: 0,
         };
         let mut encoded = BytesMut::new();
         encode_ping(DatagramType::Ping, ping, &mut encoded)?;
@@ -83,7 +84,7 @@ impl RifloConnection {
                     .into());
                 }
                 let pong = parse_ping(&datagram, DatagramType::Pong)?;
-                if pong == ping {
+                if pong.nonce == ping.nonce && pong.sender_time_ns == ping.sender_time_ns {
                     return Ok(started.elapsed());
                 }
             }
@@ -96,7 +97,8 @@ impl RifloConnection {
 
     pub async fn respond_to_ping(&self) -> Result<PingPayload> {
         let datagram = self.read_datagram().await?;
-        let ping = parse_ping(&datagram, DatagramType::Ping)?;
+        let mut ping = parse_ping(&datagram, DatagramType::Ping)?;
+        ping.responder_time_ns = monotonic_time_ns();
         let mut encoded = BytesMut::new();
         encode_ping(DatagramType::Pong, ping, &mut encoded)?;
         self.send_datagram(encoded.freeze())?;
@@ -142,15 +144,29 @@ fn next_ping_nonce() -> u64 {
     PING_NONCE_COUNTER.fetch_add(1, Ordering::Relaxed)
 }
 
-fn monotonic_time_ns() -> u64 {
-    static MONOTONIC_BASE: OnceLock<Instant> = OnceLock::new();
-    let nanos = MONOTONIC_BASE
-        .get_or_init(Instant::now)
-        .elapsed()
-        .as_nanos();
-    if nanos > u128::from(u64::MAX) {
-        u64::MAX
-    } else {
-        nanos as u64
+/// Makine-geneli monotonik saat (boot bazlı, tüm process'lerde aynı domain).
+/// unix: CLOCK_MONOTONIC; windows: QueryPerformanceCounter.
+pub fn monotonic_time_ns() -> u64 {
+    #[cfg(unix)]
+    // allow: cross-machine gecikme ölçümü makine-geneli saat gerektirir; std bunu expose etmez
+    #[allow(unsafe_code)]
+    {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // safety: ts gecerli yazilabilir bellek, clock_gettime her zaman doldurur
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+        (ts.tv_sec as u64) * 1_000_000_000 + (ts.tv_nsec as u64)
+    }
+    #[cfg(windows)]
+    {
+        // shortcut: QPC yerine process-bazlı Instant — Windows host kablolamasında
+        // makine-geneli QPC'ye geçilmeli (cross-machine gecikme ölçümü için)
+        static BASE: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        BASE.get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_nanos()
+            .min(u128::from(u64::MAX)) as u64
     }
 }

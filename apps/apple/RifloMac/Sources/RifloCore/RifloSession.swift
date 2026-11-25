@@ -53,6 +53,18 @@ public final class RifloSession: @unchecked Sendable {
         try require(riflo_session_request_keyframe(handle))
     }
 
+    /// Host saat ofseti (host - client), nanosaniye; ilk pong sonrası geçerli.
+    public func hostClockOffsetNs() -> Int64? {
+        var offset: Int64 = 0
+        guard riflo_session_host_clock_offset_ns(handle, &offset) == 0 else { return nil }
+        return offset
+    }
+
+    /// Wire timestamp domain'i ile aynı makine-geneli monotonik saat.
+    public static func monotonicTimeNs() -> UInt64 {
+        riflo_monotonic_time_ns()
+    }
+
     public func measureRtt() -> UInt32? {
         var rtt: UInt32 = 0
         guard riflo_session_measure_rtt_us(handle, &rtt) == 0 else { return nil }

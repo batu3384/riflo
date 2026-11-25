@@ -5,7 +5,7 @@ use crate::{
 };
 
 pub const DATAGRAM_COMMON_HEADER_LEN: usize = 4;
-pub const PING_HEADER_LEN: usize = 20;
+pub const PING_HEADER_LEN: usize = 28;
 pub const VIDEO_FRAGMENT_HEADER_LEN: usize = 24;
 pub const AUDIO_HEADER_LEN: usize = 12;
 
@@ -19,6 +19,7 @@ pub const AUDIO_KNOWN_FLAGS: u8 = AUDIO_FLAG_DTX;
 pub struct PingPayload {
     pub nonce: u64,
     pub sender_time_ns: u64,
+    pub responder_time_ns: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +66,7 @@ pub fn encode_ping(
     write_common(out, kind, 0, PING_HEADER_LEN as u8);
     out.put_u64(ping.nonce);
     out.put_u64(ping.sender_time_ns);
+    out.put_u64(ping.responder_time_ns);
     Ok(())
 }
 
@@ -76,6 +78,7 @@ pub fn parse_ping(input: &[u8], expected: DatagramType) -> Result<PingPayload, P
     Ok(PingPayload {
         nonce: read_u64(input, 4),
         sender_time_ns: read_u64(input, 12),
+        responder_time_ns: read_u64(input, 20),
     })
 }
 
@@ -351,6 +354,7 @@ mod tests {
         let ping = PingPayload {
             nonce: 42,
             sender_time_ns: 123_456,
+            responder_time_ns: 0,
         };
         let mut out = BytesMut::new();
         encode_ping(DatagramType::Ping, ping, &mut out).expect("encode ping");

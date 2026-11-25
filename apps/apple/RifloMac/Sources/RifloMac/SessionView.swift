@@ -113,6 +113,12 @@ struct HudPill: View {
                     .foregroundStyle(.white.opacity(0.7))
             }
 
+            if let latency = controller.latencyText {
+                Text("cam: \(latency)")
+                    .font(.system(size: 11, design: .monospaced).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+
             Text(controller.codecText)
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(Color(red: 0.17, green: 0.56, blue: 0.68))

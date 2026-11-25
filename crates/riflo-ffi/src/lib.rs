@@ -1264,3 +1264,31 @@ pub unsafe extern "C" fn riflo_session_send_file(
     });
     0
 }
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_session_host_clock_offset_ns` requires a valid session handle; out pointer writable.
+/// Döndürülen ofset ile host_now ≈ client_now + offset — cam-to-cam gecikme ölçümünde kullanılır.
+pub unsafe extern "C" fn riflo_session_host_clock_offset_ns(
+    session: *mut RifloSession,
+    out_offset_ns: *mut i64,
+) -> i32 {
+    if session.is_null() || out_offset_ns.is_null() {
+        return -1;
+    }
+    match unsafe { &*session }.dispatcher.host_clock_offset_ns() {
+        Some(offset) => {
+            unsafe { *out_offset_ns = offset };
+            0
+        }
+        None => -4,
+    }
+}
+
+#[unsafe(no_mangle)]
+/// Makine-geneli monotonik saat, nanosaniye — wire timestamp domain'i ile aynı.
+/// # Safety
+/// Herhangi bir thread'den çağrılabilir.
+pub unsafe extern "C" fn riflo_monotonic_time_ns() -> u64 {
+    riflo_net::monotonic_time_ns()
+}

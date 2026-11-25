@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicI64, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -10,6 +10,8 @@ use std::{
 use bytes::Bytes;
 use bytes::BytesMut;
 use riflo_protocol::{DatagramType, PingPayload, datagram_type, encode_ping, parse_ping};
+
+use crate::connection::monotonic_time_ns;
 use tokio::{
     sync::{mpsc, oneshot},
     task::JoinHandle,
@@ -41,6 +43,7 @@ pub struct DatagramDispatcher {
 struct DispatchCounters {
     pings_sent: AtomicU64,
     pongs_received: AtomicU64,
+    clock_offset_ns: AtomicI64,
     video_forwarded: AtomicU64,
     video_dropped: AtomicU64,
     audio_forwarded: AtomicU64,
@@ -75,6 +78,7 @@ impl DatagramDispatcher {
         let ping = PingPayload {
             nonce: next_nonce(),
             sender_time_ns: 0,
+            responder_time_ns: 0,
         };
         let (tx, rx) = oneshot::channel();
         let started = Instant::now();
@@ -101,6 +105,14 @@ impl DatagramDispatcher {
                 Err(NetError::Timeout)
             }
         }
+    }
+
+    pub fn host_clock_offset_ns(&self) -> Option<i64> {
+        let offset = self.stats.clock_offset_ns.load(Ordering::Relaxed);
+        if offset == 0 && self.stats.pongs_received.load(Ordering::Relaxed) == 0 {
+            return None;
+        }
+        Some(offset)
     }
 
     pub fn loss_permille(&self) -> u16 {
@@ -157,7 +169,8 @@ async fn dispatch_loop(
         };
         match kind {
             DatagramType::Ping => {
-                if let Ok(ping) = parse_ping(&datagram, DatagramType::Ping) {
+                if let Ok(mut ping) = parse_ping(&datagram, DatagramType::Ping) {
+                    ping.responder_time_ns = monotonic_time_ns();
                     let mut encoded = BytesMut::new();
                     if encode_ping(DatagramType::Pong, ping, &mut encoded).is_ok() {
                         let _ = connection.send_datagram(encoded.freeze());
@@ -172,7 +185,13 @@ async fn dispatch_loop(
                         .and_then(|mut pending| pending.remove(&pong.nonce));
                     if let Some((started, tx)) = entry {
                         stats.pongs_received.fetch_add(1, Ordering::Relaxed);
-                        let _ = tx.send(started.elapsed());
+                        let rtt = started.elapsed();
+                        // NTP-tipi ofset: host_now ≈ client_now + offset
+                        let now_client = monotonic_time_ns();
+                        let estimated = pong.responder_time_ns as i64 + (rtt.as_nanos() / 2) as i64
+                            - now_client as i64;
+                        stats.clock_offset_ns.store(estimated, Ordering::Relaxed);
+                        let _ = tx.send(rtt);
                     }
                 }
             }

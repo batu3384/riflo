@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod audio;
 mod channels;
@@ -19,7 +19,7 @@ mod wol;
 
 pub use audio::{AudioPcmCallback, AudioPlayer, AudioSender};
 pub use channels::{ReceivedFrameHeader, read_frame_into, write_encoded_frame, write_frame};
-pub use connection::RifloConnection;
+pub use connection::{RifloConnection, monotonic_time_ns};
 pub use control_plane::{
     EncoderControl, NoopEncoderControl, recv_control_message, send_control_message,
 };

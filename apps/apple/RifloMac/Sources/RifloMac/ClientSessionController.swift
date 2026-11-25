@@ -26,6 +26,23 @@ final class RendererStorage: @unchecked Sendable {
     }
 }
 
+final class LastFramePtsBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pts: UInt64 = 0
+
+    func set(_ value: UInt64) {
+        lock.lock()
+        self.pts = value
+        lock.unlock()
+    }
+
+    func get() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return pts
+    }
+}
+
 final class SessionBox: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: RifloSession?
@@ -59,6 +76,7 @@ final class ClientSessionController {
     var connected = false
     var errorMessage: String?
     var rttText: String?
+    var latencyText: String?
     var cursorX: Double = -1
     var cursorY: Double = -1
     var cursorVisible = false
@@ -76,6 +94,7 @@ final class ClientSessionController {
     private let audioPlayback = AudioPlaybackEngine()
     private var connectThread: Thread?
     private var telemetryTask: Task<Void, Never>?
+    private let lastFramePts = LastFramePtsBox()
     private var stopped = false
 
     init(device: DiscoveredDevice, client: RifloClientHandle) {
@@ -232,6 +251,18 @@ final class ClientSessionController {
                 if let rtt, rtt != nil {
                     self.rttText = String(format: "%.1f ms", Double(rtt) / 1000.0)
                 }
+                let ptsBox = self.lastFramePts
+                let latency: Int64? = await Task.detached(priority: .utility) {
+                    guard let session = box.session,
+                          let offset = session.hostClockOffsetNs() else { return nil }
+                    let pts = ptsBox.get()
+                    guard pts > 0 else { return nil }
+                    let hostNow = Int64(RifloSession.monotonicTimeNs()) + offset
+                    return hostNow - Int64(pts)
+                }.value
+                if let latency {
+                    self.latencyText = String(format: "%.1f ms", max(0.0, Double(latency) / 1_000_000.0))
+                }
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
@@ -300,6 +331,7 @@ final class ClientSessionController {
 
 extension ClientSessionController: DecodeOutput {
     nonisolated func decodeEngine(_ engine: DecodeEngine, didDecode pixelBuffer: CVPixelBuffer, presentationTimeNs: UInt64) {
+        lastFramePts.set(presentationTimeNs)
         rendererStorage.render(pixelBuffer)
     }
 

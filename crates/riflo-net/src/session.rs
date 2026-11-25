@@ -1,5 +1,5 @@
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
 use riflo_core::{AbrConfig, AbrController, CompletedFrame, ReassemblerConfig};
@@ -393,11 +393,5 @@ impl ClientSession {
 }
 
 fn now_ns() -> u64 {
-    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    let nanos = START.get_or_init(Instant::now).elapsed().as_nanos();
-    if nanos > u128::from(u64::MAX) {
-        u64::MAX
-    } else {
-        nanos as u64
-    }
+    crate::monotonic_time_ns()
 }

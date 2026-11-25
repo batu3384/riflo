@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreMedia
 import CoreVideo
+import CRiflo
 import Foundation
 import RifloCore
 import RifloMedia
@@ -281,9 +282,20 @@ extension HostController: EncodeOutput {
             try? session.sendVideo(
                 data: base,
                 length: buffer.count,
-                ptsNs: accessUnit.presentationTimeNs,
+                ptsNs: HostController.wireDomainPts(accessUnit.presentationTimeNs),
                 keyframe: accessUnit.isKeyframe
             )
         }
     }
+    /// Capture pts (mach host-time) wire domainine çevirir: CLOCK_MONOTONIC makine saati.
+    /// İki saat de boot-bazlı monotonik; delta dönüşümü çağrı anındaki scheduling jitter'i kadar hatalı.
+    nonisolated static func wireDomainPts(_ capturePtsNs: UInt64) -> UInt64 {
+        guard capturePtsNs > 0 else { return 0 }
+        let monoNow = riflo_monotonic_time_ns()
+        let uptimeNow = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        let age = uptimeNow &- capturePtsNs
+        if age > monoNow { return monoNow }
+        return monoNow &- age
+    }
+
 }

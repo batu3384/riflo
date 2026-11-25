@@ -165,3 +165,6 @@ int32_t riflo_session_set_file_offer_callback(RifloSession* session, RifloFileOf
 int32_t riflo_session_file_accept(RifloSession* session, uint32_t transfer_id, const char* dest_path);
 int32_t riflo_session_file_reject(RifloSession* session, uint32_t transfer_id);
 int32_t riflo_session_send_file(RifloSession* session, const char* path, RifloFileProgressCallback progress, RifloFileDoneCallback done, void* user_data);
+
+uint64_t riflo_monotonic_time_ns(void);
+int32_t riflo_session_host_clock_offset_ns(RifloSession *session, int64_t *out_offset_ns);

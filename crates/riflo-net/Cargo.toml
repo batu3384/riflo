@@ -18,5 +18,6 @@ thiserror.workspace = true
 ed25519-dalek.workspace = true
 getrandom.workspace = true
 sha2.workspace = true
+libc.workspace = true
 tokio.workspace = true
 
