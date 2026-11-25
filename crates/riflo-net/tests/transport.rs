@@ -510,7 +510,7 @@ async fn telemetry_feedback_loop_drives_abr_and_encoder() {
         let host_conn = host_conn.clone();
         let encoder = Arc::clone(&encoder);
         async move {
-            let (kind, mut send, mut recv) = host_conn.accept_bi_stream().await.expect("accept");
+            let (kind, send, mut recv) = host_conn.accept_bi_stream().await.expect("accept");
             assert_eq!(kind, StreamKind::Control);
             let mut abr = AbrController::new(AbrConfig::default());
             let mut scratch = Vec::new();
