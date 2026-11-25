@@ -8,6 +8,23 @@ import RifloTouch
 import UIKit
 import Network
 
+private final class LastFramePtsBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pts: UInt64 = 0
+
+    func set(_ value: UInt64) {
+        lock.lock()
+        pts = value
+        lock.unlock()
+    }
+
+    func get() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return pts
+    }
+}
+
 /// iOS istemci oturum denetleyicisi — discovery, bağlantı, decode/render zinciri.
 /// Gesture motorundan gelen input event'leri wire formatına çevirip gönderir.
 @MainActor
@@ -18,6 +35,13 @@ public final class ClientSessionController: ObservableObject {
     @Published public private(set) var errorMessage: String?
     @Published public private(set) var decodedFrameCount = 0
     @Published public private(set) var receivedAudioFrames = 0
+    @Published public private(set) var rttText: String?
+    @Published public private(set) var rttMs: Double?
+    @Published public private(set) var latencyText: String?
+    @Published public private(set) var fpsText: String?
+    @Published public private(set) var codecText = "HEVC"
+    @Published public private(set) var connectionKind = "LAN"
+    @Published public private(set) var audioMuted = false
     @Published public var incomingOffer: RifloSession.IncomingFileOffer?
     @Published public private(set) var transferProgressText: String?
     @Published public private(set) var transferActive = false
@@ -50,6 +74,9 @@ public final class ClientSessionController: ObservableObject {
     private let audioPlayback = AudioPlaybackEngine()
     private var lastClipboardText: String?
     private var lastPasteboardChangeCount = 0
+    private var telemetryTask: Task<Void, Never>?
+    private var telemetryLastFrameCount = 0
+    private let lastFramePts = LastFramePtsBox()
     public let metalRenderer: MetalRenderer
 
     public init() throws {
@@ -141,7 +168,14 @@ public final class ClientSessionController: ObservableObject {
     public func connect(to device: DiscoveredDevice) {
         state = .connecting
         errorMessage = nil
+        connectionKind = device.ip == "0.0.0.0" ? "WAN" : "LAN"
+        rttText = nil
+        rttMs = nil
+        latencyText = nil
+        fpsText = nil
+        telemetryLastFrameCount = decodedFrameCount
         audioPlayback.start()
+        audioPlayback.setMuted(audioMuted)
         let decoder = decodeEngine
         let playback = audioPlayback
         Task.detached { [weak self] in
@@ -157,6 +191,9 @@ public final class ClientSessionController: ObservableObject {
                            let videoCodec = VideoCodec(wireValue: codec),
                            let sets = HevcWireFormat.extractParameterSets(data: data, codec: videoCodec) {
                             try? decoder.updateParameterSets(sets)
+                            Task { @MainActor [weak self] in
+                                self?.codecText = videoCodec == .hevc ? "HEVC" : "H.264"
+                            }
                         }
                         if decoder.isReady {
                             decoder.decode(accessUnit: data, presentationTimeNs: pts)
@@ -205,6 +242,7 @@ public final class ClientSessionController: ObservableObject {
                     self?.state = .connected
                     self?.startClipboardPolling()
                     self?.startDisconnectWatch()
+                    self?.startTelemetry()
                 }
             } catch {
                 await MainActor.run {
@@ -250,6 +288,48 @@ public final class ClientSessionController: ObservableObject {
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
+    }
+
+    private func startTelemetry() {
+        telemetryTask?.cancel()
+        telemetryTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                guard let session = self.session, self.state == .connected else {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    continue
+                }
+                let rtt = await Task.detached(priority: .utility) {
+                    session.measureRtt()
+                }.value
+                if let rtt {
+                    let ms = Double(rtt) / 1000.0
+                    self.rttMs = ms
+                    self.rttText = String(format: "%.1f ms", ms)
+                }
+                let ptsBox = self.lastFramePts
+                let latency = await Task.detached(priority: .utility) { () -> Int64? in
+                    guard let offset = session.hostClockOffsetNs() else { return nil }
+                    let pts = ptsBox.get()
+                    guard pts > 0 else { return nil }
+                    let hostNow = Int64(RifloSession.monotonicTimeNs()) + offset
+                    return hostNow - Int64(pts)
+                }.value
+                if let latency {
+                    self.latencyText = String(format: "%.1f ms", max(0.0, Double(latency) / 1_000_000.0))
+                }
+                let frameCount = self.decodedFrameCount
+                let delta = max(0, frameCount - self.telemetryLastFrameCount)
+                self.telemetryLastFrameCount = frameCount
+                self.fpsText = "\(delta * 2) fps"
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+        }
+    }
+
+    public func setAudioMuted(_ muted: Bool) {
+        audioMuted = muted
+        audioPlayback.setMuted(muted)
     }
 
     /// Gelen dosya teklifini kabul et — iOS Documents dizinine indirilir.
@@ -355,6 +435,7 @@ public final class ClientSessionController: ObservableObject {
 
 extension ClientSessionController: DecodeOutput {
     nonisolated public func decodeEngine(_ engine: DecodeEngine, didDecode pixelBuffer: CVPixelBuffer, presentationTimeNs: UInt64) {
+        lastFramePts.set(presentationTimeNs)
         metalRenderer.render(pixelBuffer: pixelBuffer)
         Task { @MainActor [weak self] in
             self?.decodedFrameCount += 1

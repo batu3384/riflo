@@ -54,6 +54,30 @@ public struct SessionView: View {
                     .allowsHitTesting(false)
                 }
             }
+            .overlay(alignment: .topLeading) {
+                if controller.state == .connected {
+                    HStack(spacing: 7) {
+                        Circle()
+                            .fill(networkColor)
+                            .frame(width: 6, height: 6)
+                        Text("ağ \(controller.rttText ?? "—")")
+                        Text("ekran \(controller.latencyText ?? "—")")
+                        if let fps = controller.fpsText {
+                            Text(fps)
+                        }
+                        Text(controller.connectionKind)
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.system(size: 10, design: .monospaced).monospacedDigit())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .padding(.top, 8)
+                    .padding(.leading, 10)
+                    .accessibilityIdentifier("riflo-session-metrics")
+                }
+            }
             .overlay(alignment: .top) {
                 if controller.state != .connected {
                     Text(statusText)
@@ -103,6 +127,15 @@ public struct SessionView: View {
                         }
                         .accessibilityIdentifier("riflo-quality-menu")
                         Button {
+                            controller.setAudioMuted(!controller.audioMuted)
+                        } label: {
+                            Image(systemName: controller.audioMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                .padding(8)
+                                .background(.ultraThinMaterial, in: Circle())
+                        }
+                        .accessibilityLabel(controller.audioMuted ? "Sesi aç" : "Sesi kapat")
+                        .accessibilityIdentifier("riflo-audio-toggle")
+                        Button {
                             showFilePicker = true
                         } label: {
                             Image(systemName: "doc.badge.arrow.up")
@@ -133,6 +166,13 @@ public struct SessionView: View {
                     controller.syncClipboardToHost()
                 }
             }
+    }
+
+    private var networkColor: Color {
+        guard let rtt = controller.rttMs else { return .secondary }
+        if rtt < 40 { return RifloTheme.online }
+        if rtt < 100 { return RifloTheme.warning }
+        return RifloTheme.danger
     }
 
     private var offerPresented: Binding<Bool> {
