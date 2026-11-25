@@ -368,3 +368,22 @@ session kanalını kirletebiliyordu.
 1. QUIC connection migration doğrulaması (spec §8: ağ değişiminde oturum sürdürülür — hiç test edilmedi)
 2. PROTOCOL.md/ARCHITECTURE.md doküman-spec uyum denetimi
 3. Kalan insan blokları: TCC, Windows cihaz, WinUI, notarization, provisioning
+
+---
+
+## Tur: Bağlantı kaybı algılama + yeniden bağlanma (`f02566d`)
+
+**Sorun**: QUIC bağlantısı koptuğunda (ağ değişimi, karşı tarafın kapanması) client tarafında video donuyor ama kullanıcıya hiçbir bilgi verilmiyordu; kopmayı algılayan hiçbir mekanizma yoktu, yeniden bağlanma imkânı da yoktu.
+
+**Çözüm**:
+- `riflo_session_is_closed` FFI export — QUIC conn close durumu
+- macOS: telemetry loop'unda watch → kopmada `disconnected` state, overlay + "Yeniden Bağlan" butonu; `AppState.reconnect` taze oturum açıyor (trusted peer pairing'siz)
+- iOS: `startDisconnectWatch` → kopmada state `.failed`
+
+**Regression doğrulaması**: XCUITest PASS (20.4s) — §6/§7 pairing wire metadata + onay politikası değişikliklerinden sonra discovery→PIN pairing→connect→video→input→ses zincirinin tamamı sağlam. FFI 6/6, E2E PASS, clippy temiz.
+
+**Kalan bilinen boşluklar**:
+- Otomatik reconnect (kullanıcı butona basmadan) — QUIC migration network_change ile conn'i koruyor (altyapı doğrulandı), ama gerçek ağ geçişi senaryosu end-to-end test edilmedi; migration çalışmazsa manuel reconnect yedeği var
+- ABR: riflo-core'da kontrolcü var ama host encode tarafında bitrate/fps gerçekten uygulanıyor mu doğrulanmadı
+- İnsan blokları değişmedi: TCC ekran kaydı izni, Windows cihaz, WinUI (.NET SDK), notarization, iOS provisioning
+
