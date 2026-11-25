@@ -28,8 +28,18 @@ public final class ClientSessionController: ObservableObject {
     public let metalRenderer: MetalRenderer
 
     public init() throws {
-        client = try RifloClientHandle()
-        metalRenderer = try MetalRenderer()
+        do {
+            client = try RifloClientHandle()
+        } catch {
+            print("riflo-ios: client init hatası: \(error)")
+            throw error
+        }
+        do {
+            metalRenderer = try MetalRenderer()
+        } catch {
+            print("riflo-ios: metal init hatası: \(error)")
+            throw error
+        }
     }
 
     public func startDiscovery() {

@@ -26,6 +26,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.riflo.ios
+        CODE_SIGN_ENTITLEMENTS: Support/RifloIOSApp.entitlements
         LIBRARY_SEARCH_PATHS: "$(DERIVED_FILE_DIR)/rustlibs"
         OTHER_LDFLAGS: "-lriflo_ffi -framework SystemConfiguration"
         SWIFT_VERSION: "6.0"

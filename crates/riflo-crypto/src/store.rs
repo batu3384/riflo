@@ -1,6 +1,9 @@
 use std::sync::Mutex;
 
+#[cfg(not(target_os = "ios"))]
 use keyring::Entry;
+#[cfg(target_os = "ios")]
+use keyring_core::Entry;
 use zeroize::Zeroizing;
 
 use crate::{CryptoError, DEVICE_SECRET_KEY_LEN, DeviceIdentity, Result};

@@ -25,6 +25,23 @@ fn runtime() -> &'static Runtime {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn riflo_init() -> i32 {
+    // iOS'ta tek secure store "protected data" — keyring v1 default'u macOS legacy
+    // keychain'idir ve iOS'ta store register edilmez; burada açıkça kurulur.
+    // macOS davranışı değişmez: legacy keychain zaten default feature ile aktif.
+    #[cfg(target_os = "ios")]
+    {
+        use std::sync::Once;
+        static REGISTER: Once = Once::new();
+        REGISTER.call_once(|| {
+            match apple_native_keyring_store::protected::Store::new() {
+                Ok(store) => {
+                    keyring_core::set_default_store(store);
+                    eprintln!("riflo-ffi: ios keyring store registered");
+                }
+                Err(err) => eprintln!("riflo-ffi: protected store creation failed: {err}"),
+            }
+        });
+    }
     let _ = runtime();
     0
 }
@@ -204,7 +221,13 @@ fn identity() -> Option<DeviceIdentity> {
         return store.load_or_create().ok();
     }
     let store = KeyringIdentityStore::new("ai.riflo", account).ok()?;
-    store.load_or_create().ok()
+    match store.load_or_create() {
+        Ok(id) => Some(id),
+        Err(err) => {
+            eprintln!("riflo-ffi: keyring load_or_create failed: {err}");
+            None
+        }
+    }
 }
 
 fn endpoint_with_identity() -> Option<(
@@ -213,7 +236,13 @@ fn endpoint_with_identity() -> Option<(
     Arc<riflo_net::PairingState>,
     DeviceIdentity,
 )> {
-    let identity = identity()?;
+    let identity = match identity() {
+        Some(id) => id,
+        None => {
+            eprintln!("riflo-ffi: identity() failed — keychain erişimi?");
+            return None;
+        }
+    };
     let trusted = Arc::new(TrustedPeers::new());
     let pairing = Arc::new(riflo_net::PairingState::new());
     let policy: Arc<dyn TrustPolicy> = Arc::new({
@@ -224,7 +253,13 @@ fn endpoint_with_identity() -> Option<(
         }
     });
     let config = EndpointConfig::new(identity.clone(), NetworkMode::Internet, policy);
-    let endpoint = runtime().block_on(RifloEndpoint::bind(config)).ok()?;
+    let endpoint = match runtime().block_on(RifloEndpoint::bind(config)) {
+        Ok(ep) => ep,
+        Err(err) => {
+            eprintln!("riflo-ffi: endpoint bind failed: {err}");
+            return None;
+        }
+    };
     Some((endpoint, trusted, pairing, identity))
 }
 

@@ -35,7 +35,9 @@ struct RootView: View {
             do {
                 controller = try ClientSessionController()
             } catch {
-                initError = error.localizedDescription
+                // String(describing:) CustomStringConvertible üzerinden case adını verir —
+                // localizedDescription NSError bridge'e düşer ve sadece ordinal gösterir
+                initError = String(describing: error)
             }
         }
     }

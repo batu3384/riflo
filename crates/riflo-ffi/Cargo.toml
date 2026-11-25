@@ -11,6 +11,8 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
 bytes.workspace = true
+keyring-core = "1"
+apple-native-keyring-store = { version = "1", features = ["protected"] }
 riflo-core = { path = "../riflo-core" }
 riflo-input = { path = "../riflo-input" }
 riflo-crypto = { path = "../riflo-crypto" }

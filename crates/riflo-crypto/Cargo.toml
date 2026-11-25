@@ -9,6 +9,7 @@ description = "Riflo device identity, secure key storage, pairing primitives"
 [dependencies]
 ed25519-dalek.workspace = true
 keyring.workspace = true
+keyring-core = "1"
 getrandom.workspace = true
 subtle.workspace = true
 thiserror.workspace = true

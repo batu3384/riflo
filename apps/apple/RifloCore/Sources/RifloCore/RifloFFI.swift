@@ -20,6 +20,19 @@ public enum RifloError: Error, Sendable {
     }
 }
 
+extension RifloError: CustomStringConvertible {
+    public var description: String {
+        switch self {
+        case .invalidArgument: return "invalidArgument"
+        case .internalError: return "internalError"
+        case .networkError: return "networkError"
+        case .closed: return "closed"
+        case .unknown(let code): return "unknown(\(code))"
+        case .operationFailed(let msg): return "operationFailed(\(msg))"
+        }
+    }
+}
+
 func require(_ status: Int32) throws {
     if status != 0 { throw RifloError(status: status) }
 }
