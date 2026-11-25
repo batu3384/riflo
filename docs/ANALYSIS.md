@@ -324,3 +324,23 @@ PIN tasarımında re-pair zaten reddedildiği için pratik etki sınırlı.
 3. Host oturum göstergesi belirsiz
 
 **Doğrulama matrisi:** workspace 102/102 (21 suite), FFI 5/5, E2E PASS, clippy temiz.
+
+
+## Tur kapanışı — trusted peer metadata (944f0fe)
+
+**Tamamlanan:** SECURITY.md §6 kayıt alanlarının tamamı — pubkey, cihaz adı, pairing zamanı,
+son kullanım, iptal durumu.
+- crypto HashMap+PeerMetadata, geriye uyumlu persist formatı, revoked filtreleme
+- pairing wire'a çift yönlü isim taşıma (geriye uyumlu trailing format)
+- session kurulumunda touch (son kullanım), FFI set_device_name + metadata'lı listeleme
+- macOS UI'da cihaz adı + son kullanım gösterimi
+
+**Doğrulama matrisi:** workspace 103/103, FFI 5/5 (çift yönlü isim assert'leri),
+E2E PASS, clippy temiz.
+
+**Spec §6 TAMAMLANDI.** Sonraki: §7 yetkilendirme politikaları —
+1. her bağlantıda kullanıcı onayı politikası (auto-accept zaten var)
+2. yalnızca yerel ağ kısıtı (NetworkMode var ama politika bağlı değil)
+3. uzak oturum bitince ekran kilitleme (macOS host)
+4. acil kesme kısayolu — tüm aktif oturumları sonlandır
+5. host oturum göstergesi (menü bar'da aktif oturum sinyali)
