@@ -352,3 +352,235 @@ async fn datagram_dispatcher_routes_video_and_ping_without_interference() {
     host_dispatch.shutdown();
     client_dispatch.shutdown();
 }
+
+#[tokio::test]
+async fn media_loopback_end_to_end() {
+    use riflo_core::ReassemblerConfig;
+    use riflo_net::{
+        DatagramDispatcher, MediaReceiver, MediaSender, recv_control_message, send_control_message,
+    };
+    use riflo_protocol::{ControlMessage, StreamKind};
+    use tokio::sync::mpsc;
+
+    let pair = endpoint_pair().await;
+    let accept_host = pair.host.clone();
+    let accept_task = tokio::spawn(async move { accept_host.accept().await });
+    let client_conn = pair
+        .client
+        .connect(&pair.host_peer)
+        .await
+        .expect("connect client");
+    let host_conn = accept_task
+        .await
+        .expect("accept join")
+        .expect("accept host connection");
+
+    let (client_video_tx, mut client_video_rx) = mpsc::channel(256);
+    let (client_audio_tx, _audio_rx) = mpsc::channel(64);
+    let client_dispatch =
+        DatagramDispatcher::start(client_conn.clone(), client_video_tx, client_audio_tx);
+    let (host_video_tx, _hv) = mpsc::channel(64);
+    let (host_audio_tx, _ha) = mpsc::channel(64);
+    let host_dispatch = DatagramDispatcher::start(host_conn.clone(), host_video_tx, host_audio_tx);
+
+    let control_task = tokio::spawn({
+        let host_conn = host_conn.clone();
+        async move {
+            let (kind, mut send, mut recv) = host_conn.accept_bi_stream().await.expect("accept");
+            assert_eq!(kind, StreamKind::Control);
+            let mut scratch = Vec::new();
+            let message = recv_control_message(&mut recv, &mut scratch)
+                .await
+                .expect("recv control");
+            send_control_message(&mut send, &message)
+                .await
+                .expect("echo control");
+        }
+    });
+
+    let (mut control_send, mut control_recv) = client_conn
+        .open_bi_stream(StreamKind::Control)
+        .await
+        .expect("open control");
+    send_control_message(
+        &mut control_send,
+        &ControlMessage::RequestKeyframe { stream_id: 0 },
+    )
+    .await
+    .expect("send keyframe request");
+    let mut scratch = Vec::new();
+    let echoed = recv_control_message(&mut control_recv, &mut scratch)
+        .await
+        .expect("recv echo");
+    assert_eq!(echoed, ControlMessage::RequestKeyframe { stream_id: 0 });
+    control_task.await.expect("control task");
+
+    let stride = 1100;
+    let mut sender = MediaSender::new(stride).expect("sender");
+    let source: Vec<u8> = (0..9200_u32).map(|i| (i % 233) as u8).collect();
+    let fragments = sender
+        .send_frame(
+            &host_conn,
+            &source,
+            123_456,
+            riflo_protocol::Codec::Hevc,
+            0,
+            true,
+        )
+        .expect("send frame");
+    assert!(fragments > 1);
+
+    let mut receiver = MediaReceiver::new(ReassemblerConfig {
+        fragment_stride: stride,
+        ..ReassemblerConfig::default()
+    });
+    let mut completed = None;
+    timeout(Duration::from_secs(5), async {
+        while completed.is_none() {
+            let datagram = client_video_rx.recv().await.expect("channel open");
+            if let Some(slot) = receiver
+                .process_datagram(&datagram, 1_000_000)
+                .expect("process")
+            {
+                completed = Some(slot);
+            }
+        }
+    })
+    .await
+    .expect("receive timeout");
+    let slot = completed.expect("completed");
+    let meta = receiver.completed_frame(slot).expect("meta");
+    assert_eq!(meta.len, source.len());
+    assert!(meta.keyframe);
+    assert_eq!(receiver.frame_bytes(slot).expect("bytes"), &source[..]);
+    receiver.release_slot(slot).expect("release");
+
+    host_dispatch.shutdown();
+    client_dispatch.shutdown();
+}
+
+#[tokio::test]
+async fn telemetry_feedback_loop_drives_abr_and_encoder() {
+    use riflo_core::{AbrConfig, AbrController};
+    use riflo_net::{
+        DatagramDispatcher, EncoderControl, TelemetryReporter, apply_control_message,
+        apply_telemetry, recv_control_message, report_once, send_control_message,
+    };
+    use riflo_protocol::{ControlMessage, StreamKind, TelemetrySnapshot};
+    use std::sync::Mutex;
+    use tokio::sync::mpsc;
+
+    struct MockEncoder {
+        bitrate: Mutex<u32>,
+        fps: Mutex<u16>,
+        keyframes: Mutex<u32>,
+    }
+    impl EncoderControl for MockEncoder {
+        fn set_target_bitrate(&self, bitrate: u32) {
+            *self.bitrate.lock().expect("lock") = bitrate;
+        }
+        fn set_target_fps(&self, fps: u16) {
+            *self.fps.lock().expect("lock") = fps;
+        }
+        fn request_keyframe(&self) {
+            *self.keyframes.lock().expect("lock") += 1;
+        }
+    }
+
+    let pair = endpoint_pair().await;
+    let accept_host = pair.host.clone();
+    let accept_task = tokio::spawn(async move { accept_host.accept().await });
+    let client_conn = pair.client.connect(&pair.host_peer).await.expect("connect");
+    let host_conn = accept_task.await.expect("accept join").expect("accept");
+
+    let encoder = Arc::new(MockEncoder {
+        bitrate: Mutex::new(8_000_000),
+        fps: Mutex::new(120),
+        keyframes: Mutex::new(0),
+    });
+
+    let (cv, _cv2) = mpsc::channel(64);
+    let (ca, _ca2) = mpsc::channel(64);
+    let client_dispatch = DatagramDispatcher::start(client_conn.clone(), cv, ca);
+    let (hv, _hv2) = mpsc::channel(64);
+    let (ha, _ha2) = mpsc::channel(64);
+    let _host_dispatch = DatagramDispatcher::start(host_conn.clone(), hv, ha);
+
+    let host_task = tokio::spawn({
+        let host_conn = host_conn.clone();
+        let encoder = Arc::clone(&encoder);
+        async move {
+            let (kind, mut send, mut recv) = host_conn.accept_bi_stream().await.expect("accept");
+            assert_eq!(kind, StreamKind::Control);
+            let mut abr = AbrController::new(AbrConfig::default());
+            let mut scratch = Vec::new();
+            let start_bitrate = abr.decision().target_bitrate;
+            let mut elapsed = Duration::from_millis(150);
+            let _ = &mut elapsed;
+            drop(send);
+            let message = recv_control_message(&mut recv, &mut scratch)
+                .await
+                .expect("recv telemetry");
+            if let ControlMessage::Telemetry(snapshot) = message {
+                assert!(snapshot.rtt_us.is_some(), "rtt must be really measured");
+                let encoder_trait: Arc<dyn EncoderControl> = encoder.clone();
+                let decision = apply_telemetry(
+                    &snapshot,
+                    &mut abr,
+                    &encoder_trait,
+                    Duration::from_millis(150),
+                );
+                (decision.target_bitrate, start_bitrate)
+            } else {
+                panic!("expected telemetry");
+            }
+        }
+    });
+
+    let (mut control_send, _control_recv) = client_conn
+        .open_bi_stream(StreamKind::Control)
+        .await
+        .expect("open control");
+    let mut reporter = TelemetryReporter::new();
+    let snapshot = report_once(
+        &mut reporter,
+        &client_dispatch,
+        &mut control_send,
+        Duration::from_secs(3),
+    )
+    .await
+    .expect("report");
+    assert!(snapshot.rtt_us.is_some(), "measured rtt present");
+    assert_eq!(snapshot.loss_permille, Some(0));
+
+    let (final_bitrate, start_bitrate) = host_task.await.expect("host task");
+    assert!(
+        final_bitrate >= start_bitrate,
+        "clean network must not decrease bitrate"
+    );
+
+    let lossy = TelemetrySnapshot {
+        rtt_us: Some(20_000),
+        jitter_us: Some(2_000),
+        loss_permille: Some(80),
+        ..TelemetrySnapshot::default()
+    };
+    let encoder_trait: Arc<dyn EncoderControl> = encoder.clone();
+    let mut abr = AbrController::new(AbrConfig::default());
+    let before = abr.decision().target_bitrate;
+    let decision = apply_telemetry(&lossy, &mut abr, &encoder_trait, Duration::from_millis(150));
+    assert!(decision.target_bitrate < before);
+    assert_eq!(
+        *encoder.bitrate.lock().expect("lock"),
+        decision.target_bitrate,
+        "mock encoder must receive abr bitrate"
+    );
+
+    assert!(apply_control_message(
+        &ControlMessage::RequestKeyframe { stream_id: 0 },
+        &encoder_trait
+    ));
+    assert_eq!(*encoder.keyframes.lock().expect("lock"), 1);
+
+    client_dispatch.shutdown();
+}

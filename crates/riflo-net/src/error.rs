@@ -1,3 +1,4 @@
+use riflo_core::CoreError;
 use riflo_crypto::CryptoError;
 use riflo_protocol::ProtocolError;
 use thiserror::Error;
@@ -10,6 +11,8 @@ pub enum NetError {
     Protocol(#[from] ProtocolError),
     #[error(transparent)]
     Crypto(#[from] CryptoError),
+    #[error(transparent)]
+    Core(#[from] CoreError),
     #[error("endpoint closed")]
     EndpointClosed,
     #[error("peer {0} is not trusted")]

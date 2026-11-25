@@ -2,22 +2,30 @@
 
 mod channels;
 mod connection;
+mod control_plane;
 mod discovery;
 mod dispatch;
 mod endpoint;
 mod error;
+mod media;
 mod peer;
+mod telemetry;
 mod trust;
 mod wol;
 
 pub use channels::{ReceivedFrameHeader, read_frame_into, write_encoded_frame, write_frame};
 pub use connection::RifloConnection;
+pub use control_plane::{
+    EncoderControl, NoopEncoderControl, recv_control_message, send_control_message,
+};
 pub use discovery::{
     MDNS_SERVICE_TYPE, MdnsAdvertiser, MdnsBrowser, MdnsPorts, parse_resolved_service,
 };
 pub use dispatch::{DatagramDispatcher, DispatchStats};
 pub use endpoint::{CONNECTION_CLOSE_AUTH_FAILURE, EndpointConfig, NetworkMode, RifloEndpoint};
 pub use error::{NetError, Result};
+pub use media::{MediaReceiver, MediaSender};
 pub use peer::{DiscoveredPeer, PEER_ID_LEN, PeerId};
+pub use telemetry::{TelemetryReporter, apply_control_message, apply_telemetry, report_once};
 pub use trust::TrustPolicy;
 pub use wol::{WOL_DEFAULT_PORT, WOL_PACKET_LEN, magic_packet, send_wake_on_lan};

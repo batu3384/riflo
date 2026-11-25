@@ -2827,6 +2827,7 @@ dependencies = [
  "bytes",
  "iroh",
  "mdns-sd",
+ "riflo-core",
  "riflo-crypto",
  "riflo-protocol",
  "thiserror 2.0.21",

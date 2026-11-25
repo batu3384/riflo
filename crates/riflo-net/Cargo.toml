@@ -10,6 +10,7 @@ description = "Riflo QUIC transport, LAN discovery, NAT traversal and Wake-on-LA
 bytes.workspace = true
 iroh.workspace = true
 mdns-sd.workspace = true
+riflo-core = { path = "../riflo-core" }
 riflo-crypto = { path = "../riflo-crypto" }
 riflo-protocol = { path = "../riflo-protocol" }
 thiserror.workspace = true

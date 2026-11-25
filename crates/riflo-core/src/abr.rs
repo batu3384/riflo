@@ -150,3 +150,42 @@ fn classify(measurement: AbrMeasurement, config: AbrConfig) -> CongestionSignal 
         (false, false) => CongestionSignal::None,
     }
 }
+
+pub struct RttJitterTracker {
+    jitter_us: f64,
+    previous_rtt_us: Option<u32>,
+    sample_count: u32,
+}
+
+impl Default for RttJitterTracker {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RttJitterTracker {
+    pub const fn new() -> Self {
+        Self {
+            jitter_us: 0.0,
+            previous_rtt_us: None,
+            sample_count: 0,
+        }
+    }
+
+    pub fn record(&mut self, rtt_us: u32) {
+        if let Some(previous) = self.previous_rtt_us {
+            let deviation = (i64::from(rtt_us) - i64::from(previous)).abs() as f64;
+            self.jitter_us += (deviation - self.jitter_us) / 16.0;
+        }
+        self.previous_rtt_us = Some(rtt_us);
+        self.sample_count = self.sample_count.saturating_add(1);
+    }
+
+    pub fn jitter_us(&self) -> Option<u32> {
+        if self.sample_count >= 2 {
+            Some(self.jitter_us.round() as u32)
+        } else {
+            None
+        }
+    }
+}

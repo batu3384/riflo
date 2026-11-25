@@ -142,7 +142,11 @@ pub fn encode_input_payload(message: &InputMessage) -> Result<Vec<u8>, ProtocolE
             rgba,
         } => {
             let expected = usize::from(*width) * usize::from(*height) * 4;
-            if *width == 0 || *height == 0 || rgba.len() != expected || rgba.len() > MAX_CURSOR_BITMAP_BYTES {
+            if *width == 0
+                || *height == 0
+                || rgba.len() != expected
+                || rgba.len() > MAX_CURSOR_BITMAP_BYTES
+            {
                 return Err(ProtocolError::MalformedInputPayload);
             }
             out.put_u64(*hash);
@@ -228,21 +232,33 @@ pub fn decode_input_message(
                 return Err(ProtocolError::MalformedInputPayload);
             }
             Ok(InputMessage::CursorShapeRef {
-                hash: u64::from_be_bytes(payload.try_into().map_err(|_| ProtocolError::MalformedInputPayload)?),
+                hash: u64::from_be_bytes(
+                    payload
+                        .try_into()
+                        .map_err(|_| ProtocolError::MalformedInputPayload)?,
+                ),
             })
         }
         CURSOR_BITMAP => {
             if payload.len() < 16 {
                 return Err(ProtocolError::MalformedInputPayload);
             }
-            let hash = u64::from_be_bytes(payload[0..8].try_into().map_err(|_| ProtocolError::MalformedInputPayload)?);
+            let hash = u64::from_be_bytes(
+                payload[0..8]
+                    .try_into()
+                    .map_err(|_| ProtocolError::MalformedInputPayload)?,
+            );
             let hotspot_x = i16::from_be_bytes([payload[8], payload[9]]);
             let hotspot_y = i16::from_be_bytes([payload[10], payload[11]]);
             let width = u16::from_be_bytes([payload[12], payload[13]]);
             let height = u16::from_be_bytes([payload[14], payload[15]]);
             let rgba = &payload[16..];
             let expected = usize::from(width) * usize::from(height) * 4;
-            if width == 0 || height == 0 || rgba.len() != expected || rgba.len() > MAX_CURSOR_BITMAP_BYTES {
+            if width == 0
+                || height == 0
+                || rgba.len() != expected
+                || rgba.len() > MAX_CURSOR_BITMAP_BYTES
+            {
                 return Err(ProtocolError::MalformedInputPayload);
             }
             Ok(InputMessage::CursorBitmap {
@@ -267,10 +283,7 @@ pub fn decode_input_message(
     }
 }
 
-pub fn encode_input_frame(
-    message: &InputMessage,
-    out: &mut BytesMut,
-) -> Result<(), ProtocolError> {
+pub fn encode_input_frame(message: &InputMessage, out: &mut BytesMut) -> Result<(), ProtocolError> {
     let payload = encode_input_payload(message)?;
     crate::encode_frame(message.message_type(), 0, &payload, out)
 }
@@ -287,10 +300,7 @@ mod tests {
             action: KeyAction::Down,
         };
         let payload = encode_input_payload(&message).expect("encode");
-        assert_eq!(
-            decode_input_message(INPUT_KEY, &payload),
-            Ok(message)
-        );
+        assert_eq!(decode_input_message(INPUT_KEY, &payload), Ok(message));
     }
 
     #[test]
