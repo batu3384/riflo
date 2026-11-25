@@ -6,13 +6,31 @@ use windows::Win32::Media::MediaFoundation::{
     IMFMediaType, IMFSample, IMFTransform, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
     MF_VERSION, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video,
     MFStartup, MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG, MFT_OUTPUT_DATA_BUFFER,
-    MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_HEVC, MFVideoFormat_NV12,
+    MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
 };
 
 use crate::wire::length_prefixed_to_annexb;
 use crate::{HostError, Result};
 
 const DECODE_OUTPUT_BUFFER_SIZE: u32 = 16 * 1024 * 1024;
+
+/// Decoder codec seçimi — wire codec değerleriyle uyumlu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecodeCodec {
+    Hevc,
+    H264,
+}
+
+impl DecodeCodec {
+    /// riflo-protocol wire codec değeri: Hevc=1, H264=3
+    pub fn from_wire(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::Hevc),
+            3 => Some(Self::H264),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodedFrame {
@@ -30,11 +48,19 @@ pub struct MftDecoder {
 
 impl MftDecoder {
     pub fn new() -> Result<Self> {
+        Self::with_codec(DecodeCodec::Hevc)
+    }
+
+    pub fn with_codec(codec: DecodeCodec) -> Result<Self> {
         unsafe {
             MFStartup(MF_VERSION, 0).map_err(|err| HostError::DeviceCreation(err.message()))?;
+            let input_subtype = match codec {
+                DecodeCodec::Hevc => MFVideoFormat_HEVC,
+                DecodeCodec::H264 => MFVideoFormat_H264,
+            };
             let input_info = MFT_REGISTER_TYPE_INFO {
                 guidMajorType: MFMediaType_Video,
-                guidSubtype: MFVideoFormat_HEVC,
+                guidSubtype: input_subtype,
             };
             let output_info = MFT_REGISTER_TYPE_INFO {
                 guidMajorType: MFMediaType_Video,
@@ -54,7 +80,7 @@ impl MftDecoder {
             )
             .map_err(|err| HostError::DeviceCreation(err.message()))?;
             if activates.is_null() || count == 0 {
-                return Err(HostError::InvalidConfig("no HEVC decoder MFT available"));
+                return Err(HostError::InvalidConfig("no decoder MFT available for codec"));
             }
             let activates_slice = std::slice::from_raw_parts_mut(activates, count as usize);
             let mut last_error = String::from("no decoder activation succeeded");
@@ -63,7 +89,7 @@ impl MftDecoder {
                 let Some(activate) = activate.take() else {
                     continue;
                 };
-                match Self::try_activate(&activate) {
+                match Self::try_activate(&activate, input_subtype) {
                     Ok(decoder) => {
                         built = Some(decoder);
                         break;
@@ -79,12 +105,13 @@ impl MftDecoder {
 
     unsafe fn try_activate(
         activate: &windows::Win32::Media::MediaFoundation::IMFActivate,
+        input_subtype: windows::core::GUID,
     ) -> Result<Self> {
         unsafe {
             let transform: IMFTransform = activate
                 .ActivateObject()
                 .map_err(|err| HostError::DeviceCreation(err.message()))?;
-            let input_type = make_decode_type(MFVideoFormat_HEVC)?;
+            let input_type = make_decode_type(input_subtype)?;
             transform
                 .SetInputType(0, &input_type, 0)
                 .map_err(|err| HostError::DeviceCreation(err.message()))?;

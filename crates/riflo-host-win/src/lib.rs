@@ -20,7 +20,7 @@ pub mod wire;
 #[cfg(windows)]
 pub use capture::{AcquiredFrame, DxgiCapture, DxgiFrameInfo};
 #[cfg(windows)]
-pub use decode::{DecodedFrame, MftDecoder};
+pub use decode::{DecodeCodec, DecodedFrame, MftDecoder};
 #[cfg(windows)]
 pub use encode::{EncodedOutput, EncoderConfig, MftEncoder};
 #[cfg(windows)]

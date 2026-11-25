@@ -55,11 +55,18 @@ public final class ClientSessionController: ObservableObject {
             do {
                 let session = try self?.client.connect(
                     to: device,
-                    onFrame: { _, _, buffer in
+                    onFrame: { pts, codec, keyframe, buffer in
                         guard let base = buffer.baseAddress, buffer.count > 0 else { return }
                         let data = Data(bytes: base, count: buffer.count)
+                        // keyframe'de parametre setlerini wire'dan çıkarıp decoder'ı kur —
+                        // bu olmadan decoder hiç hazır olmaz
+                        if keyframe,
+                           let videoCodec = VideoCodec(wireValue: codec),
+                           let sets = HevcWireFormat.extractParameterSets(data: data, codec: videoCodec) {
+                            try? decoder.updateParameterSets(sets)
+                        }
                         if decoder.isReady {
-                            decoder.decode(accessUnit: data, presentationTimeNs: 0)
+                            decoder.decode(accessUnit: data, presentationTimeNs: pts)
                         }
                     },
                     onCursor: { _ in },
