@@ -465,3 +465,25 @@ Ajan-işlenebilir envanter tamamlandı. Kalan doğrulamalar fiziksel donanım
 gerektirir: gerçek WAN (iki ağ), fiziksel migration, TCC ilk-çalıştırma
 izinleri, Windows cihaz+WinUI, notarization, iOS provisioning, QR kamera
 ve WoL runtime (gerçek uyuyan cihaz).
+
+### UI v3 + dağıtım paketleme bulguları (2026)
+
+**Çözülen:** `open` ile açılan bundle'da pencere hiç oluşmuyordu (!cgsConnection).
+İki ayrı kök neden bulundu ve düzeltildi:
+1. Keychain I/O startup'ta ana thread'i blokluyordu — kimlik/keşif yüklemesi
+   Task.detached'a taşındı, pencere prompt beklenmeden açılıyor.
+2. Asıl büyük neden: binary libriflo_ffi.dylib'i mutlak build yoluyla
+   (~/Documents altında) linkliyordu — LaunchServices ile açılınca TCC
+   Documents koruması dyld'nin open() çağrısını blokluyordu. Çözüm:
+   scripts/package-macos-app.sh dylib'i Contents/Frameworks'a gömüyor,
+   @rpath + @executable_path/../Frameworks ile çözümleniyor.
+
+**Açık sorun — release profili dylib'i bozuk:** target/release altında üretilen
+libriflo_ffi.dylib dlopen'da "mis-aligned LINKEDIT string pool" hatası veriyor —
+orijinal konumunda bile. Hiçbir test release'i yüklemediği için yakalanmamıştı.
+strip=symbols → debuginfo denemesi çözmedi; sonraki şüpheli lto=thin+cdylib
+mach-o üretimi (bilinen rustc linker bug sınıfı). Geçici çözüm: dist bundle
+debug profiliyle paketleniyor (proven loadable). Kalıcı çözüm gerekli:
+lto varyasyonlarının izole testi veya rustc bug raporu. Not: install_name_tool
+-id ile dylib'e dokunmak gereksiz — @rpath çözümü id'ye bakmaz ve dokunma
+LINKEDIT'i bozabiliyor.
