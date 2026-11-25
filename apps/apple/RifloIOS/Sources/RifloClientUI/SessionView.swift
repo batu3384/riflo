@@ -89,7 +89,7 @@ public struct SessionView: View {
             }
             .overlay(alignment: .topTrailing) {
                 if controller.state == .connected {
-                    HStack(spacing: 8) {
+                    VStack(spacing: 8) {
                         if let progress = controller.transferProgressText {
                             Text(progress)
                                 .font(.caption2)
