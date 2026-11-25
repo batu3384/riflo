@@ -1,5 +1,6 @@
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Media::MediaFoundation::{
+    CODECAPI_AVLowLatencyMode, CODECAPI_AVEncMPVDefaultBPictureCount, ICodecAPI,
     IMFActivate, IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform, MF_MT_AVG_BITRATE,
     MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
     MF_VERSION, MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
@@ -28,7 +29,6 @@ pub struct EncodedOutput {
     pub timestamp_hns: i64,
 }
 
-// shortcut: ICodecAPI düşük gecikme/B-kare kontrolleri henüz bağlı değil, WinUI istemci entegrasyonunda eklenecek
 pub struct MftEncoder {
     transform: IMFTransform,
     output_sample: IMFSample,
@@ -89,6 +89,16 @@ impl MftEncoder {
             let transform: IMFTransform = activate
                 .ActivateObject()
                 .map_err(|err| HostError::DeviceCreation(err.message()))?;
+            // düşük gecikme: B-kare yok + low-latency mode — remote desktop için gecikme kritik;
+            // ICodecAPI tüm MFT'lerde yok (yazılım encoder'larda var, donanım vendor'a bağlı) —
+            // başarısız olursa sessizce devam: varsayılan profil de çalışır
+            if let Ok(codec_api) = transform.cast::<ICodecAPI>() {
+                use windows::Win32::System::Variant::VARIANT;
+                let low_latency = VARIANT::from(true);
+                let _ = codec_api.SetValue(&CODECAPI_AVLowLatencyMode, &low_latency);
+                let no_bframes = VARIANT::from(0_i32);
+                let _ = codec_api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &no_bframes);
+            }
             let output_type = make_video_type(true, config)?;
             transform
                 .SetOutputType(0, &output_type, 0)
