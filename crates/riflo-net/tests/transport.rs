@@ -464,7 +464,7 @@ async fn telemetry_feedback_loop_drives_abr_and_encoder() {
     use riflo_core::{AbrConfig, AbrController};
     use riflo_net::{
         DatagramDispatcher, EncoderControl, TelemetryReporter, apply_control_message,
-        apply_telemetry, recv_control_message, report_once, send_control_message,
+        apply_telemetry, recv_control_message, report_once,
     };
     use riflo_protocol::{ControlMessage, StreamKind, TelemetrySnapshot};
     use std::sync::Mutex;
