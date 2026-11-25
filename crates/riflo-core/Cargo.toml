@@ -1,0 +1,12 @@
+[package]
+name = "riflo-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Riflo session state machine, ABR, fragmentation/reassembly and cursor cache"
+
+[dependencies]
+bytes.workspace = true
+riflo-protocol = { path = "../riflo-protocol" }
+thiserror.workspace = true
