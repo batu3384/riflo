@@ -39,6 +39,21 @@ public struct SessionView: View {
                 }
                 .padding(.bottom, 8)
             }
+            .overlay {
+                if controller.cursorVisible {
+                    GeometryReader { geometry in
+                        Image(systemName: "arrow.up.left.circle.fill")
+                            .foregroundStyle(.white)
+                            .shadow(radius: 2)
+                            .accessibilityIdentifier("riflo-remote-cursor")
+                            .position(
+                                x: controller.cursorX * geometry.size.width,
+                                y: controller.cursorY * geometry.size.height
+                            )
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
             .overlay(alignment: .top) {
                 if controller.state != .connected {
                     Text(statusText)

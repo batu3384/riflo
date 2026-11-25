@@ -89,5 +89,10 @@ final class RifloIOSAppUITests: XCTestCase {
         let transferProgress = app.staticTexts["riflo-transfer-progress"]
         XCTAssertTrue(transferProgress.waitForExistence(timeout: 8), "transfer progress görünmedi — dosya alımı başlamadı")
 
+        // 9) cross-device imleç — harness periyodik cursor pozisyonu gönderiyor;
+        // overlay render edilmeli
+        let cursor = app.images["riflo-remote-cursor"]
+        XCTAssertTrue(cursor.waitForExistence(timeout: 8), "host imleci render edilmedi — cross-device cursor çalışmıyor")
+
     }
 }

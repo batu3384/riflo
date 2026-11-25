@@ -198,6 +198,18 @@ func advertiseOnlyMain() {
                 Thread.detachNewThread {
                     streamSyntheticVideo(session: session)
                 }
+                // cross-device cursor doğrulaması: periyodik imleç pozisyonu —
+                // XCUITest overlay'in görünmesini assert eder
+                Thread.detachNewThread {
+                    var angle = 0.0
+                    while true {
+                        angle += 0.1
+                        let x = Int32(32768 + 20000 * cos(angle))
+                        let y = Int32(32768 + 20000 * sin(angle))
+                        try? session.sendCursorPosition(x: x, y: y)
+                        Thread.sleep(forTimeInterval: 0.1)
+                    }
+                }
                 // cross-device file transfer doğrulaması: küçük test dosyası client'a
                 // teklif edilir; XCUITest alert'i kabul edip progress badge'ini assert eder
                 Thread.detachNewThread {

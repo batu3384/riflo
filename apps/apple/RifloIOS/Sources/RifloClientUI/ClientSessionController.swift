@@ -19,6 +19,9 @@ public final class ClientSessionController: ObservableObject {
     @Published public var incomingOffer: RifloSession.IncomingFileOffer?
     @Published public private(set) var transferProgressText: String?
     @Published public private(set) var transferActive = false
+    @Published public private(set) var cursorX: Double = -1
+    @Published public private(set) var cursorY: Double = -1
+    @Published public private(set) var cursorVisible = false
     @Published public var quality: UInt8 = 1 {
         didSet {
             let value = quality
@@ -100,7 +103,16 @@ public final class ClientSessionController: ObservableObject {
                             decoder.decode(accessUnit: data, presentationTimeNs: pts)
                         }
                     },
-                    onCursor: { _ in },
+                    onCursor: { event in
+                        // host imleç pozisyonu — 0-65535 normalize, UI ölçekler
+                        if case .cursorPosition(let x, let y) = event {
+                            Task { @MainActor [weak self] in
+                                self?.cursorX = Double(x) / 65535.0
+                                self?.cursorY = Double(y) / 65535.0
+                                self?.cursorVisible = true
+                            }
+                        }
+                    },
                     onClipboard: { text in
                         // host'tan gelen metin panoya uygulanır; lastClipboardText'e yazılması
                         // polling döngüsünün aynı metni host'a geri göndermesini engeller
