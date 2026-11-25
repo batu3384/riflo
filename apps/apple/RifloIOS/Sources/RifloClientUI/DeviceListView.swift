@@ -159,12 +159,29 @@ private struct TrustedPeersSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 ForEach(controller.trustedPeers) { peer in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(peer.name.isEmpty ? "İsimsiz cihaz" : peer.name)
-                            .font(.subheadline)
-                        Text(String(peer.id.prefix(16)) + "…")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(peer.name.isEmpty ? "İsimsiz cihaz" : peer.name)
+                                .font(.subheadline)
+                            Text(String(peer.id.prefix(16)) + "…")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        // §12 WoL — önbellekte MAC varsa uyandırma sunulur
+                        if RifloHostHandle.cachedWolMac(peerId: peer.id) != nil {
+                            Button {
+                                if let macHex = RifloHostHandle.cachedWolMac(peerId: peer.id),
+                                   let broadcast = RifloHostHandle.lanBroadcastIpv4() {
+                                    try? RifloHostHandle.sendWakeOnLan(macHex: macHex, broadcastIpv4: broadcast)
+                                }
+                            } label: {
+                                Image(systemName: "bolt.fill")
+                                    .foregroundStyle(.yellow)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Uyandır")
+                        }
                     }
                 }
                 .onDelete { indexSet in

@@ -253,6 +253,17 @@ struct DeviceCenterView: View {
                                 }
                             }
                             Spacer()
+                            // §12 WoL — MAC önbellekteyse uyandırma sunulur; başarı yalnızca
+                            // "paket gönderildi"dir, cihazın açıldığı sonraki keşifle doğrulanır
+                            if RifloHostHandle.cachedWolMac(peerId: peer.id) != nil {
+                                Button(action: { appState.wakeDevice(peerId: peer.id) }) {
+                                    Image(systemName: "bolt.fill")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.yellow.opacity(0.85))
+                                }
+                                .buttonStyle(.plain)
+                                .help("Uyandır (WoL)")
+                            }
                             Button(action: { appState.revokeTrustedPeer(peer.id) }) {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.system(size: 11))

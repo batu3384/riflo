@@ -441,3 +441,14 @@ bellek yönetimi sağlıklı. Latency avg 4.7ms (loopback).
 İlk soak denemesi decode'un 60 karede durduğunu gösterdi — teşhis sonucu
 ürün bug'ı değil harness tasarımı çıktı: loopback encode beslemesi
 targetFrames sonrası bitiyordu; soak modunda besleme sonsuz thread'e alındı.
+
+### WoL zinciri tamamlandı — SECURITY.md §12 son bağlantısız özellik
+
+Uçtan uca: host primary ethernet MAC'i mDNS TXT'de ilan eder → client
+discovery parse edip peerId→MAC önbelleğe yazar (UserDefaults, merkezi
+RifloDiscovery hook) → cihaz çevrimdışıyken trusted listesinde bolt
+butonu → client kendi LAN subnet broadcast'ini netmaskten hesaplar →
+riflo_wol_send spec kısıtlarıyla (255.255.255.255 ve non-.255 red)
+Magic Packet gönderir. UI yalnızca paket gönderimi yapar — cihazın
+açıldığı sonraki keşifte doğrulanır (spec §12 davranışı). Runtime
+doğrulaması gerçek uyuyan cihaz gerektirir — insan bloğunda.

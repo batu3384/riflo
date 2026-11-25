@@ -29,7 +29,13 @@ public final class RifloDiscoveryService {
     public func start(onDevice: @escaping (DiscoveredDevice) -> Void) throws {
         stop()
         let context = DiscoveryContext()
-        context.onDevice = onDevice
+        context.onDevice = { device in
+            // WoL için son bilinen MAC'i önbellekle — cihaz çevrimdışıyken de erişilir
+            if let macHex = device.macHex {
+                RifloHostHandle.cacheWolMac(peerId: device.peerId, macHex: macHex)
+            }
+            onDevice(device)
+        }
         let opaque = Unmanaged.passRetained(context).toOpaque()
         var discovery: OpaquePointer?
         let status = riflo_discovery_start(discoveredCallback, opaque, &discovery)

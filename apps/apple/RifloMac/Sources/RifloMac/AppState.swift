@@ -273,6 +273,13 @@ final class AppState {
         connect(to: device, openWindow: openWindow)
     }
 
+    /// SECURITY.md §12 WoL — son bilinen MAC ile subnet broadcast'e Magic Packet.
+    func wakeDevice(peerId: String) {
+        guard let macHex = RifloHostHandle.cachedWolMac(peerId: peerId),
+              let broadcast = RifloHostHandle.lanBroadcastIpv4() else { return }
+        try? RifloHostHandle.sendWakeOnLan(macHex: macHex, broadcastIpv4: broadcast)
+    }
+
     /// §5.2 QR payload — pairing banner'da QR olarak gösterilir.
     var pairingQrPayload: String? {
         guard let pin = pairingPin else { return nil }

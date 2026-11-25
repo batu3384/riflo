@@ -270,6 +270,45 @@ public final class RifloHostHandle: @unchecked Sendable {
         return nil
     }
 
+    /// Client'ın kendi LAN subnet broadcast'i — en0/en1 IPv4+netmask'ten hesaplanır.
+    /// WoL paketi uykudaki cihazla aynı L2 segmente gönderilmelidir.
+    public static func lanBroadcastIpv4() -> String? {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0, let first = head else { return nil }
+        defer { freeifaddrs(head) }
+        var current: UnsafeMutablePointer<ifaddrs>? = first
+        while let ifa = current {
+            let name = String(cString: ifa.pointee.ifa_name)
+            if (name == "en0" || name == "en1"), let addr = ifa.pointee.ifa_addr,
+               addr.pointee.sa_family == UInt8(AF_INET), let netmask = ifa.pointee.ifa_netmask {
+                var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                var mask = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                let hostRc = getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST)
+                let maskRc = getnameinfo(netmask, socklen_t(netmask.pointee.sa_len), &mask, socklen_t(mask.count), nil, 0, NI_NUMERICHOST)
+                if hostRc == 0 && maskRc == 0 {
+                    let ipParts = String(cString: host).split(separator: ".").compactMap { UInt32($0) }
+                    let maskParts = String(cString: mask).split(separator: ".").compactMap { UInt32($0) }
+                    if ipParts.count == 4 && maskParts.count == 4 {
+                        let broadcast = zip(ipParts, maskParts).map { ($0 & $1) | (~$1 & 0xff) }
+                        return broadcast.map(String.init).joined(separator: ".")
+                    }
+                }
+            }
+            current = ifa.pointee.ifa_next
+        }
+        return nil
+    }
+
+    /// peerId→MAC önbelleği — discovery her görüşte tazeler; cihaz çevrimdışıyken bile
+    /// son bilinen MAC ile WoL gönderilebilir. Anahtar alanı dar, hassas veri değil.
+    public static func cacheWolMac(peerId: String, macHex: String) {
+        UserDefaults.standard.set(macHex, forKey: "riflo-wol-mac-\(peerId)")
+    }
+
+    public static func cachedWolMac(peerId: String) -> String? {
+        UserDefaults.standard.string(forKey: "riflo-wol-mac-\(peerId)")
+    }
+
     /// SECURITY.md §12: subnet broadcast'e Magic Packet — dönüş yalnızca "paket gönderildi".
     public static func sendWakeOnLan(macHex: String, broadcastIpv4: String) throws {
         try macHex.withCString { macCstr in
