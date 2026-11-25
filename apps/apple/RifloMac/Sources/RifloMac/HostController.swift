@@ -75,6 +75,28 @@ final class HostController: NSObject, @unchecked Sendable {
         try handle.revokePeer(peerId)
     }
 
+    /// SECURITY.md §7 acil kesme — tüm aktif oturumları sonlandırır.
+    func terminateAllSessions() -> Int {
+        handle?.terminateAllSessions() ?? 0
+    }
+
+    var activeSessionCount: Int {
+        handle?.activeSessionCount ?? 0
+    }
+
+    func resolveApproval(_ requestId: UInt32, approved: Bool) {
+        handle?.resolveApproval(requestId, approved: approved)
+    }
+
+    /// SECURITY.md §7: onay politikası kurulumu — handler ana aktöre iletilir.
+    func setupApprovalPolicy(require: Bool, handler: @escaping @Sendable (String, UInt32) -> Void) {
+        guard let handle else { return }
+        handle.setRequireApproval(require)
+        if require {
+            handle.setApprovalHandler(handler)
+        }
+    }
+
     private func acceptLoop() {
         guard let handle else { return }
         while running {

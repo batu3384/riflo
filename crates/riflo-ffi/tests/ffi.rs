@@ -7,6 +7,17 @@ static KEYFRAME_REQUESTS: AtomicU32 = AtomicU32::new(0);
 static INPUT_KIND: AtomicU32 = AtomicU32::new(0);
 static INPUT_A: AtomicU32 = AtomicU32::new(0);
 
+// §7 onay testi — callback yakalanan request_id'yi paylaşır, test thread'i resolve eder
+static APPROVAL_REQUEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+extern "C" fn on_approval_request(
+    _user_data: *mut core::ffi::c_void,
+    _peer_hex: *const std::ffi::c_char,
+    request_id: u32,
+) {
+    APPROVAL_REQUEST.store(request_id, std::sync::atomic::Ordering::Release);
+}
+
 extern "C" fn on_frame(
     _user: *mut core::ffi::c_void,
     _pts: u64,
@@ -554,6 +565,52 @@ fn ffi_pairing_establishes_mutual_trust() {
         .to_str().expect("host list str 2").to_owned();
     assert!(host_list2.contains("ffi-test-client"), "client ismi host kaydına yazılmalı: {host_list2}");
 
+    // acil kesme — SECURITY.md §7: tüm aktif oturumlar tek çağrıyla sonlandırılır
+    let active_count = unsafe { riflo_ffi::riflo_host_active_session_count(host) };
+    assert_eq!(active_count, 1, "oturum açıkken count 1 olmalı");
+    let terminated = unsafe { riflo_ffi::riflo_host_terminate_all_sessions(host) };
+    assert_eq!(terminated, 1, "bir oturum sonlandırılmalı");
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let after_terminate = unsafe { riflo_ffi::riflo_host_active_session_count(host) };
+    assert_eq!(after_terminate, 0, "kesme sonrası aktif oturum kalmamalı");
+    let post_terminate_input = unsafe { riflo_ffi::riflo_session_send_key_input(client_session, 30, true) };
+    assert!(post_terminate_input != 0, "kesme sonrası input fail etmeli, got {post_terminate_input}");
+
+    // trusted reconnect — kesme sonrası yeni oturum kurulabilmeli (revoke testi conn2 üzerinde)
+    let host_addr2 = host as usize;
+    let accept_handle2 = std::thread::spawn(move || {
+        let host = host_addr2 as *mut riflo_ffi::RifloHost;
+        let callbacks = riflo_ffi::RifloEncoderCallbacks {
+            user_data: std::ptr::null_mut(),
+            on_keyframe_request: Some(on_keyframe),
+            on_bitrate: Some(on_bitrate),
+            on_fps: Some(on_fps),
+        };
+        let mut session: *mut riflo_ffi::RifloSession = std::ptr::null_mut();
+        let status = unsafe {
+            riflo_ffi::riflo_host_accept(
+                host, callbacks, Some(on_input), std::ptr::null_mut(),
+                Some(on_clipboard), std::ptr::null_mut(), &mut session,
+            )
+        };
+        (status, session as usize)
+    });
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let mut client_session2: *mut riflo_ffi::RifloSession = std::ptr::null_mut();
+    let reconnect = unsafe {
+        riflo_ffi::riflo_client_connect(
+            client, ip_c.as_ptr(), port, host_peer_c.as_ptr(),
+            Some(on_frame), std::ptr::null_mut(), Some(on_cursor), std::ptr::null_mut(),
+            None, std::ptr::null_mut(), Some(on_audio), std::ptr::null_mut(),
+            &mut client_session2,
+        )
+    };
+    assert_eq!(reconnect, 0, "trusted reconnect başarılı olmalı");
+    let (accept_status2, host_session2) = accept_handle2.join().expect("accept join 2");
+    assert_eq!(accept_status2, 0);
+    let client_session = client_session2;
+    let host_session = host_session2;
+
     // host-revoke oturum sonlandırma — SECURITY.md §6: silme sonrası açık oturum da sonlandırılır.
     // client'ın peer id'si: host trusted listesindeki tek kayıt pairing sonrası client'tır
     let mut host_list_buf = [0_i8; 4096];
@@ -840,6 +897,131 @@ fn ffi_file_transfer_roundtrip() {
     assert_eq!(received, content, "ffi file transfer must be byte-exact");
 
     let _ = std::fs::remove_dir_all(&dir);
+    unsafe {
+        riflo_ffi::riflo_client_destroy(client);
+        riflo_ffi::riflo_host_destroy(host);
+    }
+}
+
+
+#[test]
+fn ffi_approval_policy_gates_connection() {
+    let _guard = ENV_LOCK.lock().expect("env lock");
+    unsafe { std::env::set_var("RIFLO_IDENTITY_MEMORY", "1") };
+    assert_eq!(riflo_ffi::riflo_init(), 0);
+
+    let mut host: *mut riflo_ffi::RifloHost = std::ptr::null_mut();
+    let mut client: *mut riflo_ffi::RifloClient = std::ptr::null_mut();
+    unsafe { std::env::set_var("RIFLO_IDENTITY_ACCOUNT", "approval-host") };
+    assert_eq!(unsafe { riflo_ffi::riflo_host_create(&mut host) }, 0);
+    unsafe { std::env::set_var("RIFLO_IDENTITY_ACCOUNT", "approval-client") };
+    assert_eq!(unsafe { riflo_ffi::riflo_client_create(&mut client) }, 0);
+    unsafe { std::env::remove_var("RIFLO_IDENTITY_ACCOUNT") };
+
+    // trust doğrudan — pairing akışını tekrarlamaya gerek yok
+    let mut host_peer_buf = [0_i8; 65];
+    assert_eq!(unsafe { riflo_ffi::riflo_host_peer_id(host, host_peer_buf.as_mut_ptr(), 65) }, 0);
+    let host_peer = unsafe { std::ffi::CStr::from_ptr(host_peer_buf.as_ptr()) }
+        .to_str().expect("peer str").to_owned();
+    let mut client_peer_buf = [0_i8; 65];
+    assert_eq!(unsafe { riflo_ffi::riflo_client_peer_id(client, client_peer_buf.as_mut_ptr(), 65) }, 0);
+    let client_peer = unsafe { std::ffi::CStr::from_ptr(client_peer_buf.as_ptr()) }
+        .to_str().expect("client peer str").to_owned();
+    let host_peer_c = std::ffi::CString::new(host_peer.clone()).expect("cstring");
+    let client_peer_c = std::ffi::CString::new(client_peer.clone()).expect("cstring");
+    assert_eq!(unsafe { riflo_ffi::riflo_client_trust_peer(client, host_peer_c.as_ptr()) }, 0);
+    assert_eq!(unsafe { riflo_ffi::riflo_host_trust_peer(host, client_peer_c.as_ptr()) }, 0);
+
+    let mut port = 0_u16;
+    assert_eq!(unsafe { riflo_ffi::riflo_host_udp_port(host, &mut port) }, 0);
+    let ip_c = std::ffi::CString::new("127.0.0.1").expect("cstring");
+
+    // require-approval + callback
+    assert_eq!(unsafe { riflo_ffi::riflo_host_set_require_approval(host, 1) }, 0);
+    assert_eq!(unsafe {
+        riflo_ffi::riflo_host_set_approval_callback(host, Some(on_approval_request), std::ptr::null_mut())
+    }, 0);
+
+    // senaryo 1: kullanıcı reddeder — connect fail etmeli
+    APPROVAL_REQUEST.store(0, std::sync::atomic::Ordering::Release);
+    let host_addr = host as usize;
+    let reject_handle = std::thread::spawn(move || {
+        // onay isteğini bekle ve reddet
+        for _ in 0..100 {
+            let id = APPROVAL_REQUEST.load(std::sync::atomic::Ordering::Acquire);
+            if id != 0 {
+                let host = host_addr as *mut riflo_ffi::RifloHost;
+                return unsafe { riflo_ffi::riflo_host_resolve_approval(host, id, 0) };
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        -9
+    });
+    let mut rejected_session: *mut riflo_ffi::RifloSession = std::ptr::null_mut();
+    let rejected = unsafe {
+        riflo_ffi::riflo_client_connect(
+            client, ip_c.as_ptr(), port, host_peer_c.as_ptr(),
+            Some(on_frame), std::ptr::null_mut(), Some(on_cursor), std::ptr::null_mut(),
+            None, std::ptr::null_mut(), Some(on_audio), std::ptr::null_mut(),
+            &mut rejected_session,
+        )
+    };
+    let reject_rc = reject_handle.join().expect("reject join");
+    assert_eq!(reject_rc, 0, "resolve başarılı olmalı");
+    // QUIC handshake conn close'dan önce tamamlanabildiği için connect rc'si yarışa bağlı —
+    // güvenlik özü: ret sonrası hiçbir veri akmamalı. close yayılımı sonrası write fail etmeli.
+    if rejected == 0 && !rejected_session.is_null() {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        let write_rc = unsafe { riflo_ffi::riflo_session_send_key_input(rejected_session, 30, true) };
+        assert!(write_rc != 0, "reddedilen oturumda veri akışı olmamalı, got {write_rc}");
+    }
+
+    // senaryo 2: kullanıcı onaylar — connect başarılı
+    APPROVAL_REQUEST.store(0, std::sync::atomic::Ordering::Release);
+    let approve_handle = std::thread::spawn(move || {
+        for _ in 0..100 {
+            let id = APPROVAL_REQUEST.load(std::sync::atomic::Ordering::Acquire);
+            if id != 0 {
+                let host = host_addr as *mut riflo_ffi::RifloHost;
+                return unsafe { riflo_ffi::riflo_host_resolve_approval(host, id, 1) };
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        -9
+    });
+    let host_addr2 = host as usize;
+    let accept_handle = std::thread::spawn(move || {
+        let host = host_addr2 as *mut riflo_ffi::RifloHost;
+        let callbacks = riflo_ffi::RifloEncoderCallbacks {
+            user_data: std::ptr::null_mut(),
+            on_keyframe_request: Some(on_keyframe),
+            on_bitrate: Some(on_bitrate),
+            on_fps: Some(on_fps),
+        };
+        let mut session: *mut riflo_ffi::RifloSession = std::ptr::null_mut();
+        let status = unsafe {
+            riflo_ffi::riflo_host_accept(
+                host, callbacks, Some(on_input), std::ptr::null_mut(),
+                Some(on_clipboard), std::ptr::null_mut(), &mut session,
+            )
+        };
+        (status, session as usize)
+    });
+    let mut approved_session: *mut riflo_ffi::RifloSession = std::ptr::null_mut();
+    let approved = unsafe {
+        riflo_ffi::riflo_client_connect(
+            client, ip_c.as_ptr(), port, host_peer_c.as_ptr(),
+            Some(on_frame), std::ptr::null_mut(), Some(on_cursor), std::ptr::null_mut(),
+            None, std::ptr::null_mut(), Some(on_audio), std::ptr::null_mut(),
+            &mut approved_session,
+        )
+    };
+    let approve_rc = approve_handle.join().expect("approve join");
+    assert_eq!(approve_rc, 0, "approve resolve başarılı");
+    assert_eq!(approved, 0, "onay sonrası connect başarılı olmalı, got {approved}");
+    let (accept_status, _) = accept_handle.join().expect("accept join");
+    assert_eq!(accept_status, 0);
+
     unsafe {
         riflo_ffi::riflo_client_destroy(client);
         riflo_ffi::riflo_host_destroy(host);

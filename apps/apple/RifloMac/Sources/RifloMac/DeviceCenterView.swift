@@ -10,6 +10,8 @@ struct DeviceCenterView: View {
             header
             Divider().opacity(0.3)
             pairingBanner
+            activeSessionBanner
+            approvalBanner
             deviceList
             trustedSection
             Divider().opacity(0.3)
@@ -20,6 +22,10 @@ struct DeviceCenterView: View {
         .onAppear {
             appState.startDiscoveryIfNeeded()
             appState.refreshTrustedPeers()
+            appState.refreshActiveSessionCount()
+        }
+        .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
+            appState.refreshActiveSessionCount()
         }
     }
 
@@ -99,6 +105,77 @@ struct DeviceCenterView: View {
         .frame(maxHeight: 300)
     }
 
+    /// SECURITY.md §7: oturum göstergesi + acil kesme — kullanıcı aktif uzak oturumu
+    /// her zaman görür ve tek dokunuşla tümünü sonlandırabilir. Gizli oturum modu yoktur.
+    @ViewBuilder
+    private var activeSessionBanner: some View {
+        if appState.activeHostSessionCount > 0 {
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(Color.red)
+                    .frame(width: 7, height: 7)
+                Text(appState.activeHostSessionCount == 1 ? "Uzak oturum aktif" : "\(appState.activeHostSessionCount) uzak oturum aktif")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.9))
+                Spacer()
+                Button(action: { appState.terminateAllSessions() }) {
+                    Text("Kes")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.red.opacity(0.8))
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                }
+                .buttonStyle(.plain)
+                .help("Tüm uzak oturumları hemen sonlandır")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(Color.red.opacity(0.15))
+        }
+    }
+
+    /// SECURITY.md §7: bağlantı onayı — kullanıcı trusted peer'ın bağlantısını onaylar/reddeder.
+    @ViewBuilder
+    private var approvalBanner: some View {
+        if let pending = appState.pendingApproval {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Bağlantı isteği")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                Text("\(pending.peerName) bu Mac'e bağlanmak istiyor")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.white.opacity(0.7))
+                HStack(spacing: 8) {
+                    Button(action: { appState.resolveApproval(approved: false) }) {
+                        Text("Reddet")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.white.opacity(0.15))
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                    }
+                    .buttonStyle(.plain)
+                    Button(action: { appState.resolveApproval(approved: true) }) {
+                        Text("İzin Ver")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.green.opacity(0.7))
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(Color.orange.opacity(0.15))
+        }
+    }
+
     /// SECURITY.md §6: kullanıcı trusted peer listesini görebilmeli ve silebilmeli.
     private var trustedSection: some View {
         Group {
@@ -148,6 +225,39 @@ struct DeviceCenterView: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.red.opacity(0.9))
                     .lineLimit(2)
+            }
+            if appState.hostEnabled {
+                Toggle(isOn: Binding(
+                    get: { appState.requireApproval },
+                    set: { appState.requireApproval = $0 }
+                )) {
+                    Text("Her bağlantıda onay iste")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                Toggle(isOn: Binding(
+                    get: { appState.lanOnly },
+                    set: { appState.lanOnly = $0 }
+                )) {
+                    Text("Yalnızca yerel ağ")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                .help("Etkinleşince yeni oturumlar için internet relay'i kapanır")
+                Toggle(isOn: Binding(
+                    get: { appState.lockOnSessionEnd },
+                    set: { appState.lockOnSessionEnd = $0 }
+                )) {
+                    Text("Oturum bitince ekranı kilitle")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.white.opacity(0.7))
+                }
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
             }
             HStack {
                 Text(appState.hostPeerId.isEmpty ? "" : "Kimlik: \(appState.hostPeerId.prefix(12))…")

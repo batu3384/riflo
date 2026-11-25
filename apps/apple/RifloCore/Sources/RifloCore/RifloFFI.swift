@@ -74,6 +74,17 @@ public final class RifloRuntime: @unchecked Sendable {
     }
 }
 
+/// SECURITY.md §7: yalnızca yerel ağ politikası — relay/holepunching kapanır.
+/// Host/client create edilmeden ÖNCE çağrılmalı.
+public func rifloSetLanOnly(_ lanOnly: Bool) {
+    riflo_set_lan_only(lanOnly ? 1 : 0)
+}
+
+final class ApprovalHandlerBox: @unchecked Sendable {
+    let handler: @Sendable (String, UInt32) -> Void
+    init(_ handler: @escaping @Sendable (String, UInt32) -> Void) { self.handler = handler }
+}
+
 /// SECURITY.md §6: kullanıcı trusted listesinde cihaz adı ve zamanları görebilmeli.
 /// FFI liste formatı: hex<TAB>name<TAB>paired_at<TAB>last_used (eski kayıtlar hex-only).
 public struct TrustedPeer: Sendable, Identifiable {
@@ -160,6 +171,36 @@ public final class RifloHostHandle: @unchecked Sendable {
         try name.withCString { cstr in
             try require(riflo_host_set_device_name(handle, cstr))
         }
+    }
+
+    /// SECURITY.md §7 acil kesme — tüm aktif oturumları sonlandırır.
+    @discardableResult
+    public func terminateAllSessions() -> Int {
+        Int(riflo_host_terminate_all_sessions(handle))
+    }
+
+    /// Oturum göstergesi için canlı oturum sayısı.
+    public var activeSessionCount: Int {
+        Int(riflo_host_active_session_count(handle))
+    }
+
+    /// SECURITY.md §7: her bağlantıda kullanıcı onayı politikası.
+    public func setRequireApproval(_ require: Bool) {
+        _ = riflo_host_set_require_approval(handle, require ? 1 : 0)
+    }
+
+    /// Onay isteği callback'i — peer hex ve request id ile çağrılır, karar resolveApproval ile döner.
+    public func setApprovalHandler(_ handler: @escaping @Sendable (String, UInt32) -> Void) {
+        let box = Unmanaged.passRetained(ApprovalHandlerBox(handler)).toOpaque()
+        riflo_host_set_approval_callback(handle, { userData, peerHex, requestId in
+            guard let userData, let peerHex else { return }
+            let box = Unmanaged<ApprovalHandlerBox>.fromOpaque(userData).takeUnretainedValue()
+            box.handler(String(cString: peerHex), requestId)
+        }, box)
+    }
+
+    public func resolveApproval(_ requestId: UInt32, approved: Bool) {
+        _ = riflo_host_resolve_approval(handle, requestId, approved ? 1 : 0)
     }
 
     public func beginPairing(ttl: UInt64 = 120) throws -> String {

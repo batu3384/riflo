@@ -17,7 +17,39 @@ final class AppState {
     var clientPeerId: String = ""
 
     var menuBarIcon: String {
-        hostEnabled ? "display.trianglebadge.exclamationmark" : "display"
+        // SECURITY.md §7: oturum göstergesi — aktif uzak oturum varken ikon değişir;
+        // gizli oturum modu yoktur, kullanıcı her zaman bağlantıyı görebilir
+        if activeHostSessionCount > 0 {
+            return "display.trianglebadge.exclamationmark"
+        }
+        return hostEnabled ? "display.2" : "display"
+    }
+
+    /// Aktif uzak oturum sayısı — host tarafı gösterge. Polling ile güncellenir.
+    var activeHostSessionCount = 0
+
+    /// SECURITY.md §7: bekleyen bağlantı onayı — kullanıcıya alert gösterilir.
+    var pendingApproval: (peerName: String, requestId: UInt32)?
+
+    /// SECURITY.md §7: her bağlantıda onay politikası — tercih kalıcı.
+    var requireApproval: Bool = UserDefaults.standard.bool(forKey: "riflo.requireApproval") {
+        didSet {
+            UserDefaults.standard.set(requireApproval, forKey: "riflo.requireApproval")
+            applyApprovalPolicy()
+        }
+    }
+
+    /// SECURITY.md §7: yalnızca yerel ağ — relay kapalı. Yeniden başlatmada uygulanır.
+    var lanOnly: Bool = UserDefaults.standard.bool(forKey: "riflo.lanOnly") {
+        didSet {
+            UserDefaults.standard.set(lanOnly, forKey: "riflo.lanOnly")
+            rifloSetLanOnly(lanOnly)
+        }
+    }
+
+    /// SECURITY.md §7: uzak oturum bitince ekranı kilitle — tercih kalıcı.
+    var lockOnSessionEnd: Bool = UserDefaults.standard.bool(forKey: "riflo.lockOnSessionEnd") {
+        didSet { UserDefaults.standard.set(lockOnSessionEnd, forKey: "riflo.lockOnSessionEnd") }
     }
 
     private(set) var host: HostController?
@@ -29,6 +61,8 @@ final class AppState {
         guard !discoveryStarted else { return }
         discoveryStarted = true
         do {
+            // endpoint create öncesi politika uygulanmalı — startup'ta kalıcı tercih yüklenir
+            rifloSetLanOnly(lanOnly)
             clientHandle = try RifloClientHandle()
             // pairing isteğinde host'a ilan edilir — spec: kullanıcı cihaz adını görebilmeli
             try? clientHandle?.setDeviceName(Host.current().localizedName ?? "Riflo Mac")
@@ -67,6 +101,51 @@ final class AppState {
         }
     }
 
+    /// SECURITY.md §7 acil kesme — tüm aktif oturumları anında sonlandırır.
+    func applyApprovalPolicy() {
+        guard let host else { return }
+        host.setupApprovalPolicy(require: requireApproval) { [weak self] peerHex, requestId in
+            // spec: kullanıcıya bağlantı isteği gösterilir — peer ismini trusted kayıtlarından çöz
+            Task { @MainActor in
+                guard let self else { return }
+                let name = self.trustedPeers.first(where: { $0.id == peerHex })?.name ?? String(peerHex.prefix(12)) + "…"
+                self.pendingApproval = (name, requestId)
+            }
+        }
+    }
+
+    func resolveApproval(approved: Bool) {
+        guard let pending = pendingApproval, let host else { return }
+        host.resolveApproval(pending.requestId, approved: approved)
+        pendingApproval = nil
+    }
+
+    func terminateAllSessions() {
+        guard let host else { return }
+        let closed = host.terminateAllSessions()
+        activeHostSessionCount = 0
+        if closed > 0 {
+            hostError = nil
+        }
+    }
+
+    func refreshActiveSessionCount() {
+        guard let host else {
+            activeHostSessionCount = 0
+            return
+        }
+        let previous = activeHostSessionCount
+        activeHostSessionCount = host.activeSessionCount
+        // SECURITY.md §7: uzak oturum bitince ekranı kilitle — uzaktan erişim sonrası
+        // host ekranı açık kalmasın. macOS CGSession suspend kullanıcı oturumunu kilitler.
+        if previous > 0, activeHostSessionCount == 0, lockOnSessionEnd {
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: "/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession")
+            task.arguments = ["-suspend"]
+            try? task.run()
+        }
+    }
+
     func toggleHost() {
         if hostEnabled {
             host?.stop()
@@ -80,6 +159,7 @@ final class AppState {
                 hostEnabled = true
                 hostError = nil
                 hostPeerId = controller.peerId
+                applyApprovalPolicy()
             } catch {
                 hostError = "Host başlatılamadı: \(error.localizedDescription)"
             }

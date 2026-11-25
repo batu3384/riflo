@@ -122,6 +122,11 @@ impl RifloConnection {
         self.inner.close(VarInt::from_u32(error_code), reason);
     }
 
+    /// Connection kapandıysa true — active-session kayıt hijyeni için.
+    pub fn is_closed(&self) -> bool {
+        self.inner.close_reason().is_some()
+    }
+
 }
 
 async fn write_preamble(send: &mut SendStream, kind: StreamKind) -> Result<()> {

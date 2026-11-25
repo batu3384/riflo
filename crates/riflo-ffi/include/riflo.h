@@ -106,6 +106,22 @@ int32_t riflo_host_trust_peer(RifloHost* host, const char* peer_id);
 int32_t riflo_host_set_device_name(RifloHost* host, const char* name);
 int32_t riflo_client_set_device_name(RifloClient* client, const char* name);
 
+/* SECURITY.md §7: acil kesme — tüm aktif oturumları sonlandırır, kapatılan sayıyı döndürür.
+ * active_session_count oturum göstergesi için canlı oturum sayısını verir. */
+/* SECURITY.md §7: bağlantı onay politikası.
+ * require nonzero ise her trusted bağlantı için approval callback çağrılır;
+ * karar riflo_host_resolve_approval ile döner. 30s içinde karar gelmezse ret. */
+typedef void (*RifloApprovalCallback)(void* user_data, const char* peer_hex, uint32_t request_id);
+int32_t riflo_host_set_require_approval(RifloHost* host, int32_t require);
+int32_t riflo_host_set_approval_callback(RifloHost* host, RifloApprovalCallback callback, void* user_data);
+int32_t riflo_host_resolve_approval(RifloHost* host, uint32_t request_id, int32_t approved);
+
+/* SECURITY.md §7: nonzero = yalnızca yerel ağ (relay kapalı). create öncesi çağrılmalı. */
+void riflo_set_lan_only(int32_t lan_only);
+
+int32_t riflo_host_terminate_all_sessions(RifloHost* host);
+int32_t riflo_host_active_session_count(RifloHost* host);
+
 int32_t riflo_client_revoke_peer(RifloClient* client, const char* peer_id);
 int32_t riflo_host_revoke_peer(RifloHost* host, const char* peer_id);
 /* Trusted peer pubkey'leri hex satirlari halinde buf'a yazilir (newline ayrimli, null-terminated).

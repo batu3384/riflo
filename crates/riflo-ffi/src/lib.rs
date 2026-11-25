@@ -14,6 +14,19 @@ use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
 const VIDEO_CHANNEL_CAPACITY: usize = 256;
+
+/// SECURITY.md §7: kullanıcı yalnızca yerel ağdan bağlantıya izin verebilir —
+/// LanOnly relay/holepunching'i kapatır, yalnızca doğrudan LAN path'i kalır.
+/// Endpoint create edilmeden önce ayarlanmalı; sonradan değişiklik yeni endpoint'lere uygulanır.
+static NETWORK_MODE_LAN_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn network_mode() -> NetworkMode {
+    if NETWORK_MODE_LAN_ONLY.load(std::sync::atomic::Ordering::Acquire) {
+        NetworkMode::LanOnly
+    } else {
+        NetworkMode::Internet
+    }
+}
 const AUDIO_CHANNEL_CAPACITY: usize = 64;
 
 fn runtime() -> &'static Runtime {
@@ -21,6 +34,13 @@ fn runtime() -> &'static Runtime {
     RUNTIME.get_or_init(|| {
         Runtime::new().unwrap_or_else(|err| panic!("tokio runtime creation failed: {err}"))
     })
+}
+
+#[unsafe(no_mangle)]
+/// SECURITY.md §7 politika kontrolü: nonzero = yalnızca yerel ağ, 0 = internet (relay dahil).
+/// Host/client create'ten ÖNCE çağrılmalı.
+pub extern "C" fn riflo_set_lan_only(lan_only: i32) {
+    NETWORK_MODE_LAN_ONLY.store(lan_only != 0, std::sync::atomic::Ordering::Release);
 }
 
 #[unsafe(no_mangle)]
@@ -51,6 +71,28 @@ pub extern "C" fn riflo_init() -> i32 {
 /// paylaşır; close idempotent olduğundan bayat kayıtlar zararsızdır.
 type ActiveConnections = Arc<Mutex<std::collections::HashMap<[u8; 32], riflo_net::RifloConnection>>>;
 
+/// SECURITY.md §7: bağlantı onay politikası.
+/// AutoAccept — trusted peer otomatik kabul (varsayılan, mevcut davranış)
+/// RequireApproval — her bağlantıda kullanıcı onayı istenir
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AcceptPolicy {
+    AutoAccept,
+    RequireApproval,
+}
+
+/// Bekleyen onay isteği — accept loop oneshot ile yanıtı bekler,
+/// UI tarafı resolve export'uyla karar verir.
+type ApprovalCallbackFfi = extern "C" fn(*mut core::ffi::c_void, *const c_char, u32);
+
+struct ApprovalState {
+    callback: Option<(ApprovalCallbackFfi, UserData)>,
+    pending: std::collections::HashMap<u32, tokio::sync::oneshot::Sender<bool>>,
+    next_id: u32,
+    policy: AcceptPolicy,
+}
+
+type SharedApproval = Arc<Mutex<ApprovalState>>;
+
 pub struct RifloHost {
     endpoint: RifloEndpoint,
     trusted: Arc<TrustedPeers>,
@@ -59,6 +101,7 @@ pub struct RifloHost {
     advertiser: Mutex<Option<riflo_net::MdnsAdvertiser>>,
     active: ActiveConnections,
     device_name: Arc<RwLock<String>>,
+    approval: SharedApproval,
 }
 
 pub struct RifloClient {
@@ -265,7 +308,7 @@ fn endpoint_with_identity() -> Option<(
             riflo_net::TrustPolicy::is_trusted(trusted.as_ref(), peer) || pairing.is_armed()
         }
     });
-    let config = EndpointConfig::new(identity.clone(), NetworkMode::Internet, policy);
+    let config = EndpointConfig::new(identity.clone(), network_mode(), policy);
     let endpoint = match runtime().block_on(RifloEndpoint::bind(config)) {
         Ok(ep) => ep,
         Err(err) => {
@@ -290,11 +333,18 @@ pub unsafe extern "C" fn riflo_host_create(out_host: *mut *mut RifloHost) -> i32
             let (conn_tx, conn_rx) = mpsc::channel(8);
             let active: ActiveConnections = Arc::new(Mutex::new(std::collections::HashMap::new()));
             let device_name: Arc<RwLock<String>> = Arc::new(RwLock::new(String::new()));
+            let approval: SharedApproval = Arc::new(Mutex::new(ApprovalState {
+                callback: None,
+                pending: std::collections::HashMap::new(),
+                next_id: 1,
+                policy: AcceptPolicy::AutoAccept,
+            }));
             {
                 let endpoint = endpoint.clone();
                 let trusted = Arc::clone(&trusted);
                 let pairing = Arc::clone(&pairing);
                 let device_name = Arc::clone(&device_name);
+                let approval = Arc::clone(&approval);
                 runtime().spawn(async move {
                     loop {
                         let Ok(candidate) = endpoint.accept().await else {
@@ -305,6 +355,49 @@ pub unsafe extern "C" fn riflo_host_create(out_host: *mut *mut RifloHost) -> i32
                             .map(|key| trusted.contains(&key))
                             .unwrap_or(false);
                         if is_trusted {
+                            // SECURITY.md §7: require-approval politikası — kullanıcı onayı beklenir
+                            let approved = {
+                                let needs_approval = approval
+                                    .lock()
+                                    .map(|guard| guard.policy == AcceptPolicy::RequireApproval)
+                                    .unwrap_or(false);
+                                if !needs_approval {
+                                    true
+                                } else {
+                                    let (request_id, receiver) = {
+                                        let Ok(mut guard) = approval.lock() else {
+                                            candidate.close(4, b"approval unavailable");
+                                            continue;
+                                        };
+                                        let id = guard.next_id;
+                                        guard.next_id += 1;
+                                        let (tx, rx) = tokio::sync::oneshot::channel();
+                                        guard.pending.insert(id, tx);
+                                        // kullanıcıya onay isteği — UI thread'inde alert gösterilir
+                                        if let Some((callback, user_data)) = guard.callback {
+                                            if let Ok(hex) = std::ffi::CString::new(
+                                                peer.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>(),
+                                            ) {
+                                                callback(user_data.ptr(), hex.as_ptr(), id);
+                                            }
+                                        }
+                                        (id, rx)
+                                    };
+                                    // onay bekleme — 30s timeout, yanıt gelmezse ret
+                                    matches!(
+                                        tokio::time::timeout(
+                                            std::time::Duration::from_secs(30),
+                                            receiver,
+                                        )
+                                        .await,
+                                        Ok(Ok(true))
+                                    )
+                                }
+                            };
+                            if !approved {
+                                candidate.close(5, b"connection rejected by user");
+                                continue;
+                            }
                             if conn_tx.send(candidate).await.is_err() {
                                 return;
                             }
@@ -334,6 +427,7 @@ pub unsafe extern "C" fn riflo_host_create(out_host: *mut *mut RifloHost) -> i32
                     advertiser: Mutex::new(None),
                     active,
                     device_name,
+                    approval,
                 }))
             };
             0
@@ -581,6 +675,106 @@ pub unsafe extern "C" fn riflo_client_revoke_peer(
         return -1;
     }
     unsafe { revoke_peer_impl(&(*client).trusted, peer_id) }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_host_set_require_approval` requires a valid host handle.
+/// SECURITY.md §7: nonzero = her bağlantıda kullanıcı onayı istenir.
+pub unsafe extern "C" fn riflo_host_set_require_approval(host: *mut RifloHost, require: i32) -> i32 {
+    if host.is_null() {
+        return -1;
+    }
+    if let Ok(mut guard) = unsafe { &*host }.approval.lock() {
+        guard.policy = if require != 0 {
+            AcceptPolicy::RequireApproval
+        } else {
+            AcceptPolicy::AutoAccept
+        };
+        0
+    } else {
+        -2
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_host_set_approval_callback` requires a valid host handle.
+/// Callback(peer_hex, request_id) UI thread'inden çağrılır; karar
+/// `riflo_host_resolve_approval` ile döner.
+pub unsafe extern "C" fn riflo_host_set_approval_callback(
+    host: *mut RifloHost,
+    callback: Option<extern "C" fn(*mut core::ffi::c_void, *const c_char, u32)>,
+    user_data: *mut core::ffi::c_void,
+) -> i32 {
+    if host.is_null() {
+        return -1;
+    }
+    if let Ok(mut guard) = unsafe { &*host }.approval.lock() {
+        guard.callback = callback.map(|cb| (cb, UserData(user_data)));
+        0
+    } else {
+        -2
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_host_resolve_approval` requires a valid host handle.
+pub unsafe extern "C" fn riflo_host_resolve_approval(
+    host: *mut RifloHost,
+    request_id: u32,
+    approved: i32,
+) -> i32 {
+    if host.is_null() {
+        return -1;
+    }
+    if let Ok(mut guard) = unsafe { &*host }.approval.lock() {
+        if let Some(sender) = guard.pending.remove(&request_id) {
+            let _ = sender.send(approved != 0);
+            0
+        } else {
+            -3
+        }
+    } else {
+        -2
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_host_terminate_all_sessions` requires a valid host handle.
+/// SECURITY.md §7 acil kesme: tüm aktif oturum bağlantılarını kapatır.
+/// Kapatılan bağlantı sayısını döndürür.
+pub unsafe extern "C" fn riflo_host_terminate_all_sessions(host: *mut RifloHost) -> i32 {
+    if host.is_null() {
+        return -1;
+    }
+    let mut closed = 0_i32;
+    if let Ok(mut guard) = unsafe { &*host }.active.lock() {
+        for (_, conn) in guard.drain() {
+            if !conn.is_closed() {
+                conn.close(3, b"emergency terminate");
+                closed += 1;
+            }
+        }
+    }
+    closed
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_host_active_session_count` requires a valid host handle — oturum göstergesi için.
+pub unsafe extern "C" fn riflo_host_active_session_count(host: *mut RifloHost) -> i32 {
+    if host.is_null() {
+        return -1;
+    }
+    // bayat kayıtlar sayılmaz — conn peer tarafından kapanmış olabilir
+    unsafe { &*host }
+        .active
+        .lock()
+        .map(|guard| guard.values().filter(|conn| !conn.is_closed()).count() as i32)
+        .unwrap_or(0)
 }
 
 #[unsafe(no_mangle)]
@@ -836,7 +1030,16 @@ pub unsafe extern "C" fn riflo_host_accept(
     let result = runtime().block_on(async {
         let host_ref = unsafe { &*host };
         let mut guard = host_ref.session_conn_rx.lock().await;
-        let connection = guard.recv().await?;
+        // zehirli/bayat conn'leri atla — trusted client'ın re-pair veya kesilmiş bağlantıları
+        // kanalda bekleyebilir; HostSession kapalı conn üzerinde kurulamaz
+        let mut connection = None;
+        while let Some(candidate) = guard.recv().await {
+            if !candidate.is_closed() {
+                connection = Some(candidate);
+                break;
+            }
+        }
+        let connection = connection?;
         drop(guard);
         let clipboard_cb = clipboard_cb(clipboard_callback, UserData(clipboard_user_data));
         let session = HostSession::new(
