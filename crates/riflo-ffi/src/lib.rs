@@ -243,7 +243,12 @@ fn endpoint_with_identity() -> Option<(
             return None;
         }
     };
-    let trusted = Arc::new(TrustedPeers::new());
+    let account = std::env::var("RIFLO_IDENTITY_ACCOUNT")
+        .unwrap_or_else(|_| "riflo-default".to_string());
+    let trusted = Arc::new(riflo_crypto::TrustedPeers::persistent(&format!("{account}-trusted")));
+    if let Err(err) = trusted.load() {
+        eprintln!("riflo-ffi: trusted peer kayıtları yüklenemedi: {err}");
+    }
     let pairing = Arc::new(riflo_net::PairingState::new());
     let policy: Arc<dyn TrustPolicy> = Arc::new({
         let trusted = Arc::clone(&trusted);
@@ -442,6 +447,55 @@ unsafe fn trust_peer_impl(trusted: &TrustedPeers, peer_id: *const c_char) -> i32
     }
 }
 
+fn revoke_peer_impl(trusted: &TrustedPeers, peer_id: *const c_char) -> i32 {
+    let Some(text) = (unsafe { c_str(peer_id) }) else {
+        return -1;
+    };
+    let Ok(peer) = text.parse::<PeerId>() else {
+        return -1;
+    };
+    let Ok(key) = riflo_crypto::DevicePublicKey::from_bytes(peer.as_bytes()) else {
+        return -1;
+    };
+    match trusted.revoke(&key) {
+        Ok(removed) => {
+            if removed {
+                0
+            } else {
+                -3
+            }
+        }
+        Err(_) => -2,
+    }
+}
+
+/// Trusted peer pubkey'lerini hex satırları olarak yazar — SECURITY.md §6
+/// kullanıcı peer listesini görebilmeli. Dönüş: yazılan byte sayısı, buffer
+/// küçükse gereken boyutun negatifi.
+fn trusted_peers_impl(trusted: &TrustedPeers, buf: *mut c_char, buf_len: usize) -> i32 {
+    if buf.is_null() || buf_len == 0 {
+        return -1;
+    }
+    let Ok(peers) = trusted.snapshot() else {
+        return -2;
+    };
+    let mut lines: Vec<String> = peers
+        .iter()
+        .map(|key| key.as_bytes().iter().map(|b| format!("{b:02x}")).collect())
+        .collect();
+    lines.sort();
+    let text = lines.join("\n");
+    let bytes = text.as_bytes();
+    if bytes.len() + 1 > buf_len {
+        return -((bytes.len() + 1) as i32);
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), buf.cast::<u8>(), bytes.len());
+        *buf.add(bytes.len()).cast::<u8>() = 0;
+    }
+    bytes.len() as i32
+}
+
 #[unsafe(no_mangle)]
 /// # Safety
 /// `riflo_host_trust_peer` requires valid non-null handles obtained from the corresponding create function;
@@ -468,6 +522,57 @@ pub unsafe extern "C" fn riflo_client_trust_peer(
         return -1;
     }
     unsafe { trust_peer_impl(&(*client).trusted, peer_id) }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_host_revoke_peer` requires valid non-null handles obtained from the corresponding create function.
+pub unsafe extern "C" fn riflo_host_revoke_peer(host: *mut RifloHost, peer_id: *const c_char) -> i32 {
+    if host.is_null() {
+        return -1;
+    }
+    unsafe { revoke_peer_impl(&(*host).trusted, peer_id) }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_client_revoke_peer` requires valid non-null handles obtained from the corresponding create function.
+pub unsafe extern "C" fn riflo_client_revoke_peer(
+    client: *mut RifloClient,
+    peer_id: *const c_char,
+) -> i32 {
+    if client.is_null() {
+        return -1;
+    }
+    unsafe { revoke_peer_impl(&(*client).trusted, peer_id) }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_host_trusted_peers` requires valid non-null handles; buf must be writable for buf_len bytes.
+pub unsafe extern "C" fn riflo_host_trusted_peers(
+    host: *mut RifloHost,
+    buf: *mut c_char,
+    buf_len: usize,
+) -> i32 {
+    if host.is_null() {
+        return -1;
+    }
+    unsafe { trusted_peers_impl(&(*host).trusted, buf, buf_len) }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_client_trusted_peers` requires valid non-null handles; buf must be writable for buf_len bytes.
+pub unsafe extern "C" fn riflo_client_trusted_peers(
+    client: *mut RifloClient,
+    buf: *mut c_char,
+    buf_len: usize,
+) -> i32 {
+    if client.is_null() {
+        return -1;
+    }
+    unsafe { trusted_peers_impl(&(*client).trusted, buf, buf_len) }
 }
 
 #[derive(Clone, Copy)]

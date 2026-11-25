@@ -59,6 +59,15 @@ final class HostController: NSObject, @unchecked Sendable {
         handle?.endPairing()
     }
 
+    var handleTrustedPeerIds: [String] {
+        handle?.trustedPeerIds ?? []
+    }
+
+    func revokePeer(_ peerId: String) throws {
+        guard let handle else { throw RifloError.operationFailed("host başlatılmadı") }
+        try handle.revokePeer(peerId)
+    }
+
     private func acceptLoop() {
         guard let handle else { return }
         while running {

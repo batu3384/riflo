@@ -11,6 +11,7 @@ struct DeviceCenterView: View {
             Divider().opacity(0.3)
             pairingBanner
             deviceList
+            trustedSection
             Divider().opacity(0.3)
             footer
         }
@@ -18,6 +19,7 @@ struct DeviceCenterView: View {
         .background(Color(white: 0.13))
         .onAppear {
             appState.startDiscoveryIfNeeded()
+            appState.refreshTrustedPeers()
         }
     }
 
@@ -95,6 +97,40 @@ struct DeviceCenterView: View {
             }
         }
         .frame(maxHeight: 300)
+    }
+
+    /// SECURITY.md §6: kullanıcı trusted peer listesini görebilmeli ve silebilmeli.
+    private var trustedSection: some View {
+        Group {
+            if !appState.trustedPeerIds.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Bağlanabilen cihazlar")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.5))
+                        .padding(.horizontal, 14)
+                    ForEach(Array(appState.trustedPeerIds).sorted(), id: \.self) { peerId in
+                        HStack(spacing: 8) {
+                            Image(systemName: "lock.shield")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.green.opacity(0.8))
+                            Text(String(peerId.prefix(12)) + "…")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.75))
+                            Spacer()
+                            Button(action: { appState.revokeTrustedPeer(peerId) }) {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.red.opacity(0.7))
+                            }
+                            .buttonStyle(.plain)
+                            .help("Erişimi kaldır")
+                        }
+                        .padding(.horizontal, 14)
+                    }
+                }
+                .padding(.vertical, 8)
+            }
+        }
     }
 
     private var footer: some View {

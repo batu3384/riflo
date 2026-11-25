@@ -106,6 +106,21 @@ public final class RifloHostHandle: @unchecked Sendable {
         }
     }
 
+    public func revokePeer(_ peerId: String) throws {
+        try peerId.withCString { cstr in
+            try require(riflo_host_revoke_peer(handle, cstr))
+        }
+    }
+
+    public var trustedPeerIds: [String] {
+        var buffer = [CChar](repeating: 0, count: 65_536)
+        let written = buffer.withUnsafeMutableBufferPointer { ptr in
+            riflo_host_trusted_peers(handle, ptr.baseAddress, ptr.count)
+        }
+        guard written >= 0 else { return [] }
+        return String(cString: buffer).split(separator: "\n").map(String.init)
+    }
+
     public func beginPairing(ttl: UInt64 = 120) throws -> String {
         var buffer = [CChar](repeating: 0, count: 7)
         let status = buffer.withUnsafeMutableBufferPointer { ptr in
@@ -152,6 +167,21 @@ public final class RifloClientHandle: @unchecked Sendable {
         try peerId.withCString { cstr in
             try require(riflo_client_trust_peer(handle, cstr))
         }
+    }
+
+    public func revokePeer(_ peerId: String) throws {
+        try peerId.withCString { cstr in
+            try require(riflo_client_revoke_peer(handle, cstr))
+        }
+    }
+
+    public var trustedPeerIds: [String] {
+        var buffer = [CChar](repeating: 0, count: 65_536)
+        let written = buffer.withUnsafeMutableBufferPointer { ptr in
+            riflo_client_trusted_peers(handle, ptr.baseAddress, ptr.count)
+        }
+        guard written >= 0 else { return [] }
+        return String(cString: buffer).split(separator: "\n").map(String.init)
     }
 
     public func pair(ip: String, port: UInt16, peerId: String, pin: String) throws {

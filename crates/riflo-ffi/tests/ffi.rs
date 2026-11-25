@@ -526,6 +526,29 @@ fn ffi_pairing_establishes_mutual_trust() {
     };
     assert!(second_pair == -4 || second_pair == -3, "reused PIN must fail fast (-4 rejected / -3 timeout), got {second_pair}");
 
+    // trusted listeleme + revoke — SECURITY.md §6 kullanıcı peer'i görebilmeli ve silebilmeli
+    let mut list_buf = [0_i8; 4096];
+    let listed = unsafe {
+        riflo_ffi::riflo_client_trusted_peers(client, list_buf.as_mut_ptr(), list_buf.len())
+    };
+    assert!(listed > 0, "pairing sonrası client trusted listesi boş olmamalı");
+    let list_text = unsafe { std::ffi::CStr::from_ptr(list_buf.as_ptr()) }
+        .to_str()
+        .expect("list str")
+        .to_owned();
+    assert!(list_text.contains(&host_peer), "host pubkey listede olmalı");
+
+    let revoke_status = unsafe { riflo_ffi::riflo_client_revoke_peer(client, host_peer_c.as_ptr()) };
+    assert_eq!(revoke_status, 0, "revoke başarılı olmalı");
+    let after = unsafe {
+        riflo_ffi::riflo_client_trusted_peers(client, list_buf.as_mut_ptr(), list_buf.len())
+    };
+    let after_text = unsafe { std::ffi::CStr::from_ptr(list_buf.as_ptr()) }
+        .to_str()
+        .expect("after str")
+        .to_owned();
+    assert!(!after_text.contains(&host_peer), "revoke sonrası host listede olmamalı (len={after})");
+
     unsafe {
         riflo_ffi::riflo_host_pairing_end(host);
         riflo_ffi::riflo_client_destroy(client);

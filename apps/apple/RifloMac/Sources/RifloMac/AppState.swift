@@ -45,6 +45,24 @@ final class AppState {
         }
     }
 
+    /// Bu Mac'e bağlanabilen trusted client'lar — keychain-backed store'dan okunur.
+    /// Host kapalıyken de görüntülenebilmesi için host handle yoksa liste boş döner
+    /// (host trust kayıtları yalnızca host başlatıldığında yüklenir).
+    func refreshTrustedPeers() {
+        guard let host else { return }
+        trustedPeerIds = Set(host.handleTrustedPeerIds)
+    }
+
+    func revokeTrustedPeer(_ peerId: String) {
+        guard let host else { return }
+        do {
+            try host.revokePeer(peerId)
+            trustedPeerIds.remove(peerId)
+        } catch {
+            hostError = "Peer silinemedi: \(error.localizedDescription)"
+        }
+    }
+
     func toggleHost() {
         if hostEnabled {
             host?.stop()

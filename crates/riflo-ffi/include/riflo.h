@@ -101,6 +101,12 @@ int32_t riflo_discovery_start(RifloDiscoveredCallback callback, void* user_data,
 void riflo_discovery_stop(RifloDiscovery* discovery);
 int32_t riflo_client_trust_peer(RifloClient* client, const char* peer_id);
 int32_t riflo_host_trust_peer(RifloHost* host, const char* peer_id);
+int32_t riflo_client_revoke_peer(RifloClient* client, const char* peer_id);
+int32_t riflo_host_revoke_peer(RifloHost* host, const char* peer_id);
+/* Trusted peer pubkey'leri hex satirlari halinde buf'a yazilir (newline ayrimli, null-terminated).
+   Donus: yazilan byte sayisi; buffer kucukse gereken boyutun negatifi. */
+int32_t riflo_client_trusted_peers(RifloClient* client, char* buf, size_t buf_len);
+int32_t riflo_host_trusted_peers(RifloHost* host, char* buf, size_t buf_len);
 int32_t riflo_client_connect(
     RifloClient* client,
     const char* host_ip,
