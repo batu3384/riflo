@@ -78,6 +78,8 @@ final class ClientSessionController {
     var rttText: String?
     var latencyText: String?
     var quality: UInt8 = 1
+    var monitors: [RifloMonitorInfo] = []
+    var activeMonitor: UInt8 = 0
     var cursorX: Double = -1
     var cursorY: Double = -1
     var cursorVisible = false
@@ -205,6 +207,11 @@ final class ClientSessionController {
                 }
             )
             box.set(session)
+            session.setMonitorListHandler { monitors in
+                Task { @MainActor in
+                    weakBox.controller?.monitors = monitors
+                }
+            }
             onConnected(session)
         } catch {
             onError(error)
@@ -266,6 +273,14 @@ final class ClientSessionController {
                 }
                 try? await Task.sleep(for: .milliseconds(500))
             }
+        }
+    }
+
+    func selectMonitor(_ id: UInt8) {
+        activeMonitor = id
+        let box = sessionBox
+        Task.detached(priority: .userInitiated) {
+            try? box.session?.selectMonitor(id)
         }
     }
 

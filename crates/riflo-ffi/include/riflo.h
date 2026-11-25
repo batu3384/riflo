@@ -169,3 +169,22 @@ int32_t riflo_session_send_file(RifloSession* session, const char* path, RifloFi
 uint64_t riflo_monotonic_time_ns(void);
 int32_t riflo_session_host_clock_offset_ns(RifloSession *session, int64_t *out_offset_ns);
 int32_t riflo_session_set_quality(RifloSession *session, uint8_t quality);
+
+typedef struct {
+    uint8_t monitor_id;
+    uint32_t width;
+    uint32_t height;
+    uint32_t refresh_mhz;
+    uint16_t scale_x100;
+    int32_t position_x;
+    int32_t position_y;
+    uint8_t primary;
+} RifloMonitorInfo;
+
+typedef void (*RifloMonitorSelectCallback)(void *user_data, uint8_t monitor_id);
+typedef void (*RifloMonitorListCallback)(void *user_data, const RifloMonitorInfo *monitors, size_t count);
+
+int32_t riflo_session_set_monitor_select_callback(RifloSession *session, RifloMonitorSelectCallback callback, void *user_data);
+int32_t riflo_session_set_monitor_list_callback(RifloSession *session, RifloMonitorListCallback callback, void *user_data);
+int32_t riflo_session_select_monitor(RifloSession *session, uint8_t monitor_id);
+int32_t riflo_host_session_send_monitors(RifloSession *session, const RifloMonitorInfo *monitors, size_t count);

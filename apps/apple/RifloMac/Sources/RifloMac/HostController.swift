@@ -11,6 +11,8 @@ final class HostController: NSObject, @unchecked Sendable {
     private(set) var peerId = ""
     private var handle: RifloHostHandle?
     private var capture: CaptureEngine?
+    private var availableDisplays: [SCDisplay]?
+    private var activeDisplayIndex = 0
     private var encoder: EncodeEngine?
     private var pcmConverter: PcmConverter?
     private var cursorTracker: CursorTracker?
@@ -124,6 +126,13 @@ final class HostController: NSObject, @unchecked Sendable {
                     }
                     try? session.acceptFile(transferId: offer.transferId, destPath: dest.path)
                 }
+                session.setMonitorSelectHandler { [weak self] monitorId in
+                    self?.switchDisplay(index: Int(monitorId))
+                }
+                if let displays = self.availableDisplays, !displays.isEmpty {
+                    let list = self.monitorInfoList(displays)
+                    Task.detached { try? session.sendMonitors(list) }
+                }
                 if capture == nil {
                     startMediaPipeline()
                 } else {
@@ -143,29 +152,77 @@ final class HostController: NSObject, @unchecked Sendable {
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
                 guard let display = content.displays.first else { return }
-                let configuration = CaptureConfiguration(
-                    width: display.width,
-                    height: display.height,
-                    fps: 60,
-                    captureAudio: true
-                )
-                let capture = CaptureEngine()
-                let encoder = EncodeEngine()
-                encoder.output = self
-                try encoder.start(configuration: EncodeConfiguration(
-                    width: display.width,
-                    height: display.height,
-                    bitrate: 12_000_000,
-                    expectedFrameRate: 60
-                ))
-                capture.output = self
-                capture.audioOutput = self
-                try await capture.start(display: display, configuration: configuration)
-                self.capture = capture
-                self.encoder = encoder
+                self.availableDisplays = content.displays
+                self.activeDisplayIndex = 0
+                try await self.startCapturePipeline(display: display)
+                // oturum varsa monitör listesini gönder
+                if let session = self.session, content.displays.count > 0 {
+                    let list = self.monitorInfoList(content.displays)
+                    Task.detached { try? session.sendMonitors(list) }
+                }
             } catch {
                 await MainActor.run { [weak self] in
                     self?.appState?.hostError = "Medya hattı başlatılamadı: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func monitorInfoList(_ displays: [SCDisplay]) -> [RifloMonitorInfo] {
+        displays.enumerated().map { index, display in
+            RifloMonitorInfo(
+                monitor_id: UInt8(clamping: index),
+                width: UInt32(display.width),
+                height: UInt32(display.height),
+                refresh_mhz: 60_000,
+                scale_x100: 200,
+                position_x: 0,
+                position_y: 0,
+                primary: index == 0 ? 1 : 0
+            )
+        }
+    }
+
+    private func startCapturePipeline(display: SCDisplay) async throws {
+        let configuration = CaptureConfiguration(
+            width: display.width,
+            height: display.height,
+            fps: 60,
+            captureAudio: true
+        )
+        let capture = CaptureEngine()
+        let encoder = EncodeEngine()
+        encoder.output = self
+        try encoder.start(configuration: EncodeConfiguration(
+            width: display.width,
+            height: display.height,
+            bitrate: 12_000_000,
+            expectedFrameRate: 60
+        ))
+        capture.output = self
+        capture.audioOutput = self
+        try await capture.start(display: display, configuration: configuration)
+        self.capture = capture
+        self.encoder = encoder
+    }
+
+    /// Client monitör seçtiğinde yakalama hattını yeni display'e taşır.
+    private func switchDisplay(index: Int) {
+        Task { [weak self] in
+            guard let self, let displays = self.availableDisplays, index < displays.count, index != self.activeDisplayIndex else { return }
+            let display = displays[index]
+            self.activeDisplayIndex = index
+            if let oldCapture = self.capture {
+                try? await oldCapture.stop()
+            }
+            self.capture = nil
+            self.encoder = nil
+            do {
+                try await self.startCapturePipeline(display: display)
+                self.encoder?.requestKeyframe()
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.appState?.hostError = "Monitör değiştirilemedi: \(error.localizedDescription)"
                 }
             }
         }

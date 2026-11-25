@@ -38,7 +38,7 @@ pub use pairing::{PairingState, client_pair, handle_pairing_connection};
 pub use peer::{DiscoveredPeer, PEER_ID_LEN, PeerId};
 pub use session::{
     ClientMediaPipeline, ClientSession, ClipboardCallback, FrameCallback, HostSession,
-    InputCallback,
+    InputCallback, MonitorListCallback,
 };
 pub use telemetry::{
     TelemetryReporter, apply_control_message, apply_telemetry, apply_telemetry_capped,

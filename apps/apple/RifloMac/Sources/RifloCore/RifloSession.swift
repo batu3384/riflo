@@ -1,10 +1,13 @@
 import CRiflo
 import Foundation
 
+public typealias RifloMonitorInfo = CRiflo.RifloMonitorInfo
+
 public final class RifloSession: @unchecked Sendable {
     var handle: OpaquePointer?
     var retainedContext: UnsafeMutableRawPointer?
     var _fileContext: FileTransferContext?
+    var _monitorContext: MonitorContext?
 
     init(handle: OpaquePointer?, context: UnsafeMutableRawPointer?) {
         self.handle = handle
@@ -46,6 +49,49 @@ public final class RifloSession: @unchecked Sendable {
     public func sendClipboardText(_ text: String) throws {
         try text.withCString { cstr in
             try require(riflo_session_send_clipboard_text(handle, cstr))
+        }
+    }
+
+    private var monitorContextBox: MonitorContext? {
+        get { objc_sync_enter(self); defer { objc_sync_exit(self) }; return _monitorContext }
+        set { objc_sync_enter(self); defer { objc_sync_exit(self) }; _monitorContext = newValue }
+    }
+
+    private func ensureMonitorContext() -> MonitorContext {
+        if let existing = monitorContextBox { return existing }
+        let context = MonitorContext()
+        monitorContextBox = context
+        return context
+    }
+
+    private func monitorContextOpaque() -> UnsafeMutableRawPointer? {
+        guard let context = monitorContextBox else { return nil }
+        return Unmanaged.passRetained(context).toOpaque()
+    }
+
+    /// Host: client monitör seçtiğinde çağrılır.
+    public func setMonitorSelectHandler(_ handler: @escaping (UInt8) -> Void) {
+        let context = ensureMonitorContext()
+        context.onSelect = handler
+        riflo_session_set_monitor_select_callback(handle, monitorSelectCCallback, monitorContextOpaque())
+    }
+
+    /// Client: host monitör listesi gönderdiğinde çağrılır.
+    public func setMonitorListHandler(_ handler: @escaping ([RifloMonitorInfo]) -> Void) {
+        let context = ensureMonitorContext()
+        context.onList = handler
+        riflo_session_set_monitor_list_callback(handle, monitorListCCallback, monitorContextOpaque())
+    }
+
+    /// Client: monitör seçimi gönderir.
+    public func selectMonitor(_ monitorId: UInt8) throws {
+        try require(riflo_session_select_monitor(handle, monitorId))
+    }
+
+    /// Host: monitör listesini client'a gönderir.
+    public func sendMonitors(_ monitors: [RifloMonitorInfo]) throws {
+        try monitors.withUnsafeBufferPointer { buffer in
+            try require(riflo_host_session_send_monitors(handle, buffer.baseAddress, buffer.count))
         }
     }
 
@@ -154,6 +200,24 @@ final class HostAcceptContext {
     var onFps: (UInt16) -> Void = { _ in }
     var onInput: (InputEvent) -> Void = { _ in }
     var onClipboard: (String) -> Void = { _ in }
+}
+
+final class MonitorContext {
+    var onSelect: (UInt8) -> Void = { _ in }
+    var onList: ([RifloMonitorInfo]) -> Void = { _ in }
+}
+
+private let monitorSelectCCallback: @convention(c) (UnsafeMutableRawPointer?, UInt8) -> Void = { userData, monitorId in
+    guard let userData else { return }
+    let context = Unmanaged<MonitorContext>.fromOpaque(userData).takeUnretainedValue()
+    context.onSelect(monitorId)
+}
+
+private let monitorListCCallback: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<RifloMonitorInfo>?, Int) -> Void = { userData, monitors, count in
+    guard let userData, let monitors, count > 0 else { return }
+    let context = Unmanaged<MonitorContext>.fromOpaque(userData).takeUnretainedValue()
+    let list = Array(UnsafeBufferPointer(start: monitors, count: count))
+    context.onList(list)
 }
 
 private func inputEventFrom(kind: Int32, a: Int32, b: Int32, c: Int64) -> InputEvent? {

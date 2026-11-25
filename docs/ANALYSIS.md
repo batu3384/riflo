@@ -108,5 +108,5 @@ Bilinen sınırlar: FFI kimliği kalıcı değil (keyring'e yazılmıyor), disco
 1. Uçtan uca insan doğrulaması (video/input/pano/ses/imleç gerçek cihazda + <15ms LAN cam-to-cam ölçümü — altyapı hazır, HUD'da okunabilir)
 2. RifloIOS (client-only): trackpad gesture engine tamam (14/14 XCTest — tap/çift-tap/sağ-tık/scroll/drag/hızlanma eğrisi; iki gerçek UX hatası testle yakalandı: drag'de hızlanma, tap-penceresi sonrası küçük hareketler). **Kalan:** iOS uygulama kabuğu (Xcode project gerekir — SwiftPM iOS .app üretmez), RifloCore paylaşımı (şu an RifloMac paketinde gömülü), directTouch mutlak eşleme, compact bar UI. / RifloWinUI istemcisi
 3. Windows capture/encode entegrasyonu + WASAPI ses + Windows pano OS entegrasyonu
-4. Monitör seçimi + yetenek anlaşması + kalite profili UI uçtan uca
+4. ~~Monitör seçimi + kalite profili~~ TAMAM (net+FFI+Swift; monitör bilgisi pozisyon/scale/refresh alanları yaklaşık — shortcut). **Kalan:** yetenek anlaşması (Capabilities) henüz bağlı değil
 5. AV1/H264 fallback stratejisi, paketleme/imzalama/notarization

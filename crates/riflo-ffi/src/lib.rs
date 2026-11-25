@@ -57,6 +57,8 @@ pub struct RifloSession {
     dispatcher: Arc<DatagramDispatcher>,
     pending_offers: OfferMap,
     file_offer_slot: FileOfferSlot,
+    monitor_select_slot: MonitorSelectSlot,
+    monitor_list_slot: MonitorListSlot,
 }
 
 type FileOfferCallbackFfi = extern "C" fn(*mut core::ffi::c_void, u32, *const c_char, u64);
@@ -117,6 +119,23 @@ type FrameCallback = extern "C" fn(*mut core::ffi::c_void, u64, bool, *const u8,
 type InputCallbackFfi = extern "C" fn(*mut core::ffi::c_void, i32, i32, i32, i64);
 type ClipboardCallbackFfi = extern "C" fn(*mut core::ffi::c_void, i32, *const u8, usize);
 type AudioPcmCallbackFfi = extern "C" fn(*mut core::ffi::c_void, *const i16, usize);
+type MonitorSelectCallbackFfi = extern "C" fn(*mut core::ffi::c_void, u8);
+type MonitorListCallbackFfi = extern "C" fn(*mut core::ffi::c_void, *const RifloMonitorInfo, usize);
+type MonitorSelectSlot = Arc<Mutex<Option<(MonitorSelectCallbackFfi, UserData)>>>;
+type MonitorListSlot = Arc<Mutex<Option<(MonitorListCallbackFfi, UserData)>>>;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct RifloMonitorInfo {
+    pub monitor_id: u8,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_mhz: u32,
+    pub scale_x100: u16,
+    pub position_x: i32,
+    pub position_y: i32,
+    pub primary: u8,
+}
 
 fn clipboard_cb(
     callback: Option<ClipboardCallbackFfi>,
@@ -561,15 +580,33 @@ pub unsafe extern "C" fn riflo_host_accept(
             callback(user_data.ptr(), kind, a, b, c);
         }
     });
+    let monitor_select_slot: MonitorSelectSlot = Arc::new(Mutex::new(None));
+    let monitor_cb = {
+        let slot = Arc::clone(&monitor_select_slot);
+        Box::new(move |monitor_id: u8| {
+            if let Ok(guard) = slot.lock()
+                && let Some((callback, user_data)) = guard.as_ref()
+            {
+                callback(user_data.ptr(), monitor_id);
+            }
+        }) as Box<dyn FnMut(u8) + Send>
+    };
     let result = runtime().block_on(async {
         let host_ref = unsafe { &*host };
         let mut guard = host_ref.session_conn_rx.lock().await;
         let connection = guard.recv().await?;
         drop(guard);
         let clipboard_cb = clipboard_cb(clipboard_callback, UserData(clipboard_user_data));
-        let session = HostSession::new(connection, encoder, input_cb, clipboard_cb, 1100)
-            .await
-            .ok()?;
+        let session = HostSession::new(
+            connection,
+            encoder,
+            input_cb,
+            clipboard_cb,
+            1100,
+            monitor_cb,
+        )
+        .await
+        .ok()?;
         let (video_tx, _video_rx) = mpsc::channel(VIDEO_CHANNEL_CAPACITY);
         let (audio_tx, _audio_rx) = mpsc::channel(AUDIO_CHANNEL_CAPACITY);
         let dispatcher = Arc::new(DatagramDispatcher::start(
@@ -587,6 +624,8 @@ pub unsafe extern "C" fn riflo_host_accept(
                 dispatcher,
                 pending_offers,
                 file_offer_slot,
+                monitor_select_slot,
+                monitor_list_slot: Arc::new(Mutex::new(None)),
             });
             unsafe { *out_session = Box::into_raw(boxed) };
             0
@@ -632,6 +671,7 @@ pub unsafe extern "C" fn riflo_client_connect(
         return -1;
     };
 
+    let monitor_list_slot: MonitorListSlot = Arc::new(Mutex::new(None));
     let frame_user_data = UserData(frame_user_data);
     let cursor_user_data = UserData(cursor_user_data);
     let frame_cb: riflo_net::FrameCallback = Box::new(move |meta, bytes| {
@@ -669,6 +709,29 @@ pub unsafe extern "C" fn riflo_client_connect(
                 callback(audio_user_data.ptr(), pcm.as_ptr(), pcm.len());
             }
         });
+        let monitor_list_cb: riflo_net::MonitorListCallback = {
+            let slot = Arc::clone(&monitor_list_slot);
+            Box::new(move |monitors| {
+                if let Ok(guard) = slot.lock()
+                    && let Some((callback, user_data)) = guard.as_ref()
+                {
+                    let mut wire: Vec<RifloMonitorInfo> = monitors
+                        .iter()
+                        .map(|m| RifloMonitorInfo {
+                            monitor_id: m.monitor_id,
+                            width: m.width,
+                            height: m.height,
+                            refresh_mhz: m.refresh_mhz,
+                            scale_x100: m.scale_x100,
+                            position_x: m.position_x,
+                            position_y: m.position_y,
+                            primary: u8::from(m.primary),
+                        })
+                        .collect();
+                    callback(user_data.ptr(), wire.as_mut_ptr(), wire.len());
+                }
+            })
+        };
         let session = ClientSession::new(
             connection,
             Arc::clone(&dispatcher),
@@ -679,6 +742,7 @@ pub unsafe extern "C" fn riflo_client_connect(
                 cursor_callback: cursor_cb,
                 clipboard_callback: clipboard_cb,
                 audio_pcm_callback: audio_cb,
+                monitor_list_callback: monitor_list_cb,
             },
             ReassemblerConfig::default(),
         )
@@ -694,6 +758,8 @@ pub unsafe extern "C" fn riflo_client_connect(
                 dispatcher,
                 pending_offers,
                 file_offer_slot,
+                monitor_select_slot: Arc::new(Mutex::new(None)),
+                monitor_list_slot,
             });
             unsafe { *out_session = Box::into_raw(boxed) };
             0
@@ -1316,4 +1382,109 @@ pub unsafe extern "C" fn riflo_session_host_clock_offset_ns(
 /// Herhangi bir thread'den çağrılabilir.
 pub unsafe extern "C" fn riflo_monotonic_time_ns() -> u64 {
     riflo_net::monotonic_time_ns()
+}
+
+#[unsafe(no_mangle)]
+/// Host: monitör seçim callback'i kaydeder.
+/// # Safety
+/// `riflo_session_set_monitor_select_callback` requires valid non-null handles obtained from the corresponding create function.
+pub unsafe extern "C" fn riflo_session_set_monitor_select_callback(
+    session: *mut RifloSession,
+    callback: Option<MonitorSelectCallbackFfi>,
+    user_data: *mut core::ffi::c_void,
+) -> i32 {
+    if session.is_null() {
+        return -1;
+    }
+    if let Ok(mut guard) = unsafe { &(*session) }.monitor_select_slot.lock() {
+        *guard = callback.map(|cb| (cb, UserData(user_data)));
+        0
+    } else {
+        -2
+    }
+}
+
+#[unsafe(no_mangle)]
+/// Client: monitör listesi callback'i kaydeder.
+/// # Safety
+/// `riflo_session_set_monitor_list_callback` requires valid non-null handles obtained from the corresponding create function.
+pub unsafe extern "C" fn riflo_session_set_monitor_list_callback(
+    session: *mut RifloSession,
+    callback: Option<MonitorListCallbackFfi>,
+    user_data: *mut core::ffi::c_void,
+) -> i32 {
+    if session.is_null() {
+        return -1;
+    }
+    if let Ok(mut guard) = unsafe { &(*session) }.monitor_list_slot.lock() {
+        *guard = callback.map(|cb| (cb, UserData(user_data)));
+        0
+    } else {
+        -2
+    }
+}
+
+#[unsafe(no_mangle)]
+/// Client: monitör seçimi gönderir.
+/// # Safety
+/// `riflo_session_select_monitor` requires valid non-null handles obtained from the corresponding create function.
+pub unsafe extern "C" fn riflo_session_select_monitor(
+    session: *mut RifloSession,
+    monitor_id: u8,
+) -> i32 {
+    if session.is_null() {
+        return -1;
+    }
+    let guard = match unsafe { (*session).kind.lock() } {
+        Ok(guard) => guard,
+        Err(_) => return -2,
+    };
+    match guard.as_ref() {
+        Some(SessionKind::Client(client)) => runtime()
+            .block_on(client.select_monitor(monitor_id))
+            .map(|()| 0)
+            .unwrap_or(-3),
+        _ => -4,
+    }
+}
+
+#[unsafe(no_mangle)]
+/// Host: monitör listesini client'a gönderir.
+/// # Safety
+/// `riflo_host_session_send_monitors` requires valid non-null handles; monitors pointer must be readable for count elements.
+pub unsafe extern "C" fn riflo_host_session_send_monitors(
+    session: *mut RifloSession,
+    monitors: *const RifloMonitorInfo,
+    count: usize,
+) -> i32 {
+    if session.is_null() || (monitors.is_null() && count > 0) {
+        return -1;
+    }
+    let list: Vec<riflo_protocol::MonitorInfo> =
+        unsafe { std::slice::from_raw_parts(monitors, count) }
+            .iter()
+            .map(|m| riflo_protocol::MonitorInfo {
+                monitor_id: m.monitor_id,
+                width: m.width,
+                height: m.height,
+                refresh_mhz: m.refresh_mhz,
+                scale_x100: m.scale_x100,
+                position_x: m.position_x,
+                position_y: m.position_y,
+                primary: m.primary != 0,
+            })
+            .collect();
+    let guard = match unsafe { (*session).kind.lock() } {
+        Ok(guard) => guard,
+        Err(_) => return -2,
+    };
+    match guard.as_ref() {
+        Some(SessionKind::Host(host)) => runtime()
+            .block_on(
+                host.send_control(riflo_protocol::ControlMessage::MonitorList { monitors: list }),
+            )
+            .map(|()| 0)
+            .unwrap_or(-3),
+        _ => -4,
+    }
 }

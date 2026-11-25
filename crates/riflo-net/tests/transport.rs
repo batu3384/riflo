@@ -637,9 +637,16 @@ async fn full_session_video_input_cursor_and_telemetry() {
     let host_task = tokio::spawn({
         let encoder = Arc::clone(&encoder);
         async move {
-            riflo_net::HostSession::new(host_conn, encoder, input_cb, host_clip_cb, 1100)
-                .await
-                .expect("host session")
+            riflo_net::HostSession::new(
+                host_conn,
+                encoder,
+                input_cb,
+                host_clip_cb,
+                1100,
+                Box::new(|_| {}),
+            )
+            .await
+            .expect("host session")
         }
     });
 
@@ -669,6 +676,7 @@ async fn full_session_video_input_cursor_and_telemetry() {
             cursor_callback: cursor_cb,
             clipboard_callback: client_clip_cb,
             audio_pcm_callback: audio_cb,
+            monitor_list_callback: Box::new(|_| {}),
         },
         riflo_core::ReassemblerConfig {
             fragment_stride: 1100,
@@ -1148,6 +1156,7 @@ async fn quality_profile_caps_encoder_bitrate() {
                 Box::new(|_| {}),
                 Box::new(|_| {}),
                 1100,
+                Box::new(|_| {}),
             )
             .await
             .expect("host session")
@@ -1164,6 +1173,7 @@ async fn quality_profile_caps_encoder_bitrate() {
             cursor_callback: Box::new(|_| {}),
             clipboard_callback: Box::new(|_| {}),
             audio_pcm_callback: Box::new(|_| {}),
+            monitor_list_callback: Box::new(|_| {}),
         },
         riflo_core::ReassemblerConfig {
             fragment_stride: 1100,
@@ -1194,4 +1204,115 @@ async fn quality_profile_caps_encoder_bitrate() {
     })
     .await
     .expect("fluent cap applied");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn monitor_list_flows_host_to_client_and_selection_flows_back() {
+    let pair = endpoint_pair().await;
+    let accept_task = tokio::spawn({
+        let host = pair.host.clone();
+        async move { host.accept().await.expect("accept") }
+    });
+    let client_conn = pair.client.connect(&pair.host_peer).await.expect("connect");
+    let host_conn = accept_task.await.expect("join");
+
+    let (host_video_tx, _hv) = tokio::sync::mpsc::channel(64);
+    let (host_audio_tx, _ha) = tokio::sync::mpsc::channel(64);
+    let _host_dispatch =
+        riflo_net::DatagramDispatcher::start(host_conn.clone(), host_video_tx, host_audio_tx);
+    let (client_video_tx, cv_rx) = tokio::sync::mpsc::channel(64);
+    let (client_audio_tx, ca_rx) = tokio::sync::mpsc::channel(64);
+    let client_dispatch = Arc::new(riflo_net::DatagramDispatcher::start(
+        client_conn.clone(),
+        client_video_tx,
+        client_audio_tx,
+    ));
+
+    let (select_tx, mut select_rx) = tokio::sync::mpsc::channel::<u8>(4);
+    let encoder = Arc::new(riflo_net::NoopEncoderControl);
+    let host_task = tokio::spawn(async move {
+        riflo_net::HostSession::new(
+            host_conn,
+            encoder,
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+            1100,
+            Box::new(move |id| {
+                let _ = select_tx.try_send(id);
+            }),
+        )
+        .await
+        .expect("host session")
+    });
+
+    let (list_tx, mut list_rx) = tokio::sync::mpsc::channel::<Vec<riflo_protocol::MonitorInfo>>(4);
+    let client_session = riflo_net::ClientSession::new(
+        client_conn,
+        Arc::clone(&client_dispatch),
+        riflo_net::ClientMediaPipeline {
+            video_rx: cv_rx,
+            audio_rx: ca_rx,
+            frame_callback: Box::new(|_, _| {}),
+            cursor_callback: Box::new(|_| {}),
+            clipboard_callback: Box::new(|_| {}),
+            audio_pcm_callback: Box::new(|_| {}),
+            monitor_list_callback: Box::new(move |monitors| {
+                let _ = list_tx.try_send(monitors);
+            }),
+        },
+        riflo_core::ReassemblerConfig {
+            fragment_stride: 1100,
+            ..riflo_core::ReassemblerConfig::default()
+        },
+    )
+    .await
+    .expect("client session");
+    let host_session = host_task.await.expect("host task");
+
+    host_session
+        .send_control(riflo_protocol::ControlMessage::MonitorList {
+            monitors: vec![
+                riflo_protocol::MonitorInfo {
+                    monitor_id: 0,
+                    width: 2560,
+                    height: 1440,
+                    refresh_mhz: 120_000,
+                    scale_x100: 200,
+                    position_x: 0,
+                    position_y: 0,
+                    primary: true,
+                },
+                riflo_protocol::MonitorInfo {
+                    monitor_id: 1,
+                    width: 1920,
+                    height: 1080,
+                    refresh_mhz: 60_000,
+                    scale_x100: 100,
+                    position_x: 2560,
+                    position_y: 0,
+                    primary: false,
+                },
+            ],
+        })
+        .await
+        .expect("send monitor list");
+
+    let received = timeout(Duration::from_secs(3), list_rx.recv())
+        .await
+        .expect("monitor list timeout")
+        .expect("channel open");
+    assert_eq!(received.len(), 2);
+    assert_eq!(received[0].width, 2560);
+    assert!(received[0].primary);
+    assert_eq!(received[1].position_x, 2560);
+
+    client_session
+        .select_monitor(1)
+        .await
+        .expect("select monitor");
+    let selected = timeout(Duration::from_secs(3), select_rx.recv())
+        .await
+        .expect("select timeout")
+        .expect("channel open");
+    assert_eq!(selected, 1);
 }

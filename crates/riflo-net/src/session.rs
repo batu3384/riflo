@@ -21,6 +21,7 @@ pub type SharedControlSend = Arc<AsyncMutex<iroh::endpoint::SendStream>>;
 pub type FrameCallback = Box<dyn FnMut(CompletedFrame, &[u8]) + Send>;
 pub type ClipboardCallback = Box<dyn FnMut(ClipboardMessage) + Send>;
 pub type InputCallback = Box<dyn FnMut(InputMessage) + Send>;
+pub type MonitorListCallback = Box<dyn FnMut(Vec<riflo_protocol::MonitorInfo>) + Send>;
 
 pub struct HostSession {
     connection: RifloConnection,
@@ -39,6 +40,7 @@ impl HostSession {
         input_callback: InputCallback,
         clipboard_callback: ClipboardCallback,
         fragment_payload: usize,
+        mut monitor_callback: Box<dyn FnMut(u8) + Send>,
     ) -> Result<Self> {
         let (control_kind, control_send, mut control_recv) = connection.accept_bi_stream().await?;
         if control_kind != StreamKind::Control {
@@ -103,6 +105,9 @@ impl HostSession {
                             &ControlMessage::RequestKeyframe { stream_id },
                             &encoder,
                         );
+                    }
+                    ControlMessage::SelectMonitor { monitor_id } => {
+                        monitor_callback(monitor_id);
                     }
                     ControlMessage::Disconnect { .. } => break,
                     _ => {}
@@ -227,6 +232,7 @@ pub struct ClientMediaPipeline {
     pub cursor_callback: InputCallback,
     pub clipboard_callback: ClipboardCallback,
     pub audio_pcm_callback: crate::AudioPcmCallback,
+    pub monitor_list_callback: MonitorListCallback,
 }
 
 impl ClientSession {
@@ -243,8 +249,10 @@ impl ClientSession {
             cursor_callback,
             clipboard_callback,
             audio_pcm_callback,
+            mut monitor_list_callback,
         } = pipeline;
-        let (control_send, _control_recv) = connection.open_bi_stream(StreamKind::Control).await?;
+        let (control_send, mut control_recv) =
+            connection.open_bi_stream(StreamKind::Control).await?;
         let (input_send, mut input_recv) = connection.open_bi_stream(StreamKind::Input).await?;
         let (clipboard_send, mut clipboard_recv) =
             connection.open_bi_stream(StreamKind::Clipboard).await?;
@@ -286,6 +294,19 @@ impl ClientSession {
                 }
             }));
         }
+        tasks.push(tokio::spawn(async move {
+            let mut scratch = Vec::new();
+            loop {
+                match recv_control_message(&mut control_recv, &mut scratch).await {
+                    Ok(ControlMessage::MonitorList { monitors }) => {
+                        monitor_list_callback(monitors);
+                    }
+                    Ok(ControlMessage::Disconnect { .. }) => break,
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+        }));
         {
             let control = Arc::clone(&control_send);
             tasks.push(tokio::spawn(async move {
@@ -384,6 +405,11 @@ impl ClientSession {
         encode_input_frame(&message, &mut wire)?;
         let mut guard = self.input_send.lock().await;
         write_encoded_frame(&mut guard, &wire).await
+    }
+
+    pub async fn select_monitor(&self, monitor_id: u8) -> Result<()> {
+        let mut guard = self.control_send.lock().await;
+        send_control_message(&mut guard, &ControlMessage::SelectMonitor { monitor_id }).await
     }
 
     pub async fn send_quality_profile(&self, profile: riflo_protocol::Quality) -> Result<()> {

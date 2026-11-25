@@ -119,6 +119,19 @@ struct HudPill: View {
                     .foregroundStyle(.white.opacity(0.7))
             }
 
+            if controller.monitors.count > 1 {
+                Picker("", selection: Binding(
+                    get: { controller.activeMonitor },
+                    set: { controller.selectMonitor($0) }
+                )) {
+                    ForEach(controller.monitors, id: \.monitor_id) { monitor in
+                        Text("Ekran \(monitor.monitor_id + 1)").tag(monitor.monitor_id)
+                    }
+                }
+                .pickerStyle(.menu)
+                .frame(width: 100)
+            }
+
             Picker("", selection: Binding(
                 get: { controller.quality },
                 set: { controller.setQuality($0) }
