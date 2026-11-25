@@ -409,3 +409,6 @@ session kanalını kirletebiliyordu.
 - **Hello/version negotiation düşük değerli çıktı**: spec §12 uyumsuzluğu ALPN seviyesinde çözüyor (`riflo/2`) — Hello'nun version alanı aynı majör içinde bilgilendirme amaçlı. Caps/name zaten ayrı mesajlarla akıyor.
 - **MonitorList zinciri tam çıktı** (yanlış alarm): host session kabulünde + pipeline kurulumunda sendMonitors çağırıyor; client callback→UI bağlı; SelectMonitor handler'ı host tarafında display switch yapıyor.
 
+### iOS uzak imleç render + cursor doğrulaması
+
+iOS'ta onCursor boştu — host imleci hiç render edilmiyordu. Controller state + overlay + harness periyodik cursor + XCUITest 9. aşama. PASS (23.9s) — tek testte 9 kanal/aşama doğrulanıyor.
