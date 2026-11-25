@@ -110,3 +110,23 @@ Bilinen sınırlar: FFI kimliği kalıcı değil (keyring'e yazılmıyor), disco
 3. Windows capture/encode entegrasyonu + WASAPI ses + Windows pano OS entegrasyonu
 4. ~~Monitör seçimi + kalite profili~~ TAMAM (net+FFI+Swift; monitör bilgisi pozisyon/scale/refresh alanları yaklaşık — shortcut). **Kalan:** AV1/H264 fallback — Capabilities anlaşması TAMAM (çift yönlü ilan+sorgulama, net/FFI/Swift, E2E doğrulamalı)
 5. AV1/H264 fallback stratejisi, paketleme/imzalama/notarization
+
+
+## Tur kapanışı — Windows toolchain + clipboard + paketleme (3 commit: b0a606c, 13729d6, 8d8e394)
+
+**Tamamlanan:**
+- Windows cross-compile toolchain çözüldü: xwin CRT/SDK + clang-cl/llvm-ar shim (scripts/windows-cross-env.sh); ring/blake3 C derlemesi geçiyor
+- Windows host oturum orkestrasyonu ilk kez typecheck oldu (net-session feature): capture→encode→net→inject + MftEncoderControl ABR köprüsü
+- Windows QPC makine-geneli saat (connection.rs Instant shortcut'ı kapandı)
+- Windows pano metin senkronu: sequence polling + loop prevention, session loop'u ve apply callback hazır
+- directTouch mutlak eşleme commit'lendi
+- **macOS paketleme çalışıyor**: scripts/package-macos-app.sh → dist/RifloMac.app, launch doğrulandı
+
+**Doğrulama matrisi:** workspace 96/96, Windows cross clippy -D warnings temiz, .app launch OK
+
+**Kalan öncelikler (güncel sıra):**
+1. AV1/H264 fallback stratejisi — client decode caps artık ilan ediliyor; host caps'e göre codec seçmiyor (HEVC-only)
+2. iOS app bundle (Xcode project — SwiftPM .app üretmez)
+3. RifloWinUI — .NET SDK yok, doğrulanamaz; doğrulanabilir kısmı Windows rust tarafı tamamlandı
+4. Developer ID imza + notarization (paketleme var, dağıtım hazır değil)
+5. İnsan bloğu: gerçek cihaz doğrulamaları (TCC ekran kaydı, Windows cihaz runtime, iOS cihaz)
