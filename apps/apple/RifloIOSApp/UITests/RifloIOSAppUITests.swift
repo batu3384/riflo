@@ -37,5 +37,9 @@ final class RifloIOSAppUITests: XCTestCase {
         // pairing + QUIC connect ağ gecikmesiyle birkaç saniye sürebilir
         let sessionSurface = app.otherElements["riflo-session-surface"]
         XCTAssertTrue(sessionSurface.waitForExistence(timeout: 20), "oturum ekranı açılmadı — pairing/connect başarısız")
+
+        // 4) cross-device video — harness sentetik akışı decode edilip render edilmeli
+        let frameIndicator = app.staticTexts["riflo-video-frames"]
+        XCTAssertTrue(frameIndicator.waitForExistence(timeout: 20), "video karesi decode edilmedi — cross-device video akışı çalışmıyor")
     }
 }

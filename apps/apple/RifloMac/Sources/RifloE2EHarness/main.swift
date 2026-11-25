@@ -164,9 +164,61 @@ func advertiseOnlyMain() {
         try? pin.write(toFile: "/tmp/riflo-test-pin", atomically: true, encoding: .utf8)
         print("advertise-only: aktif peerId=\((try? host.peerId) ?? "?") pairing-armed — Ctrl+C ile kapat")
         fflush(stdout)
+        // cross-device video doğrulaması: oturum kabul edilince sentetik akış başlar
+        Thread.detachNewThread {
+            do {
+                let session = try host.acceptSession(
+                    onKeyframeRequest: {},
+                    onBitrate: { _ in },
+                    onFps: { _ in },
+                    onInput: { _ in },
+                    onClipboard: { _ in }
+                )
+                print("advertise-only: oturum kabul edildi — sentetik video akışı başlıyor")
+                fflush(stdout)
+                streamSyntheticVideo(session: session)
+            } catch {
+                FileHandle.standardError.write(Data("advertise accept hatası: \(error)\n".utf8))
+            }
+        }
         while true { Thread.sleep(forTimeInterval: 60) }
     } catch {
         fail("advertise-only hatası: \(error)")
+    }
+}
+
+// Cross-device video testi için sürekli sentetik akış — 60fps hedefiyle moving
+// pattern üretir, encoder çıkışını wire formatında oturuma gönderir.
+func streamSyntheticVideo(session: RifloSession) {
+    let encoder = EncodeEngine()
+    let sink = EncodeSink()
+    encoder.output = sink
+    do {
+        try encoder.start(configuration: EncodeConfiguration(
+            width: width, height: height, bitrate: 8_000_000, expectedFrameRate: 60, codec: .hevc
+        ))
+    } catch {
+        FileHandle.standardError.write(Data("advertise encoder start: \(error)\n".utf8))
+        return
+    }
+    sink.onAccessUnit = { accessUnit in
+        let wire = HevcWireFormat.embedParameterSets(accessUnit: accessUnit)
+        wire.withUnsafeBytes { buffer in
+            guard let base = buffer.baseAddress else { return }
+            try? session.sendVideo(
+                data: base, length: buffer.count,
+                ptsNs: RifloSession.wireDomainPts(accessUnit.presentationTimeNs),
+                codec: accessUnit.codecWireValue, keyframe: accessUnit.isKeyframe
+            )
+        }
+    }
+    var index = 0
+    while true {
+        guard let frame = makeMovingNV12Frame(width: width, height: height, frameIndex: index) else { return }
+        let pts = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        encoder.encode(frame: CapturedFrame(pixelBuffer: frame, presentationTimeNs: pts))
+        index += 1
+        usleep(16_000)
     }
 }
 

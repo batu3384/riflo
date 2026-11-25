@@ -14,6 +14,7 @@ public final class ClientSessionController: ObservableObject {
     @Published public private(set) var devices: [DiscoveredDevice] = []
     @Published public private(set) var state: SessionState = .idle
     @Published public private(set) var errorMessage: String?
+    @Published public private(set) var decodedFrameCount = 0
 
     public enum SessionState: Equatable {
         case idle
@@ -136,6 +137,9 @@ public final class ClientSessionController: ObservableObject {
 extension ClientSessionController: DecodeOutput {
     nonisolated public func decodeEngine(_ engine: DecodeEngine, didDecode pixelBuffer: CVPixelBuffer, presentationTimeNs: UInt64) {
         metalRenderer.render(pixelBuffer: pixelBuffer)
+        Task { @MainActor [weak self] in
+            self?.decodedFrameCount += 1
+        }
     }
 
     nonisolated public func decodeEngineDidDropFrame(_ engine: DecodeEngine) {

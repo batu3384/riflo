@@ -17,6 +17,16 @@ public struct SessionView: View {
         GestureCaptureView(controller: controller)
             .accessibilityIdentifier("riflo-session-surface")
             .ignoresSafeArea()
+            .overlay(alignment: .bottom) {
+                if controller.decodedFrameCount > 0 {
+                    Text("\(controller.decodedFrameCount) kare")
+                        .font(.caption2)
+                        .padding(6)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .padding(.bottom, 8)
+                        .accessibilityIdentifier("riflo-video-frames")
+                }
+            }
             .overlay(alignment: .top) {
                 if controller.state != .connected {
                     Text(statusText)
