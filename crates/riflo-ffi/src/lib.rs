@@ -759,30 +759,24 @@ pub unsafe extern "C" fn riflo_discovery_start(
     let started = runtime().block_on(async {
         let browser = MdnsBrowser::start().ok()?;
         let task = tokio::spawn(async move {
-            loop {
-                match browser.next_peer().await {
-                    Ok(peer) => {
-                        let id =
-                            std::ffi::CString::new(peer.peer_id.to_string()).unwrap_or_default();
-                        let name =
-                            std::ffi::CString::new(peer.device_name.clone().unwrap_or_default())
-                                .unwrap_or_default();
-                        let (ip, port) = peer
-                            .direct_addrs
-                            .first()
-                            .map(|addr| (addr.ip().to_string(), addr.port()))
-                            .unwrap_or_else(|| (String::new(), 0));
-                        let ip_c = std::ffi::CString::new(ip).unwrap_or_default();
-                        callback(
-                            user_data.ptr(),
-                            id.as_ptr(),
-                            name.as_ptr(),
-                            ip_c.as_ptr(),
-                            port,
-                        );
-                    }
-                    Err(_) => break,
-                }
+            while let Ok(peer) = browser.next_peer().await {
+                let id = std::ffi::CString::new(peer.peer_id.to_string()).unwrap_or_default();
+                let name =
+                    std::ffi::CString::new(peer.device_name.clone().unwrap_or_default())
+                        .unwrap_or_default();
+                let (ip, port) = peer
+                    .direct_addrs
+                    .first()
+                    .map(|addr| (addr.ip().to_string(), addr.port()))
+                    .unwrap_or_else(|| (String::new(), 0));
+                let ip_c = std::ffi::CString::new(ip).unwrap_or_default();
+                callback(
+                    user_data.ptr(),
+                    id.as_ptr(),
+                    name.as_ptr(),
+                    ip_c.as_ptr(),
+                    port,
+                );
             }
         });
         Some(task)
@@ -805,4 +799,18 @@ pub unsafe extern "C" fn riflo_discovery_stop(discovery: *mut RifloDiscovery) {
     }
     let boxed = unsafe { Box::from_raw(discovery) };
     boxed.task.abort();
+}
+
+/// Maps a macOS virtual keycode to a USB HID usage id.
+/// Returns 0 when the keycode is unmapped; always safe to call.
+#[unsafe(no_mangle)]
+pub extern "C" fn riflo_input_macos_keycode_to_usage(keycode: u16) -> u32 {
+    riflo_input::macos::keycode_to_usage(keycode).unwrap_or(0)
+}
+
+/// Maps a Windows virtual scancode to a USB HID usage id.
+/// Returns 0 when unmapped; always safe to call.
+#[unsafe(no_mangle)]
+pub extern "C" fn riflo_input_windows_scancode_to_usage(scancode: u16) -> u32 {
+    riflo_input::windows::scancode_to_usage(scancode).unwrap_or(0)
 }

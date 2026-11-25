@@ -1,0 +1,179 @@
+import CRiflo
+import Foundation
+
+public final class RifloSession {
+    var handle: OpaquePointer?
+    var retainedContext: UnsafeMutableRawPointer?
+
+    init(handle: OpaquePointer?, context: UnsafeMutableRawPointer?) {
+        self.handle = handle
+        self.retainedContext = context
+    }
+
+    public func sendVideo(data: UnsafeRawPointer, length: Int, ptsNs: UInt64, keyframe: Bool) throws {
+        try require(riflo_session_send_video(handle, data.assumingMemoryBound(to: UInt8.self), UInt(length), ptsNs, keyframe))
+    }
+
+    public func sendInput(_ event: InputEvent) throws {
+        switch event {
+        case .key(let usageId, let down):
+            try require(riflo_session_send_key_input(handle, usageId, down))
+        case .mouseMoveAbsolute(let x, let y):
+            try require(riflo_session_send_mouse_move(handle, false, x, y))
+        case .mouseMoveRelative(let dx, let dy):
+            try require(riflo_session_send_mouse_move(handle, true, dx, dy))
+        case .mouseButton(let button, let down):
+            try require(riflo_session_send_mouse_button(handle, button, down))
+        case .scroll(let dx, let dy):
+            try require(riflo_session_send_scroll(handle, dx, dy))
+        case .cursorPosition, .cursorShape:
+            break
+        }
+    }
+
+    public func requestKeyframe() throws {
+        try require(riflo_session_request_keyframe(handle))
+    }
+
+    public func measureRtt() -> UInt32? {
+        var rtt: UInt32 = 0
+        guard riflo_session_measure_rtt_us(handle, &rtt) == 0 else { return nil }
+        return rtt
+    }
+
+    public func close() {
+        guard let handle else { return }
+        self.handle = nil
+        riflo_session_close(handle)
+        if let context = retainedContext {
+            Unmanaged<AnyObject>.fromOpaque(context).release()
+            retainedContext = nil
+        }
+    }
+
+    deinit {
+        close()
+    }
+}
+
+final class HostAcceptContext {
+    var onKeyframeRequest: () -> Void = {}
+    var onBitrate: (UInt32) -> Void = { _ in }
+    var onFps: (UInt16) -> Void = { _ in }
+    var onInput: (InputEvent) -> Void = { _ in }
+}
+
+private func inputEventFrom(kind: Int32, a: Int32, b: Int32, c: Int64) -> InputEvent? {
+    switch kind {
+    case 1: return .key(usageId: UInt32(bitPattern: a), down: b != 0)
+    case 2: return .mouseMoveAbsolute(x: a, y: b)
+    case 3: return .mouseMoveRelative(dx: a, dy: b)
+    case 4: return .mouseButton(button: UInt8(clamping: a), down: b != 0)
+    case 5: return .scroll(dx: Int16(clamping: a), dy: Int16(clamping: b))
+    case 6: return .cursorPosition(x: a, y: b)
+    case 7: return .cursorShape(hash: UInt64(bitPattern: c))
+    default: return nil
+    }
+}
+
+private let hostKeyframeCallback: @convention(c) (UnsafeMutableRawPointer?) -> Void = { userData in
+    guard let userData else { return }
+    let context = Unmanaged<HostAcceptContext>.fromOpaque(userData).takeUnretainedValue()
+    context.onKeyframeRequest()
+}
+
+private let hostBitrateCallback: @convention(c) (UnsafeMutableRawPointer?, UInt32) -> Void = { userData, bitrate in
+    guard let userData else { return }
+    let context = Unmanaged<HostAcceptContext>.fromOpaque(userData).takeUnretainedValue()
+    context.onBitrate(bitrate)
+}
+
+private let hostFpsCallback: @convention(c) (UnsafeMutableRawPointer?, UInt16) -> Void = { userData, fps in
+    guard let userData else { return }
+    let context = Unmanaged<HostAcceptContext>.fromOpaque(userData).takeUnretainedValue()
+    context.onFps(fps)
+}
+
+private let hostInputCallback: @convention(c) (UnsafeMutableRawPointer?, Int32, Int32, Int32, Int64) -> Void = { userData, kind, a, b, c in
+    guard let userData, let event = inputEventFrom(kind: kind, a: a, b: b, c: c) else { return }
+    let context = Unmanaged<HostAcceptContext>.fromOpaque(userData).takeUnretainedValue()
+    context.onInput(event)
+}
+
+extension RifloHostHandle {
+    public func acceptSession(
+        onKeyframeRequest: @escaping () -> Void,
+        onBitrate: @escaping (UInt32) -> Void,
+        onFps: @escaping (UInt16) -> Void,
+        onInput: @escaping (InputEvent) -> Void
+    ) throws -> RifloSession {
+        let context = HostAcceptContext()
+        context.onKeyframeRequest = onKeyframeRequest
+        context.onBitrate = onBitrate
+        context.onFps = onFps
+        context.onInput = onInput
+        let opaque = Unmanaged.passRetained(context).toOpaque()
+
+        var callbacks = RifloEncoderCallbacks()
+        callbacks.user_data = opaque
+        callbacks.on_keyframe_request = hostKeyframeCallback
+        callbacks.on_bitrate = hostBitrateCallback
+        callbacks.on_fps = hostFpsCallback
+
+        var session: OpaquePointer?
+        let status = riflo_host_accept(handle, callbacks, hostInputCallback, opaque, &session)
+        if status != 0 {
+            Unmanaged<HostAcceptContext>.fromOpaque(opaque).release()
+            throw RifloError(status: status)
+        }
+        return RifloSession(handle: session, context: opaque)
+    }
+}
+
+final class ClientConnectContext {
+    var onFrame: (UInt64, Bool, UnsafeRawBufferPointer) -> Void = { _, _, _ in }
+    var onCursor: (InputEvent) -> Void = { _ in }
+}
+
+private let clientFrameCallback: @convention(c) (UnsafeMutableRawPointer?, UInt64, Bool, UnsafePointer<UInt8>?, UInt) -> Void = { userData, pts, keyframe, data, len in
+    guard let userData, let data, len > 0 else { return }
+    let context = Unmanaged<ClientConnectContext>.fromOpaque(userData).takeUnretainedValue()
+    let buffer = UnsafeRawBufferPointer(start: data, count: Int(len))
+    context.onFrame(pts, keyframe, buffer)
+}
+
+private let clientCursorCallback: @convention(c) (UnsafeMutableRawPointer?, Int32, Int32, Int32, Int64) -> Void = { userData, kind, a, b, c in
+    guard let userData, let event = inputEventFrom(kind: kind, a: a, b: b, c: c) else { return }
+    let context = Unmanaged<ClientConnectContext>.fromOpaque(userData).takeUnretainedValue()
+    context.onCursor(event)
+}
+
+extension RifloClientHandle {
+    public func connect(
+        to device: DiscoveredDevice,
+        onFrame: @escaping (UInt64, Bool, UnsafeRawBufferPointer) -> Void,
+        onCursor: @escaping (InputEvent) -> Void
+    ) throws -> RifloSession {
+        let context = ClientConnectContext()
+        context.onFrame = onFrame
+        context.onCursor = onCursor
+        let opaque = Unmanaged.passRetained(context).toOpaque()
+
+        var session: OpaquePointer?
+        let status = device.ip.withCString { ipC in
+            device.peerId.withCString { peerC in
+                riflo_client_connect(
+                    handle, ipC, device.port, peerC,
+                    clientFrameCallback, opaque,
+                    clientCursorCallback, opaque,
+                    &session
+                )
+            }
+        }
+        if status != 0 {
+            Unmanaged<ClientConnectContext>.fromOpaque(opaque).release()
+            throw RifloError(status: status)
+        }
+        return RifloSession(handle: session, context: opaque)
+    }
+}

@@ -12,6 +12,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 bytes.workspace = true
 riflo-core = { path = "../riflo-core" }
+riflo-input = { path = "../riflo-input" }
 riflo-crypto = { path = "../riflo-crypto" }
 riflo-net = { path = "../riflo-net" }
 riflo-protocol = { path = "../riflo-protocol" }

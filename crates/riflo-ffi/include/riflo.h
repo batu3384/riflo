@@ -96,6 +96,7 @@ int32_t riflo_host_udp_port(RifloHost* host, uint16_t* out_port);
 int32_t riflo_host_advertise(RifloHost* host, const char* device_name);
 int32_t riflo_discovery_start(RifloDiscoveredCallback callback, void* user_data, RifloDiscovery** out_discovery);
 void riflo_discovery_stop(RifloDiscovery* discovery);
+int32_t riflo_client_trust_peer(RifloClient* client, const char* peer_id);
 int32_t riflo_host_trust_peer(RifloHost* host, const char* peer_id);
 int32_t riflo_client_connect(
     RifloClient* client,
@@ -131,6 +132,9 @@ int32_t riflo_session_request_keyframe(RifloSession* session);
 int32_t riflo_session_telemetry(RifloSession* session, RifloTelemetry* out_telemetry);
 int32_t riflo_session_measure_rtt_us(RifloSession* session, uint32_t* out_rtt_us);
 void riflo_session_close(RifloSession* session);
+
+uint32_t riflo_input_macos_keycode_to_usage(uint16_t keycode);
+uint32_t riflo_input_windows_scancode_to_usage(uint16_t scancode);
 
 #ifdef __cplusplus
 }

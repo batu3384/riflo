@@ -2833,6 +2833,7 @@ dependencies = [
  "bytes",
  "riflo-core",
  "riflo-crypto",
+ "riflo-input",
  "riflo-net",
  "riflo-protocol",
  "thiserror 2.0.21",

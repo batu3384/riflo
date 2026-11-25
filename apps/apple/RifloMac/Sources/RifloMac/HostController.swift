@@ -1,0 +1,173 @@
+import CoreVideo
+import Foundation
+import RifloCore
+import RifloMedia
+import ScreenCaptureKit
+
+final class HostController: NSObject, @unchecked Sendable {
+    private(set) var peerId = ""
+    private var handle: RifloHostHandle?
+    private var capture: CaptureEngine?
+    private var encoder: EncodeEngine?
+    private let injector = InputInjector()
+    private var acceptThread: Thread?
+    private var session: RifloSession?
+    private var running = false
+    private let lock = NSLock()
+    private weak var appState: AppState?
+
+    @MainActor func start(appState: AppState) throws {
+        self.appState = appState
+        let handle = try RifloHostHandle()
+        self.handle = handle
+        peerId = (try? handle.peerId) ?? ""
+
+        for trusted in appState.trustedPeerIds {
+            try? handle.trustPeer(trusted)
+        }
+
+        try handle.advertise(deviceName: Host.current().localizedName ?? "Riflo Mac")
+
+        if !InputInjector.accessibilityPermissionGranted() {
+            _ = InputInjector.requestAccessibilityPermission()
+        }
+
+        running = true
+        let thread = Thread { [weak self] in
+            self?.acceptLoop()
+        }
+        thread.name = "riflo-host-accept"
+        thread.qualityOfService = .userInitiated
+        acceptThread = thread
+        thread.start()
+    }
+
+    private func acceptLoop() {
+        guard let handle else { return }
+        while running {
+            do {
+                let session = try handle.acceptSession(
+                    onKeyframeRequest: { [weak self] in
+                        self?.encoder?.requestKeyframe()
+                    },
+                    onBitrate: { [weak self] bitrate in
+                        self?.encoder?.setBitrate(Int(bitrate))
+                    },
+                    onFps: { _ in },
+                    onInput: { [weak self] event in
+                        self?.injectInput(event)
+                    }
+                )
+                lock.lock()
+                self.session = session
+                lock.unlock()
+                startMediaPipeline()
+                return
+            } catch {
+                if running {
+                    Thread.sleep(forTimeInterval: 0.5)
+                }
+            }
+        }
+    }
+
+    private func startMediaPipeline() {
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                guard let display = content.displays.first else { return }
+                let configuration = CaptureConfiguration(
+                    width: display.width,
+                    height: display.height,
+                    fps: 60
+                )
+                let capture = CaptureEngine()
+                let encoder = EncodeEngine()
+                encoder.output = self
+                try encoder.start(configuration: EncodeConfiguration(
+                    width: display.width,
+                    height: display.height,
+                    bitrate: 12_000_000,
+                    expectedFrameRate: 60
+                ))
+                capture.output = self
+                try await capture.start(display: display, configuration: configuration)
+                self.capture = capture
+                self.encoder = encoder
+            } catch {
+                await MainActor.run { [weak self] in
+                    self?.appState?.hostError = "Medya hattı başlatılamadı: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func injectInput(_ event: InputEvent) {
+        do {
+            switch event {
+            case .key(let usageId, let down):
+                try injector.injectKey(hidUsage: usageId, down: down)
+            case .mouseMoveAbsolute(let x, let y):
+                let size = screenSize()
+                try injector.injectMouseMoveAbsolute(x: x, y: y, screenWidth: Int32(size.width), screenHeight: Int32(size.height))
+            case .mouseMoveRelative(let dx, let dy):
+                try injector.injectMouseMoveRelative(dx: dx, dy: dy)
+            case .mouseButton(let button, let down):
+                try injector.injectMouseButton(button: button, down: down, at: currentMouseLocation())
+            case .scroll(let dx, let dy):
+                try injector.injectScroll(dx: dx, dy: dy)
+            case .cursorPosition, .cursorShape:
+                break
+            }
+        } catch {}
+    }
+
+    private func screenSize() -> CGSize {
+        NSScreen.main?.frame.size ?? CGSize(width: 1920, height: 1080)
+    }
+
+    private func currentMouseLocation() -> CGPoint {
+        NSEvent.mouseLocation
+    }
+
+    func stop() {
+        running = false
+        session?.close()
+        session = nil
+        let capture = self.capture
+        self.capture = nil
+        Task {
+            await capture?.stop()
+        }
+        encoder?.stop()
+        encoder = nil
+        handle = nil
+    }
+}
+
+extension HostController: CaptureOutput {
+    func captureEngine(_ engine: CaptureEngine, didCapture frame: CapturedFrame) {
+        encoder?.encode(frame: frame)
+    }
+
+    func captureEngine(_ engine: CaptureEngine, didFail error: MediaError) {}
+}
+
+extension HostController: EncodeOutput {
+    func encodeEngine(_ engine: EncodeEngine, didProduce accessUnit: EncodedAccessUnit) {
+        lock.lock()
+        let session = self.session
+        lock.unlock()
+        guard let session else { return }
+        accessUnit.data.withUnsafeBytes { buffer in
+            guard let base = buffer.baseAddress else { return }
+            try? session.sendVideo(
+                data: base,
+                length: buffer.count,
+                ptsNs: accessUnit.presentationTimeNs,
+                keyframe: accessUnit.isKeyframe
+            )
+        }
+    }
+}
