@@ -47,6 +47,15 @@ final class HostController: NSObject, @unchecked Sendable {
         thread.start()
     }
 
+    func beginPairing() throws -> String {
+        guard let handle else { throw RifloError.operationFailed("host başlatılmadı") }
+        return try handle.beginPairing(ttl: 120)
+    }
+
+    func endPairing() {
+        handle?.endPairing()
+    }
+
     private func acceptLoop() {
         guard let handle else { return }
         while running {

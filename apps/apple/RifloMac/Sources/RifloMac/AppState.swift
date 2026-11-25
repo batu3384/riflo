@@ -6,6 +6,8 @@ import RifloCore
 @MainActor
 final class AppState {
     var hostEnabled = false
+    var pairingPin: String?
+    var pairingInProgress = false
     var hostError: String?
     var devices: [DiscoveredDevice] = []
     var trustedPeerIds: Set<String> = []
@@ -58,6 +60,52 @@ final class AppState {
                 hostPeerId = controller.peerId
             } catch {
                 hostError = "Host başlatılamadı: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func togglePairing() {
+        if pairingPin != nil {
+            host?.endPairing()
+            pairingPin = nil
+            return
+        }
+        guard let host else {
+            hostError = "Eşleştirme için önce Paylaş açık olmalı"
+            return
+        }
+        do {
+            pairingPin = try host.beginPairing()
+        } catch {
+            hostError = "Eşleştirme başlatılamadı: \(error.localizedDescription)"
+        }
+    }
+
+    func pair(_ device: DiscoveredDevice, pin: String, completion: @MainActor @escaping (Bool) -> Void) {
+        guard let clientHandle else {
+            completion(false)
+            return
+        }
+        pairingInProgress = true
+        Task.detached { [weak self] in
+            var paired = false
+            var pairError: Error?
+            do {
+                try clientHandle.pair(ip: device.ip, port: device.port, peerId: device.peerId, pin: pin)
+                paired = true
+            } catch {
+                pairError = error
+            }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.pairingInProgress = false
+                if paired {
+                    self.trustedPeerIds.insert(device.peerId)
+                    completion(true)
+                } else {
+                    self.hostError = "Eşleştirme reddedildi: \(pairError?.localizedDescription ?? "bilinmeyen")"
+                    completion(false)
+                }
             }
         }
     }

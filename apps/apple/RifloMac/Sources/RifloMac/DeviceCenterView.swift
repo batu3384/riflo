@@ -9,6 +9,7 @@ struct DeviceCenterView: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider().opacity(0.3)
+            pairingBanner
             deviceList
             Divider().opacity(0.3)
             footer
@@ -26,6 +27,18 @@ struct DeviceCenterView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.white)
             Spacer()
+            if appState.hostEnabled {
+                Button(action: { appState.togglePairing() }) {
+                    Text(appState.pairingPin == nil ? "Eşleştir" : "İptal")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(appState.pairingPin == nil ? Color.accentColor.opacity(0.7) : Color.red.opacity(0.5))
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                }
+                .buttonStyle(.plain)
+            }
             Toggle(isOn: Binding(
                 get: { appState.hostEnabled },
                 set: { _ in appState.toggleHost() }
@@ -39,6 +52,25 @@ struct DeviceCenterView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+
+    private var pairingBanner: some View {
+        Group {
+            if let pin = appState.pairingPin {
+                VStack(spacing: 4) {
+                    Text("Eşleştirme PIN'i (2 dk geçerli)")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.white.opacity(0.6))
+                    Text(pin)
+                        .font(.system(size: 26, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .tracking(6)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(Color.accentColor.opacity(0.15))
+            }
+        }
     }
 
     private var deviceList: some View {
@@ -56,8 +88,8 @@ struct DeviceCenterView: View {
                         appState.connect(to: device) { peerId in
                             openWindow(id: "session", value: peerId)
                         }
-                    } onTrust: {
-                        appState.trust(device)
+                    } onPair: { pin, completion in
+                        appState.pair(device, pin: pin, completion: completion)
                     }
                 }
             }
@@ -95,8 +127,11 @@ struct DeviceRow: View {
     let device: DiscoveredDevice
     let trusted: Bool
     let onConnect: () -> Void
-    let onTrust: () -> Void
+    let onPair: (String, @MainActor @escaping (Bool) -> Void) -> Void
     @State private var hovering = false
+    @State private var pinInput = ""
+    @State private var pairing = false
+    @State private var pinRejected = false
 
     var body: some View {
         HStack(spacing: 10) {
@@ -126,15 +161,38 @@ struct DeviceRow: View {
                 .padding(.vertical, 5)
                 .background(Color(red: 0.11, green: 0.44, blue: 0.59), in: Capsule())
             } else {
-                Button("Güven") {
-                    onTrust()
+                HStack(spacing: 6) {
+                    TextField("PIN", text: $pinInput)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .frame(width: 62)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(.white.opacity(0.1), in: Capsule())
+                        .overlay(
+                            Capsule().stroke(pinRejected ? Color.red : .clear, lineWidth: 1)
+                        )
+                        .onChange(of: pinInput) { _, _ in pinRejected = false }
+                    Button(pairing ? "…" : "Eşleştir") {
+                        guard pinInput.count == 6, !pairing else { return }
+                        pairing = true
+                        onPair(pinInput) { ok in
+                            pairing = false
+                            if !ok {
+                                pinRejected = true
+                                pinInput = ""
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(pinInput.count == 6 ? 1.0 : 0.4))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(.white.opacity(0.12), in: Capsule())
+                    .disabled(pinInput.count != 6 || pairing)
                 }
-                .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(.white.opacity(0.85))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .background(.white.opacity(0.12), in: Capsule())
             }
         }
         .padding(.horizontal, 14)

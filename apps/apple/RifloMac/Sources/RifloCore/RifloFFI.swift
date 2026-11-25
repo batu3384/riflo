@@ -7,6 +7,7 @@ public enum RifloError: Error, Sendable {
     case networkError
     case closed
     case unknown(Int32)
+    case operationFailed(String)
 
     init(status: Int32) {
         switch status {
@@ -85,6 +86,19 @@ public final class RifloHostHandle: @unchecked Sendable {
         }
     }
 
+    public func beginPairing(ttl: UInt64 = 120) throws -> String {
+        var buffer = [CChar](repeating: 0, count: 7)
+        let status = buffer.withUnsafeMutableBufferPointer { ptr in
+            riflo_host_pairing_begin(handle, ttl, ptr.baseAddress)
+        }
+        try require(status)
+        return String(cString: buffer)
+    }
+
+    public func endPairing() {
+        riflo_host_pairing_end(handle)
+    }
+
     public func advertise(deviceName: String) throws {
         try deviceName.withCString { cstr in
             try require(riflo_host_advertise(handle, cstr))
@@ -117,6 +131,16 @@ public final class RifloClientHandle: @unchecked Sendable {
     public func trustPeer(_ peerId: String) throws {
         try peerId.withCString { cstr in
             try require(riflo_client_trust_peer(handle, cstr))
+        }
+    }
+
+    public func pair(ip: String, port: UInt16, peerId: String, pin: String) throws {
+        try ip.withCString { ipC in
+            try peerId.withCString { peerC in
+                try pin.withCString { pinC in
+                    try require(riflo_client_pair(handle, ipC, port, peerC, pinC))
+                }
+            }
         }
     }
 
