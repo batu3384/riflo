@@ -120,6 +120,12 @@ public final class RifloHostHandle: @unchecked Sendable {
         _ = riflo_host_network_change(handle)
     }
 
+    /// Birincil UDP portu — QR pairing payload'unun LAN uç adresi için.
+    public var primaryPort: UInt16 {
+        guard let handle else { return 0 }
+        return riflo_host_port(handle)
+    }
+
     public init() throws {
         _ = RifloRuntime.shared
         var host: OpaquePointer?

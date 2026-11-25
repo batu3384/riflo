@@ -273,6 +273,12 @@ final class AppState {
         connect(to: device, openWindow: openWindow)
     }
 
+    /// §5.2 QR payload — pairing banner'da QR olarak gösterilir.
+    var pairingQrPayload: String? {
+        guard let pin = pairingPin else { return nil }
+        return host?.pairingQrPayload(pin: pin)
+    }
+
     func disconnect(peerId: String) {
         sessionControllers[peerId]?.stop()
         sessionControllers.removeValue(forKey: peerId)

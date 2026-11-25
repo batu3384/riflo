@@ -1310,6 +1310,17 @@ unsafe fn connect_impl(
 
 #[unsafe(no_mangle)]
 /// # Safety
+/// `riflo_host_port` requires a valid host handle — birincil UDP portunu döndürür,
+/// yoksa 0. QR pairing payload'unda LAN uç adresi için kullanılır.
+pub unsafe extern "C" fn riflo_host_port(host: *mut RifloHost) -> u16 {
+    if host.is_null() {
+        return 0;
+    }
+    unsafe { &*host }.endpoint.primary_udp_port().unwrap_or(0)
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
 /// `riflo_host_network_change` requires a valid host handle.
 /// Ağ değişiminde (WiFi↔hücresel, VPN açılışı) çağrılmalı — iroh migration'ı tetikler.
 /// Çoğu sistemde iroh otomatik algılar ama mobil platformlarda native erişim sınırlıdır;

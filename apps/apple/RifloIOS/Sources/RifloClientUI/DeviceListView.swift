@@ -9,6 +9,8 @@ public struct DeviceListView: View {
     @State private var pinDigits = ""
     @State private var pairFailed = false
     @State private var remotePeerId = ""
+    @State private var showQrScanner = false
+    @State private var qrError = false
 
     public init(controller: ClientSessionController) {
         self.controller = controller
@@ -84,6 +86,38 @@ public struct DeviceListView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .background(.bar)
+            }
+            .toolbar {
+                if QrScannerView.isSupported {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            showQrScanner = true
+                        } label: {
+                            Image(systemName: "qrcode.viewfinder")
+                        }
+                        .accessibilityIdentifier("riflo-qr-scan-button")
+                    }
+                }
+            }
+            .sheet(isPresented: $showQrScanner) {
+                if #available(iOS 16.0, *) {
+                    QrScannerView { text in
+                        showQrScanner = false
+                        if let payload = ClientSessionController.parsePairingQr(text) {
+                            controller.pairAndConnect(qr: payload)
+                        } else {
+                            qrError = true
+                        }
+                    } onDismiss: {
+                        showQrScanner = false
+                    }
+                    .ignoresSafeArea()
+                }
+            }
+            .alert("Geçersiz QR", isPresented: $qrError) {
+                Button("Tamam", role: .cancel) {}
+            } message: {
+                Text("Taranan kod Riflo eşleştirme kodu değil — host ekranındaki karekodu taratın")
             }
             .navigationTitle("Riflo")
             .navigationDestination(isPresented: .constant(controller.state == .connected)) {

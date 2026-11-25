@@ -65,6 +65,46 @@ public final class ClientSessionController: ObservableObject {
         }
     }
 
+    /// §5.2 QR payload parse — riflo://pair?v=1&id=...&pin=...&ip=...&port=...
+    /// Geçersiz payload nil döner; zorunlu alanlar id+pin.
+    public struct PairingQrPayload {
+        public let peerId: String
+        public let pin: String
+        public let ip: String?
+        public let port: UInt16?
+    }
+
+    public static func parsePairingQr(_ text: String) -> PairingQrPayload? {
+        guard let components = URLComponents(string: text),
+              components.scheme == "riflo",
+              components.host == "pair" else { return nil }
+        let items = Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+        guard items["v"] == "1",
+              let peerId = items["id"], !peerId.isEmpty,
+              let pin = items["pin"], pin.count == 6 else { return nil }
+        return PairingQrPayload(
+            peerId: peerId,
+            pin: pin,
+            ip: items["ip"],
+            port: items["port"].flatMap { UInt16($0) }
+        )
+    }
+
+    /// QR ile pairing + connect zinciri — payload'daki PIN ile eşleşip bağlanır.
+    /// LAN adresi varsa direct, yoksa remote path kullanılır.
+    public func pairAndConnect(qr payload: PairingQrPayload) {
+        let device = DiscoveredDevice(
+            peerId: payload.peerId,
+            name: "QR cihazı",
+            ip: payload.ip ?? "0.0.0.0",
+            port: payload.port ?? 0
+        )
+        pair(to: device, pin: payload.pin) { [weak self] _ in
+            // trust önceden varsa pair fail edebilir — connect yine de denenir
+            self?.connect(to: device)
+        }
+    }
+
     private var pathMonitor: NWPathMonitor?
 
     /// WiFi↔hücresel/VPN geçişlerinde iroh'u besle — QUIC connection migration

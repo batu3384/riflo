@@ -53,6 +53,53 @@ final class HostController: NSObject, @unchecked Sendable {
         thread.start()
     }
 
+    /// SECURITY.md §5.2 QR payload: protokol sürümü, endpoint id, tek kullanımlık
+    /// pairing jetonu (PIN), LAN uç adresi. Gizli anahtar/oturum sırrı İÇERMEZ —
+    /// PIN yalnızca pairing transcript'inin parçası, oturum anahtarı değildir.
+    func pairingQrPayload(pin: String) -> String? {
+        guard let handle else { return nil }
+        let port = handle.primaryPort
+        guard port > 0, let ip = Self.lanIpv4Address() else { return nil }
+        let id = peerId
+        guard !id.isEmpty else { return nil }
+        var components = URLComponents()
+        components.scheme = "riflo"
+        components.host = "pair"
+        components.queryItems = [
+            URLQueryItem(name: "v", value: "1"),
+            URLQueryItem(name: "id", value: id),
+            URLQueryItem(name: "pin", value: pin),
+            URLQueryItem(name: "ip", value: ip),
+            URLQueryItem(name: "port", value: String(port)),
+        ]
+        return components.string
+    }
+
+    /// Birincil LAN IPv4 adresi — en0/en1 öncelikli, private range.
+    static func lanIpv4Address() -> String? {
+        var address: String?
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
+        defer { freeifaddrs(ifaddr) }
+        for ptr in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let interface = ptr.pointee
+            let family = interface.ifa_addr.pointee.sa_family
+            guard family == UInt8(AF_INET) else { continue }
+            let name = String(cString: interface.ifa_name)
+            guard name == "en0" || name == "en1" else { continue }
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            let saLen = socklen_t(interface.ifa_addr.pointee.sa_len)
+            if getnameinfo(interface.ifa_addr, saLen, &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 {
+                let candidate = String(cString: host)
+                if candidate.hasPrefix("192.168.") || candidate.hasPrefix("10.") || candidate.hasPrefix("172.") {
+                    address = candidate
+                    break
+                }
+            }
+        }
+        return address
+    }
+
     /// Ağ değişiminde iroh migration tetikler — AppState path monitor'dan çağrılır.
     func notifyNetworkChange() {
         handle?.notifyNetworkChange()

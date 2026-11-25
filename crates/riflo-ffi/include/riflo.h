@@ -119,6 +119,9 @@ int32_t riflo_host_resolve_approval(RifloHost* host, uint32_t request_id, int32_
 /* SECURITY.md §7: nonzero = yalnızca yerel ağ (relay kapalı). create öncesi çağrılmalı. */
 void riflo_set_lan_only(int32_t lan_only);
 
+/* Host birincil UDP portu — QR pairing payload'u için. */
+uint16_t riflo_host_port(RifloHost* host);
+
 /* Ağ değişimi bildirimi — iroh connection migration'ı tetikler. */
 int32_t riflo_host_network_change(RifloHost* host);
 int32_t riflo_client_network_change(RifloClient* client);

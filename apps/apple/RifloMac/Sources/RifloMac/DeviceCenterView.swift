@@ -1,4 +1,5 @@
 import RifloCore
+import CoreImage
 import SwiftUI
 
 struct DeviceCenterView: View {
@@ -74,12 +75,37 @@ struct DeviceCenterView: View {
                         .font(.system(size: 26, weight: .bold, design: .monospaced))
                         .foregroundStyle(.white)
                         .tracking(6)
+                    // §5.2: iOS client QR tarayarak pairing bilgilerini otomatik alır
+                    if let payload = appState.pairingQrPayload, let qrImage = Self.qrImage(from: payload) {
+                        Image(nsImage: qrImage)
+                            .resizable()
+                            .interpolation(.none)
+                            .frame(width: 110, height: 110)
+                            .padding(6)
+                            .background(Color.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .accessibilityIdentifier("riflo-pairing-qr")
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
                 .background(Color.accentColor.opacity(0.15))
             }
         }
+    }
+
+    /// CoreImage QR üretimi — spec §5.2 payload'unu taranabilir kare koda çevirir.
+    private static func qrImage(from payload: String) -> NSImage? {
+        guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
+        filter.setValue(Data(payload.utf8), forKey: "inputMessage")
+        filter.setValue("M", forKey: "inputCorrectionLevel")
+        guard let output = filter.outputImage else { return nil }
+        let scale: CGFloat = 8
+        let scaled = output.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let rep = NSCIImageRep(ciImage: scaled)
+        let image = NSImage(size: rep.size)
+        image.addRepresentation(rep)
+        return image
     }
 
     private var deviceList: some View {
