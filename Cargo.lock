@@ -2813,6 +2813,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "riflo-host-win"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+ "windows",
+]
+
+[[package]]
 name = "riflo-net"
 version = "0.1.0"
 dependencies = [
