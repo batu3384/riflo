@@ -32,10 +32,64 @@ struct SessionView: View {
                     .padding(.top, 10)
                     Spacer()
                 }
+                if let offer = controller.incomingOffer {
+                    HStack(spacing: 12) {
+                        Image(systemName: "arrow.down.doc.fill")
+                            .foregroundStyle(.white.opacity(0.85))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(offer.name)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            Text(String(format: "%.1f MB", Double(offer.size) / 1_048_576.0))
+                                .font(.system(size: 9, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.6))
+                        }
+                        Button("Kabul") { controller.acceptIncomingOffer() }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color(red: 0.11, green: 0.44, blue: 0.59), in: Capsule())
+                        Button("Reddet") { controller.rejectIncomingOffer() }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.8))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(.white.opacity(0.12), in: Capsule())
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
+                    .padding(.top, 6)
+                }
+                if let progress = controller.transferProgressText {
+                    Text(progress)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(.black.opacity(0.55), in: Capsule())
+                        .padding(.top, 6)
+                }
                 Spacer()
             }
         }
         .background(Color.black)
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in
+            for provider in providers {
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    if let url {
+                        Task { @MainActor in
+                            controller.sendFile(url: url)
+                        }
+                    }
+                }
+            }
+            return true
+        }
         .onDisappear {
             controller.stop()
         }

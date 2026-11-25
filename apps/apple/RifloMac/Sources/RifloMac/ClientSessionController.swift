@@ -64,6 +64,9 @@ final class ClientSessionController {
     var cursorVisible = false
     var codecText = "HEVC"
     var connectionKind = "LAN"
+    var incomingOffer: RifloSession.IncomingFileOffer?
+    var transferProgressText: String?
+    var transferActive = false
 
     private let client: RifloClientHandle
     private let decoder = DecodeEngine()
@@ -119,6 +122,11 @@ final class ClientSessionController {
                     controller.clipboardSync = sync
                     sync.start()
                     controller.audioPlayback.start()
+                    session.setFileOfferHandler { offer in
+                        Task { @MainActor in
+                            weakBox.controller?.incomingOffer = offer
+                        }
+                    }
                 }
             } onError: { error in
                 Task { @MainActor in
@@ -235,6 +243,47 @@ final class ClientSessionController {
         Task.detached(priority: .userInitiated) {
             try? box.session?.sendInput(eventCopy)
         }
+    }
+
+    func sendFile(url: URL) {
+        guard let session = sessionBox.session else { return }
+        transferActive = true
+        transferProgressText = "Hazırlanıyor…"
+        let path = url.path
+        Task.detached { [weak self] in
+            try? session.sendFile(path: path) { done, total in
+                Task { @MainActor in
+                    guard let self else { return }
+                    let mb = Double(done) / 1_048_576.0
+                    let totalMb = Double(total) / 1_048_576.0
+                    self.transferProgressText = String(format: "%.1f / %.1f MB", mb, totalMb)
+                }
+            } done: { status in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.transferActive = false
+                    self.transferProgressText = status == 0 ? "Gönderildi" : "Gönderim başarısız"
+                }
+            }
+        }
+    }
+
+    func acceptIncomingOffer() {
+        guard let offer = incomingOffer, let session = sessionBox.session else { return }
+        let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        guard let downloads else { return }
+        let safeName = offer.name.components(separatedBy: "/").last ?? "riflo-dosya"
+        let dest = downloads.appendingPathComponent(safeName)
+        try? session.acceptFile(transferId: offer.transferId, destPath: dest.path)
+        incomingOffer = nil
+        transferActive = true
+        transferProgressText = "Alınıyor…"
+    }
+
+    func rejectIncomingOffer() {
+        guard let offer = incomingOffer, let session = sessionBox.session else { return }
+        try? session.rejectFile(transferId: offer.transferId)
+        incomingOffer = nil
     }
 
     func stop() {

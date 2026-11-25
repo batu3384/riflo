@@ -106,6 +106,23 @@ final class HostController: NSObject, @unchecked Sendable {
                 }
                 self.clipboardSync = sync
                 sync.start()
+                // Trusted peer zaten input enjekte edebiliyor; gelen dosyalar
+                // Downloads altına benzersiz isimle otomatik kabul edilir.
+                session.setFileOfferHandler { offer in
+                    let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+                    guard let downloads else { return }
+                    let safeName = offer.name.components(separatedBy: "/").last ?? "riflo-dosya"
+                    var dest = downloads.appendingPathComponent(safeName)
+                    var counter = 1
+                    while FileManager.default.fileExists(atPath: dest.path) {
+                        let stem = dest.deletingPathExtension().lastPathComponent
+                        let ext = dest.pathExtension
+                        let candidate = ext.isEmpty ? "\(stem)-\(counter)" : "\(stem)-\(counter).\(ext)"
+                        dest = downloads.appendingPathComponent(candidate)
+                        counter += 1
+                    }
+                    try? session.acceptFile(transferId: offer.transferId, destPath: dest.path)
+                }
                 if capture == nil {
                     startMediaPipeline()
                 } else {
