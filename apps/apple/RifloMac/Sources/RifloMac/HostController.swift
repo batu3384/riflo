@@ -130,6 +130,7 @@ final class HostController: NSObject, @unchecked Sendable {
                 self.session = session
                 lock.unlock()
                 previous?.close()
+                self.startSessionWatch(session)
                 let size = self.screenSize()
                 let tracker = CursorTracker(screenWidth: size.width, screenHeight: size.height) { [weak session] x, y in
                     guard let session else { return }
@@ -227,6 +228,44 @@ final class HostController: NSObject, @unchecked Sendable {
                 position_y: Int32(bounds.origin.y),
                 primary: displayId == CGMainDisplayID() ? 1 : 0
             )
+        }
+    }
+
+    private var sessionWatchTask: Task<Void, Never>?
+
+    /// Oturum koptuğunda medya hattını durdur — bağlantısız host'un 60fps
+    /// capture+encode ile CPU/pil yakmasını önler. Pipeline yeni oturumda
+    /// acceptLoop'un capture==nil dalıyla yeniden kurulur.
+    private func startSessionWatch(_ session: RifloSession) {
+        sessionWatchTask?.cancel()
+        sessionWatchTask = Task.detached { [weak self] in
+            while !Task.isCancelled {
+                if session.isClosed {
+                    await MainActor.run { [weak self] in
+                        guard let self else { return }
+                        self.lock.lock()
+                        let current = self.session
+                        self.lock.unlock()
+                        // yalnızca hâlâ aynı oturumsa durdur — yeni oturum kurulduysa dokunma
+                        guard current === session else { return }
+                        self.lock.lock()
+                        self.session = nil
+                        self.lock.unlock()
+                        Task {
+                            await self.capture?.stop()
+                            self.capture = nil
+                            self.encoder?.stop()
+                            self.encoder = nil
+                        }
+                        self.cursorTracker?.stop()
+                        self.cursorTracker = nil
+                        self.clipboardSync?.stop()
+                        self.clipboardSync = nil
+                    }
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
         }
     }
 
