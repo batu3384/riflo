@@ -535,6 +535,15 @@ private struct SettingsSection: View {
                 )
                 InsetDivider()
                 SettingsToggleRow(
+                    title: "Oturum önizlemelerini sakla",
+                    subtitle: "Cihaz kartlarında son görülen ekran gösterilir",
+                    isOn: Binding(
+                        get: { appState.storeSessionPreviews },
+                        set: { _ in appState.toggleStoreSessionPreviews() }
+                    )
+                )
+                InsetDivider()
+                SettingsToggleRow(
                     title: "Yalnızca yerel ağ",
                     subtitle: "İnternet üzerinden bağlantı kurulamaz",
                     isOn: Binding(
@@ -577,6 +586,7 @@ private struct SettingsToggleRow: View {
 // MARK: - Cihaz kartı — bilgi hiyerarşisi: ikon, isim, durum, aksiyon
 
 private struct DeviceCard: View {
+    @Environment(AppState.self) private var appState
     let device: DiscoveredDevice
     let trusted: Bool
     let onConnect: () -> Void
@@ -587,11 +597,24 @@ private struct DeviceCard: View {
     @State private var pinInput = ""
     @State private var pairing = false
     @State private var pinRejected = false
+    @State private var previewImage: NSImage?
 
     var body: some View {
         HStack(spacing: 10) {
             ZStack(alignment: .bottomTrailing) {
-                RifloTheme.IconTile(systemName: device.platformIcon, size: 34)
+                if let previewImage {
+                    Image(nsImage: previewImage)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 64, height: 36)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(RifloTheme.hairlineStrong, lineWidth: 1)
+                        }
+                } else {
+                    RifloTheme.IconTile(systemName: device.platformIcon, size: 34)
+                }
                 RifloTheme.StatusDot(size: 7)
                     .offset(x: 2, y: 2)
             }
@@ -637,6 +660,9 @@ private struct DeviceCard: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .rifloCard(hovering: hovering)
+        .task(id: appState.previewRevision) {
+            previewImage = SessionPreviewStore.image(peerId: device.peerId)
+        }
         .onHover { hovering = $0 }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("riflo-device-\(device.peerId)")

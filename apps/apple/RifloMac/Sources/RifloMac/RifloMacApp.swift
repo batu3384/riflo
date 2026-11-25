@@ -18,9 +18,23 @@ struct RifloMacApp: App {
                let controller = appState.sessionControllers[peerId] {
                 SessionView(controller: controller)
                     .environment(appState)
+            } else {
+                InvalidSessionWindowCloser()
             }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1440, height: 900)
+    }
+}
+
+/// Ölü oturum state'iyle restore edilen pencereleri kapatır; uzak masaüstü oturumu
+/// uygulama yeniden başlatıldığında sessizce açık kalmamalı.
+private struct InvalidSessionWindowCloser: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Color.clear
+            .frame(width: 1, height: 1)
+            .onAppear { dismiss() }
     }
 }

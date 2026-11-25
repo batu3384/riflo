@@ -418,6 +418,7 @@ struct MetalSessionView: NSViewRepresentable {
         if let layer = controller.renderer?.layer, layer.superlayer == nil {
             nsView.attachMetalLayer(layer)
         }
+        nsView.window?.isRestorable = false
     }
 }
 

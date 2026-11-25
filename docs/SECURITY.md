@@ -157,6 +157,14 @@ Loglara asla yazılamaz:
 - klavye ile girilen metin,
 - video frame içeriği.
 
+## 13.1 Oturum Önizleme Cache'i
+
+Cihaz kartlarında gösterilen son-oturum önizlemeleri yalnızca istemci cihazda, uygulamaya özel Application Support dizininde küçük JPEG thumbnail olarak saklanır.
+
+- Önizlemeler hiçbir zaman relay'e, log'a, telemetriye veya başka bir ağ ucuna gönderilmez.
+- Kullanıcı ayarlardan kapattığında yeni önizleme yazılmaz ve mevcut cache silinir.
+- Önizleme cache'i oturum videosunun tam kopyası değildir; yalnızca düşük çözünürlüklü son-görülen karelerdir.
+
 ## 14. Platform Notları
 
 ### macOS/iOS

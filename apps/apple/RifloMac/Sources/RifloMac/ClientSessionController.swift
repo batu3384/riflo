@@ -62,6 +62,26 @@ final class FrameCounterBox: @unchecked Sendable {
     }
 }
 
+final class PixelBufferBox: @unchecked Sendable {
+    let buffer: CVPixelBuffer
+
+    init(_ buffer: CVPixelBuffer) {
+        self.buffer = buffer
+    }
+}
+
+final class PreviewCaptureCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func shouldCapture(every interval: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        count += 1
+        return count % interval == 0
+    }
+}
+
 final class SessionBox: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: RifloSession?
@@ -123,6 +143,7 @@ final class ClientSessionController {
     private var telemetryTask: Task<Void, Never>?
     private let lastFramePts = LastFramePtsBox()
     private let frameCounter = FrameCounterBox()
+    private let previewCounter = PreviewCaptureCounter()
     private var stopped = false
 
     init(device: DiscoveredDevice, client: RifloClientHandle) {
@@ -402,6 +423,13 @@ extension ClientSessionController: DecodeOutput {
         lastFramePts.set(presentationTimeNs)
         frameCounter.increment()
         rendererStorage.render(pixelBuffer)
+        if previewCounter.shouldCapture(every: 90) {
+            let peerId = device.peerId
+            let bufferBox = PixelBufferBox(pixelBuffer)
+            DispatchQueue.global(qos: .utility).async {
+                SessionPreviewStore.save(pixelBuffer: bufferBox.buffer, peerId: peerId)
+            }
+        }
     }
 
     nonisolated func decodeEngineDidDropFrame(_ engine: DecodeEngine) {

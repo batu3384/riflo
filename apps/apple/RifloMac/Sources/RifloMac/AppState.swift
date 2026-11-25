@@ -16,6 +16,7 @@ final class AppState {
     var sessionControllers: [String: ClientSessionController] = [:]
     var hostPeerId: String = ""
     var clientPeerId: String = ""
+    var previewRevision = 0
 
     var menuBarIcon: String {
         // SECURITY.md §7: oturum göstergesi — aktif uzak oturum varken ikon değişir;
@@ -51,6 +52,18 @@ final class AppState {
     /// SECURITY.md §7: uzak oturum bitince ekranı kilitle — tercih kalıcı.
     var lockOnSessionEnd: Bool = UserDefaults.standard.bool(forKey: "riflo.lockOnSessionEnd") {
         didSet { UserDefaults.standard.set(lockOnSessionEnd, forKey: "riflo.lockOnSessionEnd") }
+    }
+
+
+    /// Son oturum önizlemeleri — yalnızca yerel thumbnail cache; kapatınca cache temizlenir.
+    var storeSessionPreviews: Bool = UserDefaults.standard.object(forKey: "riflo.storeSessionPreviews") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(storeSessionPreviews, forKey: "riflo.storeSessionPreviews")
+            if !storeSessionPreviews {
+                SessionPreviewStore.removeAll()
+                previewRevision += 1
+            }
+        }
     }
 
     private(set) var host: HostController?
@@ -162,6 +175,10 @@ final class AppState {
 
     func toggleLockOnSessionEnd() {
         lockOnSessionEnd = !lockOnSessionEnd
+    }
+
+    func toggleStoreSessionPreviews() {
+        storeSessionPreviews = !storeSessionPreviews
     }
 
     func toggleLanOnly() {
@@ -317,5 +334,6 @@ final class AppState {
     func disconnect(peerId: String) {
         sessionControllers[peerId]?.stop()
         sessionControllers.removeValue(forKey: peerId)
+        previewRevision += 1
     }
 }
