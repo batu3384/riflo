@@ -3,3 +3,4 @@
 
 # Swift build artifacts
 apps/apple/**/.build/
+apps/apple/RifloIOS/.build
