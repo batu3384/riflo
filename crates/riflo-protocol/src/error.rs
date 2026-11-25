@@ -2,6 +2,10 @@ use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum ProtocolError {
+    #[error("malformed input payload")]
+    MalformedInputPayload,
+    #[error("invalid input message type: {0:#x}")]
+    InvalidInputMessageType(u8),
     #[error("buffer too short: needed {needed} bytes, remaining {remaining} bytes")]
     BufferTooShort { needed: usize, remaining: usize },
     #[error("incomplete frame: needed {needed} bytes, available {available} bytes")]

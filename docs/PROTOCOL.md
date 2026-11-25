@@ -236,16 +236,19 @@ Maksimum datagram boyutu path MTU keşfiyle belirlenir. MTU bilinmiyorsa video p
 
 ## 10. Input Mesaj Ailesi
 
-Input stream mesajları Faz 3'te bağlanacaktır; mesaj türü değerleri v1 için rezerve edilmiştir. Payload bit düzeni, Faz 3 implementasyonundan önce bu belgede kesinleştirilecektir.
+Input stream mesajları stream frame payload'ı olarak taşınır; tüm çok baytlı alanlar big-endian'dır.
 
-| Mesaj | Değer | Kısa açıklama |
+| Mesaj | Değer | Payload düzeni |
 |---|---:|---|
-| `KeyEvent` | `0x01` | USB HID usage id, down/up, modifier durumu |
-| `PointerMove` | `0x02` | mutlak veya göreli hareket |
-| `PointerButton` | `0x03` | basma/bırakma |
-| `PointerScroll` | `0x04` | yüksek hassasiyetli delta |
-| `CursorShape` | `0x05` | host → client imleç bitmap/hash güncellemesi |
-| `CursorPosition` | `0x06` | host → client imleç koordinatı |
+| `Key` | `0x01` | `usage_id u32` (USB HID usage id, en fazla `0xffff`) + `action u8` (0=up, 1=down) — 5 bayt |
+| `MouseMove` | `0x02` | `mode u8` (0=mutlak sanal masaüstü pikseli, 1=göreli delta) + `x i32` + `y i32` — 9 bayt |
+| `MouseButton` | `0x03` | `button u8` (0=sol, 1=sağ, 2=orta, 3=x1, 4=x2) + `action u8` — 2 bayt |
+| `Scroll` | `0x04` | `dx i16` + `dy i16` (1/120 wheel birimi) — 4 bayt |
+| `CursorShapeRef` | `0x41` | `hash u64` — 8 bayt, önbellekteki bitmap'i işaret eder |
+| `CursorBitmap` | `0x42` | `hash u64` + `hotspot_x i16` + `hotspot_y i16` + `width u16` + `height u16` + `rgba[ width*height*4 ]` |
+| `CursorPosition` | `0x43` | `x i32` + `y i32` — 8 bayt |
+
+`CursorBitmap` ve `CursorShapeRef` host → client, kalanları client → host yönündedir (`CursorPosition` host → client). Modifier tuşları ayrı mesaj götürmez; Ctrl/Shift/Alt/Cmd kendi USB HID usage id'leriyle sıradan `Key` olayıdır. Cursor bitmap boyutu en fazla 256×256 RGBA'dır; `width*height*4` dışında payload reddedilir.
 
 Input stream client tarafından bidirectional açılır. Client → host yönünde klavye/fare olayları, host → client yönünde imleç bitmap/hash ve koordinat güncellemeleri taşınır. Stream reliable olduğu için kaybolan hareketler telafi edilir; yüksek frekanslı hareketler 8 ms coalescing penceresiyle birleştirilebilir. Tuş basma/bırakma olayları asla düşürülmez.
 
