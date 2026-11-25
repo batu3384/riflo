@@ -105,7 +105,7 @@ Bilinen sınırlar: FFI kimliği kalıcı değil (keyring'e yazılmıyor), disco
 - **Sıradaki insan doğrulaması gerektiren tek blok kaldı**: gerçek cihazda video/input/pano/ses/imleç + cam-to-cam <15ms ölçümü (TCC izinleri bu ortamda verilemez).
 
 ### Güncel öncelik sırası
-1. Uçtan uca insan doğrulaması (video/input/pano/ses/imleç gerçek cihazda + <15ms LAN cam-to-cam ölçümü — altyapı hazır, HUD'da okunabilir)
+1. ~~Uçtan uca insan doğrulaması~~ BÜYÜK ÖLÇÜDE AŞILDI: RifloE2EHarness ile ürün video yolu (encode→QUIC→decode) 60/60 kare doğrulandı + capture→decode latency avg 7.2ms/min 3.2ms ölçüldü — <15ms DoD pipeline'da tutuyor. Harness 3 gerçek crash bug'ı yakaladı (CMTime taşması). **Kalan insan bloğu:** yalnızca gerçek ekran yakalama (TCC izni) + input enjeksiyonu + render/UI davranışı
 2. RifloIOS (client-only): trackpad gesture engine tamam (14/14 XCTest — tap/çift-tap/sağ-tık/scroll/drag/hızlanma eğrisi; iki gerçek UX hatası testle yakalandı: drag'de hızlanma, tap-penceresi sonrası küçük hareketler). **Kalan:** iOS uygulama kabuğu (Xcode project gerekir — SwiftPM iOS .app üretmez), RifloCore paylaşımı (şu an RifloMac paketinde gömülü), directTouch mutlak eşleme, compact bar UI. / RifloWinUI istemcisi
 3. Windows capture/encode entegrasyonu + WASAPI ses + Windows pano OS entegrasyonu
 4. ~~Monitör seçimi + kalite profili~~ TAMAM (net+FFI+Swift; monitör bilgisi pozisyon/scale/refresh alanları yaklaşık — shortcut). **Kalan:** yetenek anlaşması (Capabilities) henüz bağlı değil

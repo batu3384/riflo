@@ -116,6 +116,17 @@ public final class RifloSession: @unchecked Sendable {
         riflo_monotonic_time_ns()
     }
 
+    /// Capture pts (mach host-time) wire domainine çevirir: CLOCK_MONOTONIC makine saati.
+    /// İki saat de boot-bazlı monotonik; delta dönüşümü çağrı anındaki scheduling jitter'i kadar hatalı.
+    public static func wireDomainPts(_ capturePtsNs: UInt64) -> UInt64 {
+        guard capturePtsNs > 0 else { return 0 }
+        let monoNow = riflo_monotonic_time_ns()
+        let uptimeNow = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        let age = uptimeNow &- capturePtsNs
+        if age > monoNow { return monoNow }
+        return monoNow &- age
+    }
+
     public func measureRtt() -> UInt32? {
         var rtt: UInt32 = 0
         guard riflo_session_measure_rtt_us(handle, &rtt) == 0 else { return nil }

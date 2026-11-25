@@ -16,7 +16,10 @@ final class HarnessState: @unchecked Sendable {
     var keyframesWithParamSets = 0
     var frameCallbackCount = 0
     var decodedDimensions: (Int, Int) = (0, 0)
-    var firstLatencyMs: Double?
+    var latencySumMs = 0.0
+    var latencySamples = 0
+    var latencyMinMs = Double.greatestFiniteMagnitude
+    var latencyMaxMs = 0.0
     let lock = NSLock()
 }
 
@@ -66,10 +69,21 @@ final class EncodeSink: EncodeOutput, @unchecked Sendable {
 final class DecodeSink: DecodeOutput, @unchecked Sendable {
     let state: HarnessState
     init(state: HarnessState) { self.state = state }
+    var clockOffsetNs: Int64?
     func decodeEngine(_ engine: DecodeEngine, didDecode pixelBuffer: CVPixelBuffer, presentationTimeNs: UInt64) {
         state.lock.lock()
         state.decodedCount += 1
         state.decodedDimensions = (CVPixelBufferGetWidth(pixelBuffer), CVPixelBufferGetHeight(pixelBuffer))
+        if let offset = clockOffsetNs, presentationTimeNs > 0 {
+            let hostNow = Int64(RifloSession.monotonicTimeNs()) + offset
+            let latencyMs = Double(hostNow - Int64(presentationTimeNs)) / 1_000_000.0
+            if latencyMs >= 0 {
+                state.latencySumMs += latencyMs
+                state.latencySamples += 1
+                state.latencyMinMs = min(state.latencyMinMs, latencyMs)
+                state.latencyMaxMs = max(state.latencyMaxMs, latencyMs)
+            }
+        }
         state.lock.unlock()
     }
     func decodeEngineDidDropFrame(_ engine: DecodeEngine) {}
@@ -189,7 +203,12 @@ print("e2e-harness: başlatılıyor")
     guard holder.sem.wait(timeout: .now() + 10) == .success, let hostSession = holder.session else {
         fail("host oturumu 10s içinde kurulamadı")
     }
-    print("e2e-harness: oturum kuruldu, encode başlıyor")
+    // saat ofseti ilk pong sonrası geçerli — RTT ölç, offset al
+if let clientSession = clientBox.session {
+    _ = clientSession.measureRtt()
+    decodeSink.clockOffsetNs = clientSession.hostClockOffsetNs()
+}
+print("e2e-harness: oturum kuruldu, encode başlıyor (offset: \(decodeSink.clockOffsetNs ?? -1) ns)")
     
     // 4) sentetik kareler → encode → wire → send
     let encoder = EncodeEngine()
@@ -212,7 +231,7 @@ print("e2e-harness: başlatılıyor")
             guard let base = buffer.baseAddress else { return }
             try? hostSession.sendVideo(
                 data: base, length: buffer.count,
-                ptsNs: accessUnit.presentationTimeNs, keyframe: accessUnit.isKeyframe
+                ptsNs: RifloSession.wireDomainPts(accessUnit.presentationTimeNs), keyframe: accessUnit.isKeyframe
             )
         }
         produceLock.lock()
@@ -252,7 +271,16 @@ print("e2e-harness: başlatılıyor")
     let keyframes = state.keyframesWithParamSets
     state.lock.unlock()
     
-    print("e2e-harness: frame-callback=\(callbacks) keyframe+paramset=\(keyframes) decoded=\(decoded) dims=\(dims.0)x\(dims.1)")
+    state.lock.lock()
+let samples = state.latencySamples
+let avgMs = samples > 0 ? state.latencySumMs / Double(samples) : -1
+let minMs = samples > 0 ? state.latencyMinMs : -1
+let maxMs = samples > 0 ? state.latencyMaxMs : -1
+state.lock.unlock()
+print("e2e-harness: frame-callback=\(callbacks) keyframe+paramset=\(keyframes) decoded=\(decoded) dims=\(dims.0)x\(dims.1)")
+if samples > 0 {
+    print(String(format: "e2e-harness: capture→decode latency avg=%.1fms min=%.1fms max=%.1fms (%d örnek)", avgMs, minMs, maxMs, samples))
+}
     
     var failures: [String] = []
     if callbacks < targetFrames / 2 { failures.append("frame callback sayısı düşük: \(callbacks)") }
