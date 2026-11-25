@@ -54,3 +54,12 @@ Radius: kart 10, buton/input 8. Border her zaman hairline, asla renkli glow değ
 - Birden fazla vurgu renginin aynı ekranda bağırması
 - Dekoratif ikon tile'a sıkışmış içerik (bilgi taşımayan renkli kutu)
 - Ekran dışı boşluk bırakan leading-aligned dar kolonlar (içerik ortalanır)
+
+## v4 yön kararı (kullanıcı onaylı) — AnyDesk/RustDesk modeli
+
+Muadil seti AnyDesk+RustDesk olarak düzeltildi. v4 tasarım yönü:
+- **Tek-ekran yoğunluk** — 4 sekmeli ayrım yerine tek pencerede her kontrol el altında
+- **Kendi ID'n hero** — kocaman, tek-tık kopyalanabilir; karşı ID input'u yanında
+- **Oturum içi HUD zenginliği** — latency/kalite göstergesi sürekli görünür, ses/pano toggle'ları tek tık
+- **Cihaz kartlarında canlı/son-görülen ekran önizlemesi** (RustDesk favorileri gibi)
+- Bilgi yoğunluğu > minimalizm; uzak masaüstü kullanıcısı hız ister
