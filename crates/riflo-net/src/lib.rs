@@ -9,6 +9,7 @@ mod endpoint;
 mod error;
 mod media;
 mod peer;
+mod session;
 mod telemetry;
 mod trust;
 mod wol;
@@ -26,6 +27,7 @@ pub use endpoint::{CONNECTION_CLOSE_AUTH_FAILURE, EndpointConfig, NetworkMode, R
 pub use error::{NetError, Result};
 pub use media::{MediaReceiver, MediaSender};
 pub use peer::{DiscoveredPeer, PEER_ID_LEN, PeerId};
+pub use session::{ClientSession, FrameCallback, HostSession, InputCallback};
 pub use telemetry::{TelemetryReporter, apply_control_message, apply_telemetry, report_once};
 pub use trust::TrustPolicy;
 pub use wol::{WOL_DEFAULT_PORT, WOL_PACKET_LEN, magic_packet, send_wake_on_lan};

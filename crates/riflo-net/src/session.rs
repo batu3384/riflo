@@ -1,0 +1,294 @@
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use bytes::{Bytes, BytesMut};
+use riflo_core::{AbrConfig, AbrController, CompletedFrame, ReassemblerConfig};
+use riflo_protocol::{
+    Codec, ControlMessage, InputMessage, StreamKind, decode_input_message, encode_input_frame,
+};
+use tokio::sync::{Mutex as AsyncMutex, mpsc};
+use tokio::task::JoinHandle;
+
+use crate::{
+    DatagramDispatcher, EncoderControl, MediaReceiver, MediaSender, NetError, Result,
+    RifloConnection, apply_control_message, apply_telemetry, read_frame_into, recv_control_message,
+    send_control_message, write_encoded_frame,
+};
+
+pub const CONTROL_STREAM_INTERVAL_MS: u64 = 150;
+pub type SharedControlSend = Arc<AsyncMutex<iroh::endpoint::SendStream>>;
+pub type FrameCallback = Box<dyn FnMut(CompletedFrame, &[u8]) + Send>;
+pub type InputCallback = Box<dyn FnMut(InputMessage) + Send>;
+
+pub struct HostSession {
+    connection: RifloConnection,
+    media_sender: Mutex<MediaSender>,
+    input_send: AsyncMutex<iroh::endpoint::SendStream>,
+    control_send: SharedControlSend,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl HostSession {
+    pub async fn new(
+        connection: RifloConnection,
+        encoder: Arc<dyn EncoderControl>,
+        input_callback: InputCallback,
+        fragment_payload: usize,
+    ) -> Result<Self> {
+        let (control_kind, control_send, mut control_recv) = connection.accept_bi_stream().await?;
+        if control_kind != StreamKind::Control {
+            return Err(NetError::StreamOpen(
+                "expected control stream first".to_string(),
+            ));
+        }
+        let (input_kind, input_send, mut input_recv) = connection.accept_bi_stream().await?;
+        if input_kind != StreamKind::Input {
+            return Err(NetError::StreamOpen(
+                "expected input stream second".to_string(),
+            ));
+        }
+        let control_send: SharedControlSend = Arc::new(AsyncMutex::new(control_send));
+
+        let mut tasks = Vec::new();
+        tasks.push(tokio::spawn(async move {
+            let mut abr = AbrController::new(AbrConfig::default());
+            let mut scratch = Vec::new();
+            loop {
+                let message = match recv_control_message(&mut control_recv, &mut scratch).await {
+                    Ok(message) => message,
+                    Err(_) => break,
+                };
+                match message {
+                    ControlMessage::Telemetry(snapshot) => {
+                        apply_telemetry(
+                            &snapshot,
+                            &mut abr,
+                            &encoder,
+                            Duration::from_millis(CONTROL_STREAM_INTERVAL_MS),
+                        );
+                    }
+                    ControlMessage::RequestKeyframe { stream_id } => {
+                        apply_control_message(
+                            &ControlMessage::RequestKeyframe { stream_id },
+                            &encoder,
+                        );
+                    }
+                    ControlMessage::Disconnect { .. } => break,
+                    _ => {}
+                }
+            }
+        }));
+        tasks.push(tokio::spawn(async move {
+            let mut input_callback = input_callback;
+            let mut scratch = Vec::new();
+            loop {
+                let header = match read_frame_into(&mut input_recv, &mut scratch).await {
+                    Ok(header) => header,
+                    Err(_) => break,
+                };
+                if let Ok(message) =
+                    decode_input_message(header.message_type, &scratch[..header.payload_len])
+                {
+                    input_callback(message);
+                }
+            }
+        }));
+
+        Ok(Self {
+            connection,
+            media_sender: Mutex::new(MediaSender::new(fragment_payload)?),
+            input_send: AsyncMutex::new(input_send),
+            control_send,
+            tasks,
+        })
+    }
+
+    pub fn send_video_frame(
+        &self,
+        payload: &[u8],
+        capture_ts_ns: u64,
+        codec: Codec,
+        stream_id: u8,
+        keyframe: bool,
+    ) -> Result<u16> {
+        let mut sender = self
+            .media_sender
+            .lock()
+            .map_err(|_| NetError::DispatcherPoisoned)?;
+        sender.send_frame(
+            &self.connection,
+            payload,
+            capture_ts_ns,
+            codec,
+            stream_id,
+            keyframe,
+        )
+    }
+
+    pub async fn send_cursor_update(&self, message: InputMessage) -> Result<()> {
+        let mut wire = BytesMut::new();
+        encode_input_frame(&message, &mut wire)?;
+        let mut guard = self.input_send.lock().await;
+        write_encoded_frame(&mut guard, &wire).await
+    }
+
+    pub async fn send_control(&self, message: ControlMessage) -> Result<()> {
+        let mut guard = self.control_send.lock().await;
+        send_control_message(&mut guard, &message).await
+    }
+
+    pub const fn connection(&self) -> &RifloConnection {
+        &self.connection
+    }
+
+    pub fn shutdown(self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+pub struct ClientSession {
+    connection: RifloConnection,
+    input_send: AsyncMutex<iroh::endpoint::SendStream>,
+    control_send: SharedControlSend,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl ClientSession {
+    pub async fn new(
+        connection: RifloConnection,
+        dispatcher: Arc<DatagramDispatcher>,
+        mut video_rx: mpsc::Receiver<Bytes>,
+        mut frame_callback: FrameCallback,
+        cursor_callback: InputCallback,
+        reassembler_config: ReassemblerConfig,
+    ) -> Result<Self> {
+        let (control_send, _control_recv) = connection.open_bi_stream(StreamKind::Control).await?;
+        let (input_send, mut input_recv) = connection.open_bi_stream(StreamKind::Input).await?;
+        let control_send: SharedControlSend = Arc::new(AsyncMutex::new(control_send));
+
+        let mut tasks = Vec::new();
+        {
+            let control = Arc::clone(&control_send);
+            tasks.push(tokio::spawn(async move {
+                let mut receiver = MediaReceiver::new(reassembler_config);
+                let mut expired_check = tokio::time::interval(Duration::from_millis(50));
+                loop {
+                    tokio::select! {
+                        datagram = video_rx.recv() => {
+                            let Some(datagram) = datagram else { break };
+                            let now = now_ns();
+                            if let Ok(Some(slot)) = receiver.process_datagram(&datagram, now) {
+                                if let (Ok(meta), Ok(bytes)) = (
+                                    receiver.completed_frame(slot),
+                                    receiver.frame_bytes(slot),
+                                ) {
+                                    frame_callback(meta, bytes);
+                                }
+                                let _ = receiver.release_slot(slot);
+                            }
+                        }
+                        _ = expired_check.tick() => {
+                            let expired = receiver.scan_expired(now_ns());
+                            if !expired.is_empty() {
+                                let mut guard = control.lock().await;
+                                let _ = send_control_message(
+                                    &mut guard,
+                                    &ControlMessage::RequestKeyframe { stream_id: 0 },
+                                )
+                                .await;
+                            }
+                        }
+                    }
+                }
+            }));
+        }
+        {
+            let control = Arc::clone(&control_send);
+            tasks.push(tokio::spawn(async move {
+                let mut reporter = crate::TelemetryReporter::new();
+                let mut interval =
+                    tokio::time::interval(Duration::from_millis(CONTROL_STREAM_INTERVAL_MS));
+                loop {
+                    interval.tick().await;
+                    let snapshot = reporter
+                        .measure(&dispatcher, Duration::from_millis(500))
+                        .await;
+                    if snapshot.rtt_us.is_none() && snapshot.loss_permille.is_none() {
+                        continue;
+                    }
+                    let mut guard = control.lock().await;
+                    if send_control_message(&mut guard, &ControlMessage::Telemetry(snapshot))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }));
+        }
+        tasks.push(tokio::spawn(async move {
+            let mut cursor_callback = cursor_callback;
+            let mut scratch = Vec::new();
+            loop {
+                let header = match read_frame_into(&mut input_recv, &mut scratch).await {
+                    Ok(header) => header,
+                    Err(_) => break,
+                };
+                if let Ok(message) =
+                    decode_input_message(header.message_type, &scratch[..header.payload_len])
+                {
+                    cursor_callback(message);
+                }
+            }
+        }));
+        Ok(Self {
+            connection,
+            input_send: AsyncMutex::new(input_send),
+            control_send,
+            tasks,
+        })
+    }
+
+    pub async fn send_input(&self, message: InputMessage) -> Result<()> {
+        let mut wire = BytesMut::new();
+        encode_input_frame(&message, &mut wire)?;
+        let mut guard = self.input_send.lock().await;
+        write_encoded_frame(&mut guard, &wire).await
+    }
+
+    pub async fn request_keyframe(&self) -> Result<()> {
+        let mut guard = self.control_send.lock().await;
+        send_control_message(
+            &mut guard,
+            &ControlMessage::RequestKeyframe { stream_id: 0 },
+        )
+        .await
+    }
+
+    pub async fn send_control(&self, message: ControlMessage) -> Result<()> {
+        let mut guard = self.control_send.lock().await;
+        send_control_message(&mut guard, &message).await
+    }
+
+    pub const fn connection(&self) -> &RifloConnection {
+        &self.connection
+    }
+
+    pub fn shutdown(self) {
+        for task in &self.tasks {
+            task.abort();
+        }
+    }
+}
+
+fn now_ns() -> u64 {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let nanos = START.get_or_init(Instant::now).elapsed().as_nanos();
+    if nanos > u128::from(u64::MAX) {
+        u64::MAX
+    } else {
+        nanos as u64
+    }
+}

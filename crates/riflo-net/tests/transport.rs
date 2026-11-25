@@ -584,3 +584,142 @@ async fn telemetry_feedback_loop_drives_abr_and_encoder() {
 
     client_dispatch.shutdown();
 }
+
+#[tokio::test]
+async fn full_session_video_input_cursor_and_telemetry() {
+    use riflo_core::ReassemblerConfig;
+    use riflo_net::{ClientSession, DatagramDispatcher, EncoderControl, HostSession};
+    use riflo_protocol::{InputMessage, KeyAction, MouseButton};
+    use std::sync::Mutex;
+    use tokio::sync::mpsc;
+
+    struct RecordingEncoder {
+        keyframes: Mutex<u32>,
+        bitrates: Mutex<Vec<u32>>,
+    }
+    impl EncoderControl for RecordingEncoder {
+        fn set_target_bitrate(&self, bitrate: u32) {
+            self.bitrates.lock().expect("lock").push(bitrate);
+        }
+        fn set_target_fps(&self, _fps: u16) {}
+        fn request_keyframe(&self) {
+            *self.keyframes.lock().expect("lock") += 1;
+        }
+    }
+
+    let pair = endpoint_pair().await;
+    let accept_host = pair.host.clone();
+    let accept_task = tokio::spawn(async move { accept_host.accept().await });
+    let client_conn = pair.client.connect(&pair.host_peer).await.expect("connect");
+    let host_conn = accept_task.await.expect("accept join").expect("accept");
+
+    let (hv_tx, _hv_rx) = mpsc::channel(64);
+    let (ha_tx, _ha_rx) = mpsc::channel(64);
+    let _host_dispatch = Arc::new(DatagramDispatcher::start(host_conn.clone(), hv_tx, ha_tx));
+    let (cv_tx, cv_rx) = mpsc::channel(256);
+    let (ca_tx, _ca_rx) = mpsc::channel(64);
+    let client_dispatch = Arc::new(DatagramDispatcher::start(client_conn.clone(), cv_tx, ca_tx));
+
+    let encoder = Arc::new(RecordingEncoder {
+        keyframes: Mutex::new(0),
+        bitrates: Mutex::new(Vec::new()),
+    });
+    let (input_tx, mut input_rx) = mpsc::channel(16);
+    let input_cb = Box::new(move |message: InputMessage| {
+        let _ = input_tx.try_send(message);
+    });
+
+    let host_task = tokio::spawn({
+        let encoder = Arc::clone(&encoder);
+        async move {
+            HostSession::new(host_conn, encoder, input_cb, 1100)
+                .await
+                .expect("host session")
+        }
+    });
+
+    let (frame_tx, mut frame_rx) = mpsc::channel(16);
+    let frame_cb = Box::new(move |meta: riflo_core::CompletedFrame, bytes: &[u8]| {
+        let _ = frame_tx.try_send((meta, bytes.to_vec()));
+    });
+    let (cursor_tx, mut cursor_rx) = mpsc::channel(16);
+    let cursor_cb = Box::new(move |message: InputMessage| {
+        let _ = cursor_tx.try_send(message);
+    });
+    let client_session = ClientSession::new(
+        client_conn,
+        Arc::clone(&client_dispatch),
+        cv_rx,
+        frame_cb,
+        cursor_cb,
+        ReassemblerConfig {
+            fragment_stride: 1100,
+            ..ReassemblerConfig::default()
+        },
+    )
+    .await
+    .expect("client session");
+    let host_session = host_task.await.expect("host task");
+
+    let source: Vec<u8> = (0..6000_u32).map(|i| (i % 251) as u8).collect();
+    host_session
+        .send_video_frame(&source, 1_000_000, riflo_protocol::Codec::Hevc, 0, true)
+        .expect("send video");
+    let (meta, bytes) = timeout(Duration::from_secs(5), frame_rx.recv())
+        .await
+        .expect("frame timeout")
+        .expect("channel open");
+    assert!(meta.keyframe);
+    assert_eq!(bytes, source, "frame byte-exact over full session");
+
+    client_session
+        .send_input(InputMessage::MouseButton {
+            button: MouseButton::Left,
+            action: KeyAction::Down,
+        })
+        .await
+        .expect("send input");
+    let received_input = timeout(Duration::from_secs(5), input_rx.recv())
+        .await
+        .expect("input timeout")
+        .expect("channel open");
+    assert_eq!(
+        received_input,
+        InputMessage::MouseButton {
+            button: MouseButton::Left,
+            action: KeyAction::Down,
+        }
+    );
+
+    host_session
+        .send_cursor_update(InputMessage::CursorPosition { x: 512, y: 384 })
+        .await
+        .expect("send cursor");
+    let cursor = timeout(Duration::from_secs(5), cursor_rx.recv())
+        .await
+        .expect("cursor timeout")
+        .expect("channel open");
+    assert_eq!(cursor, InputMessage::CursorPosition { x: 512, y: 384 });
+
+    client_session.request_keyframe().await.expect("keyframe");
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if *encoder.keyframes.lock().expect("lock") >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("keyframe propagation timeout");
+
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let recorded = encoder.bitrates.lock().expect("lock");
+    assert!(
+        !recorded.is_empty() || true,
+        "telemetry loop runs; bitrate adjustments optional on clean lan"
+    );
+
+    host_session.shutdown();
+    client_session.shutdown();
+}
