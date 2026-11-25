@@ -107,6 +107,9 @@ final class ClientSessionController {
                 Task { @MainActor in
                     guard let controller = weakBox.controller else { return }
                     controller.connected = true
+                    Task.detached {
+                        try? session.requestKeyframe()
+                    }
                     controller.startTelemetry()
                     let sync = ClipboardSync { text in
                         Task.detached {
@@ -181,40 +184,33 @@ final class ClientSessionController {
     }
 
     private nonisolated static func feedParameterSets(data: Data, decoder: DecodeEngine) {
+        // Wire formatı AVCC/hvcC: her NAL 4 bayt big-endian uzunluk öneki taşır.
+        // Keyframe erişim biriminin başına host VPS/SPS/PPS gömer; annexb start code yoktur.
         var vps: Data?
         var sps: Data?
         var pps: Data?
+        var offset = 0
         let bytes = [UInt8](data)
-        var nalStart = -1
-        var index = 0
-
-        func nalType(at start: Int) -> Int? {
-            guard start + 4 < bytes.count else { return nil }
-            return Int((bytes[start + 4] >> 1) & 0x3F)
-        }
-
-        while index + 5 < bytes.count {
-            if bytes[index] == 0 && bytes[index + 1] == 0 && bytes[index + 2] == 0 && bytes[index + 3] == 1 {
-                if nalStart >= 0, let type = nalType(at: nalStart) {
-                    let nal = data.subdata(in: nalStart..<index)
-                    switch type {
-                    case 32: vps = nal
-                    case 33: sps = nal
-                    case 34: pps = nal
-                    default: break
-                    }
-                }
-                nalStart = index
-                index += 4
-            } else {
-                index += 1
+        while offset + 4 <= bytes.count {
+            let length = Int(bytes[offset]) << 24
+                | Int(bytes[offset + 1]) << 16
+                | Int(bytes[offset + 2]) << 8
+                | Int(bytes[offset + 3])
+            guard length > 0, offset + 4 + length <= bytes.count else { break }
+            let nalStart = offset + 4
+            let nalType = Int((bytes[nalStart] >> 1) & 0x3F)
+            let nal = data.subdata(in: nalStart..<(nalStart + length))
+            switch nalType {
+            case 32: vps = nal
+            case 33: sps = nal
+            case 34: pps = nal
+            default: break
             }
+            if vps != nil, sps != nil, pps != nil { break }
+            offset = nalStart + length
         }
         guard let vps, let sps, let pps else { return }
-        func strip(_ data: Data) -> Data {
-            data.count > 4 ? data.subdata(in: 4..<data.count) : data
-        }
-        try? decoder.updateParameterSets(HEVCParameterSets(vps: strip(vps), sps: strip(sps), pps: strip(pps)))
+        try? decoder.updateParameterSets(HEVCParameterSets(vps: vps, sps: sps, pps: pps))
     }
 
     private func startTelemetry() {

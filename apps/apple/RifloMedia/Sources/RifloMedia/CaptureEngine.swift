@@ -63,6 +63,13 @@ public final class CaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable 
         }
     }
 
+    public func updateFrameRate(fps: Int) async {
+        guard let stream, fps > 0 else { return }
+        let configuration = SCStreamConfiguration()
+        configuration.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
+        try? await stream.updateConfiguration(configuration)
+    }
+
     public func stop() async {
         guard let stream else { return }
         self.stream = nil

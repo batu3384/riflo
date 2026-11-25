@@ -67,7 +67,12 @@ final class HostController: NSObject, @unchecked Sendable {
                     onBitrate: { [weak self] bitrate in
                         self?.encoder?.setBitrate(Int(bitrate))
                     },
-                    onFps: { _ in },
+                    onFps: { [weak self] fps in
+                        guard let capture = self?.capture else { return }
+                        Task {
+                            await capture.updateFrameRate(fps: Int(fps))
+                        }
+                    },
                     onInput: { [weak self] event in
                         self?.injectInput(event)
                     },
@@ -75,9 +80,15 @@ final class HostController: NSObject, @unchecked Sendable {
                         self?.clipboardSync?.applyRemote(text)
                     }
                 )
+                cursorTracker?.stop()
+                cursorTracker = nil
+                clipboardSync?.stop()
+                clipboardSync = nil
                 lock.lock()
+                let previous = self.session
                 self.session = session
                 lock.unlock()
+                previous?.close()
                 let size = self.screenSize()
                 let tracker = CursorTracker(screenWidth: size.width, screenHeight: size.height) { [weak session] x, y in
                     guard let session else { return }
@@ -95,8 +106,11 @@ final class HostController: NSObject, @unchecked Sendable {
                 }
                 self.clipboardSync = sync
                 sync.start()
-                startMediaPipeline()
-                return
+                if capture == nil {
+                    startMediaPipeline()
+                } else {
+                    encoder?.requestKeyframe()
+                }
             } catch {
                 if running {
                     Thread.sleep(forTimeInterval: 0.5)
@@ -164,7 +178,10 @@ final class HostController: NSObject, @unchecked Sendable {
     }
 
     private func currentMouseLocation() -> CGPoint {
-        NSEvent.mouseLocation
+        // CGEvent top-left orijinli global koordinat bekler; NSEvent bottom-left döndürür.
+        let ns = NSEvent.mouseLocation
+        let height = NSScreen.screens.first?.frame.height ?? 0
+        return CGPoint(x: ns.x, y: height - ns.y)
     }
 
     func stop() {
@@ -228,7 +245,21 @@ extension HostController: EncodeOutput {
         let session = self.session
         lock.unlock()
         guard let session else { return }
-        accessUnit.data.withUnsafeBytes { buffer in
+        // VideoToolbox AVCC/hvcC üretir; parametre setleri örnek verisinde bulunmaz.
+        // Wire formatı kendi kendine yeterli olmalı: keyframe başına VPS/SPS/PPS
+        // 4 bayt big-endian uzunluk önekli NAL olarak gömülür.
+        var wireData = accessUnit.data
+        if accessUnit.isKeyframe, let sets = accessUnit.parameterSets {
+            var prefixed = Data()
+            for nal in [sets.vps, sets.sps, sets.pps] {
+                var length = UInt32(nal.count).bigEndian
+                prefixed.append(Data(bytes: &length, count: 4))
+                prefixed.append(nal)
+            }
+            prefixed.append(accessUnit.data)
+            wireData = prefixed
+        }
+        wireData.withUnsafeBytes { buffer in
             guard let base = buffer.baseAddress else { return }
             try? session.sendVideo(
                 data: base,
