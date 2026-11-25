@@ -201,3 +201,23 @@ cross-device discovery PASS, workspace 96/96
 2. RifloWinUI — .NET/Windows bloğu
 3. Developer ID + notarization, iOS cihaz provisioning (insan bloğu)
 4. iOS ses playback zinciri doğrulaması, AV1
+
+
+## Tur kapanışı — ilk gerçek cross-device oturum (2470eeb, 0294cba)
+
+**Tamamlanan:**
+- iOS ses playback + pano senkronu bağlandı (onAudio/onClipboard boştu)
+- iOS pairing PIN akışı — önceden yoktu, trusted olmayan host'a bağlanmak imkansızdı
+- Pairing güvenlik denetimi: challenge-response imza tabanlı (PIN wire'da gitmiyor),
+  constant-time, single-use, TTL, failed-attempt limiti — tasarım sağlam
+- **XCUITest PASS (14.2s): discovery → PIN pairing → trust → QUIC session gerçek ağda,
+  iki ayrı process — projenin ilk cross-device oturum kanıtı, UI dahil**
+
+**Doğrulama matrisi:** E2E PASS, DISCOVERY PASS, XCUITest cross-device PASS,
+iOS sim runtime PASS, workspace 96/96, xcodebuild temiz
+
+**Kalan öncelikler:**
+1. Cross-device video akışı — harness advertise moduna sentetik encode pipeline
+2. iOS hardware keyboard input (UIPress)
+3. macOS monitör bilgisi gerçek değerler (shortcut)
+4. QUIC reconnect/migration, RifloWinUI, notarization, cihaz provisioning
