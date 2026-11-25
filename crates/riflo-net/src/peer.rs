@@ -91,6 +91,17 @@ impl DiscoveredPeer {
         })
     }
 
+    /// Relay/holepunching üzerinden ulaşılacak uzak peer — direct adres yok.
+    /// iroh NodeId'ye relay fallback ile bağlanır; WAN senaryosunun tek yolu.
+    pub fn remote(peer_id: PeerId) -> Self {
+        Self {
+            peer_id,
+            direct_addrs: Vec::new(),
+            device_name: None,
+            service_name: None,
+        }
+    }
+
     pub(crate) fn endpoint_addr(&self) -> EndpointAddr {
         let mut addr = EndpointAddr::new(self.peer_id.endpoint_id());
         for direct_addr in &self.direct_addrs {

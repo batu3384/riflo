@@ -380,6 +380,14 @@ extension RifloClientHandle {
         onClipboard: @escaping (String) -> Void = { _ in },
         onAudio: @escaping ([Int16]) -> Void = { _ in }
     ) throws -> RifloSession {
+        // WAN placeholder: ip 0.0.0.0 — relay/holepunching yoluna delege et.
+        // Böylece platform controller'ları tek connect yolu kullanır.
+        if device.ip == "0.0.0.0" {
+            return try connectRemote(
+                peerId: device.peerId,
+                onFrame: onFrame, onCursor: onCursor, onClipboard: onClipboard, onAudio: onAudio
+            )
+        }
         let context = ClientConnectContext()
         context.onFrame = onFrame
         context.onCursor = onCursor
@@ -410,6 +418,43 @@ extension RifloClientHandle {
         // | CAP_OPUS_AUDIO(512) | CAP_CLIPBOARD(1024) | CAP_FILE_TRANSFER(2048) = 3937
         // VideoToolbox her iki codec'i de decode eder; eksik bit ilanı host'un codec
         // negotiation'ını bozuyordu (H264 fallback kararı verilemezdi)
+        try? rifloSession.announceCapabilities(3937, maxFps: 60, maxWidth: 2560, maxHeight: 1440)
+        return rifloSession
+    }
+
+    /// WAN bağlantısı — yalnızca peer ID ile; iroh relay+holepunching NodeId'ye ulaşır.
+    /// LAN-only modunda relay kapalı olduğundan başarısız olur. Aynı ağda discovery
+    /// zaten daha iyi yol; bu uzaktaki cihazlar içindir.
+    public func connectRemote(
+        peerId: String,
+        onFrame: @escaping (UInt64, UInt8, Bool, UnsafeRawBufferPointer) -> Void,
+        onCursor: @escaping (InputEvent) -> Void,
+        onClipboard: @escaping (String) -> Void = { _ in },
+        onAudio: @escaping ([Int16]) -> Void = { _ in }
+    ) throws -> RifloSession {
+        let context = ClientConnectContext()
+        context.onFrame = onFrame
+        context.onCursor = onCursor
+        context.onClipboard = onClipboard
+        context.onAudio = onAudio
+        let opaque = Unmanaged.passRetained(context).toOpaque()
+
+        var session: OpaquePointer?
+        let status = peerId.withCString { peerC in
+            riflo_client_connect_remote(
+                handle, peerC,
+                clientFrameCallback, opaque,
+                clientCursorCallback, opaque,
+                clientClipboardCallback, opaque,
+                clientAudioCallback, opaque,
+                &session
+            )
+        }
+        if status != 0 {
+            Unmanaged<ClientConnectContext>.fromOpaque(opaque).release()
+            throw RifloError(status: status)
+        }
+        let rifloSession = RifloSession(handle: session, context: opaque)
         try? rifloSession.announceCapabilities(3937, maxFps: 60, maxWidth: 2560, maxHeight: 1440)
         return rifloSession
     }

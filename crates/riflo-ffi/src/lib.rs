@@ -1126,7 +1126,86 @@ pub unsafe extern "C" fn riflo_client_connect(
     let Ok(discovered) = DiscoveredPeer::lan(peer, vec![addr]) else {
         return -1;
     };
+    unsafe {
+        connect_impl(
+            client,
+            discovered,
+            peer,
+            frame_callback,
+            frame_user_data,
+            cursor_callback,
+            cursor_user_data,
+            clipboard_callback,
+            clipboard_user_data,
+            audio_callback,
+            audio_user_data,
+            out_session,
+        )
+    }
+}
 
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_client_connect_remote` requires valid handles — yalnızca peer ID ile WAN bağlantısı.
+/// Direct adres verilmez; iroh relay+holepunching ile NodeId'ye ulaşır. LAN-only
+/// modunda relay kapalı olduğundan bu çağrı büyük olasılıkla başarısız olur.
+pub unsafe extern "C" fn riflo_client_connect_remote(
+    client: *mut RifloClient,
+    peer_id: *const c_char,
+    frame_callback: Option<FrameCallback>,
+    frame_user_data: *mut core::ffi::c_void,
+    cursor_callback: Option<InputCallbackFfi>,
+    cursor_user_data: *mut core::ffi::c_void,
+    clipboard_callback: Option<ClipboardCallbackFfi>,
+    clipboard_user_data: *mut core::ffi::c_void,
+    audio_callback: Option<AudioPcmCallbackFfi>,
+    audio_user_data: *mut core::ffi::c_void,
+    out_session: *mut *mut RifloSession,
+) -> i32 {
+    if client.is_null() || out_session.is_null() {
+        return -1;
+    }
+    let Some(peer_text) = (unsafe { c_str(peer_id) }) else {
+        return -1;
+    };
+    let Ok(peer) = peer_text.parse::<PeerId>() else {
+        return -1;
+    };
+    let discovered = DiscoveredPeer::remote(peer);
+    unsafe {
+        connect_impl(
+            client,
+            discovered,
+            peer,
+            frame_callback,
+            frame_user_data,
+            cursor_callback,
+            cursor_user_data,
+            clipboard_callback,
+            clipboard_user_data,
+            audio_callback,
+            audio_user_data,
+            out_session,
+        )
+    }
+}
+
+/// connect implementasyonu — LAN (direct addr'lı) ve WAN (relay) yolları paylaşır.
+#[allow(clippy::too_many_arguments)]
+unsafe fn connect_impl(
+    client: *mut RifloClient,
+    discovered: DiscoveredPeer,
+    peer: PeerId,
+    frame_callback: Option<FrameCallback>,
+    frame_user_data: *mut core::ffi::c_void,
+    cursor_callback: Option<InputCallbackFfi>,
+    cursor_user_data: *mut core::ffi::c_void,
+    clipboard_callback: Option<ClipboardCallbackFfi>,
+    clipboard_user_data: *mut core::ffi::c_void,
+    audio_callback: Option<AudioPcmCallbackFfi>,
+    audio_user_data: *mut core::ffi::c_void,
+    out_session: *mut *mut RifloSession,
+) -> i32 {
     let monitor_list_slot: MonitorListSlot = Arc::new(Mutex::new(None));
     let frame_user_data = UserData(frame_user_data);
     let cursor_user_data = UserData(cursor_user_data);

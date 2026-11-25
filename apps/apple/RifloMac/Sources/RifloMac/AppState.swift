@@ -264,6 +264,15 @@ final class AppState {
         controller.start()
     }
 
+    /// WAN bağlantısı — peer ID ile relay üzerinden. ip placeholder "0.0.0.0"
+    /// controller'a remote yolu seçtirir. Trusted peer ise pairing gerekmez.
+    func connectRemote(peerId: String, openWindow: (String) -> Void) {
+        let trimmed = peerId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let device = DiscoveredDevice(peerId: trimmed, name: "Uzak cihaz", ip: "0.0.0.0", port: 0)
+        connect(to: device, openWindow: openWindow)
+    }
+
     func disconnect(peerId: String) {
         sessionControllers[peerId]?.stop()
         sessionControllers.removeValue(forKey: peerId)

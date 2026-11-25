@@ -174,38 +174,40 @@ final class ClientSessionController {
     ) {
         do {
             try client.trustPeer(device.peerId)
-            let session = try client.connect(
-                to: device,
-                onFrame: { pts, codec, keyframe, buffer in
-                    guard let base = buffer.baseAddress, buffer.count > 0 else { return }
-                    let data = Data(bytes: base, count: buffer.count)
-                    if keyframe {
-                        ClientSessionController.feedParameterSets(data: data, codec: codec, decoder: decoder)
-                    }
-                    if decoder.isReady {
-                        decoder.decode(accessUnit: data, presentationTimeNs: pts)
-                    }
-                },
-                onCursor: { event in
-                    if case .cursorPosition(let x, let y) = event {
-                        Task { @MainActor in
-                            guard let controller = weakBox.controller else { return }
-                            controller.cursorX = Double(x) / 65535.0
-                            controller.cursorY = Double(y) / 65535.0
-                            controller.cursorVisible = x >= 0 && y >= 0
-                        }
-                    }
-                },
-                onClipboard: { text in
+            let onFrame: (UInt64, UInt8, Bool, UnsafeRawBufferPointer) -> Void = { pts, codec, keyframe, buffer in
+                guard let base = buffer.baseAddress, buffer.count > 0 else { return }
+                let data = Data(bytes: base, count: buffer.count)
+                if keyframe {
+                    ClientSessionController.feedParameterSets(data: data, codec: codec, decoder: decoder)
+                }
+                if decoder.isReady {
+                    decoder.decode(accessUnit: data, presentationTimeNs: pts)
+                }
+            }
+            let onCursor: (InputEvent) -> Void = { event in
+                if case .cursorPosition(let x, let y) = event {
                     Task { @MainActor in
-                        weakBox.controller?.clipboardSync?.applyRemote(text)
-                    }
-                },
-                onAudio: { pcm in
-                    Task { @MainActor in
-                        weakBox.controller?.audioPlayback.enqueuePcm(pcm)
+                        guard let controller = weakBox.controller else { return }
+                        controller.cursorX = Double(x) / 65535.0
+                        controller.cursorY = Double(y) / 65535.0
+                        controller.cursorVisible = x >= 0 && y >= 0
                     }
                 }
+            }
+            let onClipboard: (String) -> Void = { text in
+                Task { @MainActor in
+                    weakBox.controller?.clipboardSync?.applyRemote(text)
+                }
+            }
+            let onAudio: ([Int16]) -> Void = { pcm in
+                Task { @MainActor in
+                    weakBox.controller?.audioPlayback.enqueuePcm(pcm)
+                }
+            }
+            // WAN delegasyonu connect içinde — ip 0.0.0.0 ise connectRemote'a düşer
+            let session = try client.connect(
+                to: device,
+                onFrame: onFrame, onCursor: onCursor, onClipboard: onClipboard, onAudio: onAudio
             )
             box.set(session)
             session.setMonitorListHandler { monitors in

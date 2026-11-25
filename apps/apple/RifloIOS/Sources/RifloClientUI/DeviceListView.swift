@@ -8,6 +8,7 @@ public struct DeviceListView: View {
     @State private var pinTarget: DiscoveredDevice?
     @State private var pinDigits = ""
     @State private var pairFailed = false
+    @State private var remotePeerId = ""
 
     public init(controller: ClientSessionController) {
         self.controller = controller
@@ -57,6 +58,32 @@ public struct DeviceListView: View {
                 Text(pairFailed
                     ? "Eşleştirme başarısız — host ekranındaki PIN'i kontrol edin"
                     : "Host ekranında gösterilen PIN'i girin")
+            }
+            .safeAreaInset(edge: .bottom) {
+                // WAN: discovery yalnızca LAN — uzaktaki trusted cihaza peer ID ile bağlan
+                HStack(spacing: 8) {
+                    TextField("Uzak cihaz peer ID", text: $remotePeerId)
+                        .font(.system(size: 13, design: .monospaced))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
+                    Button("Bağlan") {
+                        let device = DiscoveredDevice(
+                            peerId: remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines),
+                            name: "Uzak cihaz", ip: "0.0.0.0", port: 0
+                        )
+                        remotePeerId = ""
+                        // trusted peer ise pairing'siz doğrudan bağlanır;
+                        // değilse connect hatası gösterilir (WAN'da PIN host ekranından okunamaz)
+                        controller.connect(to: device)
+                    }
+                    .disabled(remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines).count < 32)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.bar)
             }
             .navigationTitle("Riflo")
             .navigationDestination(isPresented: .constant(controller.state == .connected)) {

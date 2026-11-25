@@ -4,6 +4,7 @@ import SwiftUI
 struct DeviceCenterView: View {
     @Environment(AppState.self) private var appState
     @Environment(\.openWindow) private var openWindow
+    @State private var remotePeerId = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -82,6 +83,7 @@ struct DeviceCenterView: View {
     }
 
     private var deviceList: some View {
+        VStack(spacing: 0) {
         ScrollView {
             LazyVStack(spacing: 1) {
                 if appState.devices.isEmpty {
@@ -103,6 +105,29 @@ struct DeviceCenterView: View {
             }
         }
         .frame(maxHeight: 300)
+
+        // WAN: discovery yalnızca LAN'da çalışır — uzaktaki trusted cihaza peer ID ile
+        // relay/holepunching üzerinden bağlanılır
+        HStack(spacing: 6) {
+            TextField("Uzak cihaz peer ID", text: $remotePeerId)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11, design: .monospaced))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color.white.opacity(0.08))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+            Button("Bağlan") {
+                appState.connectRemote(peerId: remotePeerId) { peerId in
+                    openWindow(id: "session", value: peerId)
+                }
+                remotePeerId = ""
+            }
+            .font(.system(size: 11, weight: .medium))
+            .disabled(remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines).count < 32)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        }
     }
 
     /// SECURITY.md §7: oturum göstergesi + acil kesme — kullanıcı aktif uzak oturumu

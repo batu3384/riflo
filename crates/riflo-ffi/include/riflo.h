@@ -150,6 +150,21 @@ int32_t riflo_client_connect(
     void* audio_user_data,
     RifloSession** out_session
 );
+/* Yalnızca peer ID ile WAN bağlantısı — relay/holepunching. LAN-only modda başarısız olur. */
+int32_t riflo_client_connect_remote(
+    RifloClient* client,
+    const char* peer_id,
+    RifloFrameCallback frame_callback,
+    void* frame_user_data,
+    RifloInputCallback cursor_callback,
+    void* cursor_user_data,
+    RifloClipboardCallback clipboard_callback,
+    void* clipboard_user_data,
+    RifloAudioPcmCallback audio_callback,
+    void* audio_user_data,
+    RifloSession** out_session
+);
+
 int32_t riflo_host_pairing_begin(RifloHost* host, uint64_t ttl_secs, char* pin_out);
 void riflo_host_pairing_end(RifloHost* host);
 int32_t riflo_client_pair(RifloClient* client, const char* host_ip, uint16_t host_port, const char* peer_id, const char* pin_digits);
