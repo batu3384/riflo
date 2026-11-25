@@ -2,7 +2,9 @@
 import RifloCore
 import SwiftUI
 
-/// LAN'daki host cihazları listeleyen ana ekran — spec'in compact bar gereksinimine uygun.
+/// LAN'daki host cihazları listeleyen ana ekran — Aurora tasarım dili.
+/// XCUITest kısıtları: cihaz butonu identifier'ı cihaz adıdır; PIN alert
+/// akışı ve "Bağlan"/"Vazgeç"/"Kabul" buton adları korunur.
 public struct DeviceListView: View {
     @ObservedObject var controller: ClientSessionController
     @State private var pinTarget: DiscoveredDevice?
@@ -19,67 +21,26 @@ public struct DeviceListView: View {
 
     public var body: some View {
         NavigationStack {
-            Group {
-                if controller.devices.isEmpty {
-                    ContentUnavailableView(
-                        "Cihaz aranıyor",
-                        systemImage: "bonjour",
-                        description: Text("Aynı ağda bir Riflo host açın")
-                    )
-                } else {
-                    List(controller.devices, id: \.peerId) { device in
-                        Button {
-                            pairFailed = false
-                            pinDigits = ""
-                            pinTarget = device
-                        } label: {
-                            HStack(spacing: 12) {
-                                ZStack {
-                                    RoundedRectangle(cornerRadius: 9)
-                                        .fill(RifloTheme.iconTileGradient(for: device.platformIcon))
-                                        .frame(width: 38, height: 38)
-                                    Image(systemName: device.platformIcon)
-                                        .font(.system(size: 16, weight: .medium))
-                                        .foregroundStyle(.white)
-                                }
-                                .overlay(alignment: .bottomTrailing) {
-                                    Circle()
-                                        .fill(RifloTheme.online)
-                                        .frame(width: 9, height: 9)
-                                        .overlay(Circle().strokeBorder(Color(uiColor: .systemBackground), lineWidth: 2))
-                                        .offset(x: 2, y: 2)
-                                }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(device.name)
-                                        .font(.body.weight(.semibold))
-                                        .foregroundStyle(.primary)
-                                    HStack(spacing: 6) {
-                                        Text(device.ip)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                        if controller.trustedPeers.contains(where: { $0.id == device.peerId }) {
-                                            Text("Güvenilen")
-                                                .font(.caption2.weight(.medium))
-                                                .foregroundStyle(RifloTheme.online)
-                                                .padding(.horizontal, 5)
-                                                .padding(.vertical, 1)
-                                                .background(RifloTheme.online.opacity(0.12), in: Capsule())
-                                        }
-                                    }
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(RifloTheme.accent)
+            ZStack {
+                RifloTheme.AuroraBackground()
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        header
+
+                        if controller.devices.isEmpty {
+                            searchingCard
+                        } else {
+                            ForEach(controller.devices, id: \.peerId) { device in
+                                deviceCard(device)
                             }
-                            .padding(.vertical, 4)
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
-                        // XCUITest cihazı identifier üzerinden bulur
-                        .accessibilityIdentifier(device.name)
+
+                        wanCard
                     }
-                    .listStyle(.insetGrouped)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 8)
+                    .padding(.bottom, 30)
                 }
             }
             .alert("Eşleştirme PIN'i", isPresented: Binding(
@@ -105,32 +66,6 @@ public struct DeviceListView: View {
                 Text(pairFailed
                     ? "Eşleştirme başarısız — host ekranındaki PIN'i kontrol edin"
                     : "Host ekranında gösterilen PIN'i girin")
-            }
-            .safeAreaInset(edge: .bottom) {
-                // WAN: discovery yalnızca LAN — uzaktaki trusted cihaza peer ID ile bağlan
-                HStack(spacing: 8) {
-                    TextField("Uzak cihaz peer ID", text: $remotePeerId)
-                        .font(.system(size: 13, design: .monospaced))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
-                    Button("Bağlan") {
-                        let device = DiscoveredDevice(
-                            peerId: remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines),
-                            name: "Uzak cihaz", ip: "0.0.0.0", port: 0
-                        )
-                        remotePeerId = ""
-                        // trusted peer ise pairing'siz doğrudan bağlanır;
-                        // değilse connect hatası gösterilir (WAN'da PIN host ekranından okunamaz)
-                        controller.connect(to: device)
-                    }
-                    .disabled(remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines).count < 32)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(.bar)
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -177,7 +112,7 @@ public struct DeviceListView: View {
             } message: {
                 Text("Taranan kod Riflo eşleştirme kodu değil — host ekranındaki karekodu taratın")
             }
-            .navigationTitle("Riflo")
+            .navigationBarHidden(true)
             .navigationDestination(isPresented: .constant(controller.state == .connected)) {
                 SessionView(controller: controller)
             }
@@ -187,7 +122,169 @@ public struct DeviceListView: View {
             controller.startNetworkMonitoring()
         }
     }
+
+    // MARK: Bölümler
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 11)
+                    .fill(RifloTheme.accentGradient)
+                    .frame(width: 40, height: 40)
+                    .shadow(color: RifloTheme.accent.opacity(0.5), radius: 8)
+                Image(systemName: "display")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Riflo")
+                    .font(.system(size: 24, weight: .bold, design: .rounded))
+                Text("Bir cihaza bağlan")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(.top, 6)
+    }
+
+    private var searchingCard: some View {
+        HStack(spacing: 12) {
+            ProgressView()
+                .tint(RifloTheme.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Cihaz aranıyor…")
+                    .font(.callout.weight(.medium))
+                Text("Aynı ağda Riflo açık bir Mac otomatik belirir")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(16)
+        .rifloGlass()
+    }
+
+    private func deviceCard(_ device: DiscoveredDevice) -> some View {
+        Button {
+            pairFailed = false
+            pinDigits = ""
+            pinTarget = device
+        } label: {
+            HStack(spacing: 13) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12)
+                        .fill(RifloTheme.iconTileGradient(for: device.platformIcon))
+                        .frame(width: 46, height: 46)
+                        .shadow(color: RifloTheme.accent.opacity(0.35), radius: 6)
+                    Image(systemName: device.platformIcon)
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(.white)
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    RifloTheme.OnlineDot(size: 11)
+                        .offset(x: 3, y: 3)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(device.name)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    HStack(spacing: 7) {
+                        Text(device.ip)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        if controller.trustedPeers.contains(where: { $0.id == device.peerId }) {
+                            HStack(spacing: 3) {
+                                Image(systemName: "checkmark.shield.fill")
+                                    .font(.system(size: 8))
+                                Text("Güvenilen")
+                                    .font(.caption2.weight(.semibold))
+                            }
+                            .foregroundStyle(RifloTheme.online)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(RifloTheme.online.opacity(0.14), in: Capsule())
+                            .overlay(Capsule().strokeBorder(RifloTheme.online.opacity(0.3), lineWidth: 0.5))
+                        }
+                    }
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(RifloTheme.accent)
+                    .padding(8)
+                    .background {
+                        Circle().fill(RifloTheme.accent.opacity(0.14))
+                    }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
+            .rifloGlass()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // XCUITest cihazı identifier üzerinden bulur
+        .accessibilityIdentifier(device.name)
+    }
+
+    private var wanCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Uzak Cihaz", systemImage: "globe")
+                .font(.callout.weight(.semibold))
+            Text("Farklı ağdaki bir cihaza peer kimliğiyle bağlan")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Image(systemName: "key.fill")
+                    .foregroundStyle(.secondary)
+                    .font(.caption)
+                TextField("Peer kimliği", text: $remotePeerId)
+                    .font(.system(size: 13, design: .monospaced))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 10)
+            .background {
+                RoundedRectangle(cornerRadius: 9)
+                    .fill(.black.opacity(0.18))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 9)
+                            .strokeBorder(Color.white.opacity(0.1), lineWidth: 1)
+                    }
+            }
+            Button {
+                let device = DiscoveredDevice(
+                    peerId: remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines),
+                    name: "Uzak cihaz", ip: "0.0.0.0", port: 0
+                )
+                remotePeerId = ""
+                // trusted peer ise pairing'siz doğrudan bağlanır;
+                // değilse connect hatası gösterilir (WAN'da PIN host ekranından okunamaz)
+                controller.connect(to: device)
+            } label: {
+                Text("Bağlan")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background {
+                        Capsule().fill(RifloTheme.accentGradient)
+                            .shadow(color: RifloTheme.accent.opacity(0.45), radius: 6)
+                    }
+            }
+            .buttonStyle(.plain)
+            .disabled(remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines).count < 32)
+            .opacity(remotePeerId.trimmingCharacters(in: .whitespacesAndNewlines).count < 32 ? 0.5 : 1)
+        }
+        .padding(15)
+        .rifloGlass()
+    }
 }
+
 /// §6 güvenilen cihaz yönetim sheet'i — DeviceListView body'sinden ayrılmıştır
 /// (type-checker karmaşıklık sınırı).
 private struct TrustedPeersSheet: View {
