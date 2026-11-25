@@ -89,3 +89,20 @@ Kalan kritik iş (öncelik sırasıyla):
 6. RifloIOS + RifloWinUI uygulamaları, dosya aktarımı, H.264 fallback, LAN cam-to-cam ölçümü, Windows runtime doğrulaması.
 
 Bilinen sınırlar: FFI kimliği kalıcı değil (keyring'e yazılmıyor), discovery FFI'da yok, MetalRenderer textureCache uyarısı doğrulanmadı, hiçbir UI henüz yok.
+
+## İlerleme — Pairing (2026)
+
+- **PIN pairing dikeyi Rust tarafında tamam ve doğrulandı**: `StreamKind::Pairing` (0x14), anahtar-bağlamalı imza kanıtı (aktif MITM relay'i anahtar uyuşmazlığından bozulur), TTL + tek-kullanımlık + deneme sınırı, FFI export'ları (`riflo_host_pairing_begin/end`, `riflo_client_pair`).
+- Host'ta kalıcı arka plan accept döngüsü: trusted bağlantılar oturuma, pairing penceresinde güvensiz bağlantılar pairing akışına ayrışır.
+- Yakalanan gerçek hata: quinn'de bitmemiş `SendStream` drop'u stream'i reset'ler + bağlantının anında drop'u flush edilmemiş yanıtı kaybeder — ilk request/response kalıbında ortaya çıktı, flush beklemesiyle çözüldü (kalıcı çözüm: drained sinyali, `shortcut` olarak işlendi).
+- Testler: net katmanı doğru/yanlış PIN + FFI pairing-sonrası tam oturum — 85 workspace testi geçti.
+- **Kalan**: Swift UI pairing akışı (host'ta PIN gösterimi + pairing modu butonu, client'ta PIN girişi — mevcut manuel "Güven" TOFU akışı yerine/yanına), QR alternatifi.
+
+### Güncel öncelik sırası
+1. RifloMac pairing UI + uçtan uca insan doğrulaması (video/input/pano/ses/imleç gerçek cihazda)
+2. Dosya transferi dikeyi (FileTransfer 0x13 stream'i rezerve)
+3. Gecikme ölçüm altyapısı (cam-to-cam <15ms LAN hedefi doğrulaması)
+4. RifloIOS / RifloWinUI istemcileri
+5. Windows capture/encode entegrasyonu + WASAPI ses + Windows pano OS entegrasyonu
+6. Monitör seçimi + yetenek anlaşması + kalite profili UI uçtan uca
+7. AV1/H264 fallback stratejisi, paketleme/imzalama/notarization
