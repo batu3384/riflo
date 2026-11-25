@@ -160,6 +160,13 @@ pub async fn client_pair(
     encode_pairing_request(&request, &mut payload);
     crate::write_frame(&mut send, 1, 0, &payload).await?;
     let mut scratch = Vec::new();
-    let header = crate::read_frame_into(&mut recv, &mut scratch).await?;
+    // trusted peer'dan gelen pair bağlantısı host'ta doğrudan session kanalına düşer —
+    // pairing stream hiç işlenmez ve yanıt gelmez; timeout olmadan bu bekleme sonsuzdur
+    let header = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        crate::read_frame_into(&mut recv, &mut scratch),
+    )
+    .await
+    .map_err(|_| NetError::Timeout)??;
     Ok(scratch[..header.payload_len].first() == Some(&PAIRING_RESPONSE_ACCEPTED))
 }

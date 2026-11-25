@@ -513,6 +513,19 @@ fn ffi_pairing_establishes_mutual_trust() {
     assert_eq!(accept_status, 0);
     assert_ne!(host_session, 0);
 
+    // single-use regression: aynı PIN ile ikinci pairing -4 dönmeli ve blocklanmamalı —
+    // iOS XCUITest'te ikinci bağlanışın takılmasının kök nedeni bu yoldaydı
+    let second_pair = unsafe {
+        riflo_ffi::riflo_client_pair(
+            client,
+            ip_c.as_ptr(),
+            port,
+            host_peer_c.as_ptr(),
+            pin_c.as_ptr(),
+        )
+    };
+    assert!(second_pair == -4 || second_pair == -3, "reused PIN must fail fast (-4 rejected / -3 timeout), got {second_pair}");
+
     unsafe {
         riflo_ffi::riflo_host_pairing_end(host);
         riflo_ffi::riflo_client_destroy(client);

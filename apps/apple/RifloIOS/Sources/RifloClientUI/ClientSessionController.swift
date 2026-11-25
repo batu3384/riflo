@@ -29,6 +29,8 @@ public final class ClientSessionController: ObservableObject {
     private var session: RifloSession?
     private let decodeEngine = DecodeEngine()
     private let audioPlayback = AudioPlaybackEngine()
+    private var lastClipboardText: String?
+    private var lastPasteboardChangeCount = 0
     public let metalRenderer: MetalRenderer
 
     public init() throws {
@@ -87,8 +89,13 @@ public final class ClientSessionController: ObservableObject {
                     },
                     onCursor: { _ in },
                     onClipboard: { text in
-                        // iOS pano senkronu — host'tan gelen metni sistem panosuna uygula
-                        UIPasteboard.general.string = text
+                        // host'tan gelen metin panoya uygulanır; lastClipboardText'e yazılması
+                        // polling döngüsünün aynı metni host'a geri göndermesini engeller
+                        Task { @MainActor [weak self] in
+                            // metin bazlı loop prevention yeterli — changeCount tahmini kırılgan
+                            self?.lastClipboardText = text
+                            UIPasteboard.general.string = text
+                        }
                     },
                     onAudio: { pcm in
                         playback.enqueuePcm(pcm)
@@ -101,6 +108,7 @@ public final class ClientSessionController: ObservableObject {
                 await MainActor.run {
                     self?.session = session
                     self?.state = .connected
+                    self?.startClipboardPolling()
                 }
             } catch {
                 await MainActor.run {
@@ -129,6 +137,27 @@ public final class ClientSessionController: ObservableObject {
     /// Gesture motoru event'ini wire input mesajına çevirip gönderir.
     public func sendGestureInput(_ event: InputEvent) {
         try? session?.sendInput(event)
+    }
+
+    /// client→host pano senkronu — kullanıcı başka uygulamada kopyalayıp Riflo'ya
+    /// döndüğünde çağrılır. Oturum sırasında panoya yazmanın tek yolu uygulama
+    /// değiştirmek olduğundan foreground dönüşü yeterli tetikleyicidir; sürekli
+    /// polling pasteboard banner flood'u ürettiği için bilinçli olarak yok.
+    public func syncClipboardToHost() {
+        guard state == .connected else { return }
+        let count = UIPasteboard.general.changeCount
+        guard count != lastPasteboardChangeCount else { return }
+        lastPasteboardChangeCount = count
+        guard let text = UIPasteboard.general.string, !text.isEmpty,
+              text != lastClipboardText else { return }
+        lastClipboardText = text
+        try? session?.sendClipboardText(text)
+    }
+
+    /// session açılınca mevcut değişiklik sayısı baseline alınır — foreground
+    /// senkronu yalnızca oturum sırasındaki değişiklikleri yakalar
+    private func startClipboardPolling() {
+        lastPasteboardChangeCount = UIPasteboard.general.changeCount
     }
 
     public func disconnect() {

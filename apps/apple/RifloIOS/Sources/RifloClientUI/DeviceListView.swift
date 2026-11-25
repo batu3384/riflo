@@ -45,11 +45,10 @@ public struct DeviceListView: View {
                     let pin = pinDigits
                     pinTarget = nil
                     controller.pair(to: device, pin: pin) { ok in
-                        if ok {
-                            controller.connect(to: device)
-                        } else {
-                            pairFailed = true
-                        }
+                        // trust önceden kurulmuşsa pair PIN single-use yüzünden fail edebilir —
+                        // connect yine de denenir: trusted peer'da başarır, değilse hata ekranı
+                        pairFailed = !ok
+                        controller.connect(to: device)
                     }
                 }
                 .disabled(pinDigits.count != 6)

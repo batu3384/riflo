@@ -184,11 +184,20 @@ func advertiseOnlyMain() {
                             try? handle.close()
                         }
                     },
-                    onClipboard: { _ in }
+                    onClipboard: { text in
+                        let line = "clipboard:\(text)\n"
+                        if let handle = FileHandle(forWritingAtPath: "/tmp/riflo-host-input.log") {
+                            handle.seekToEndOfFile()
+                            handle.write(Data(line.utf8))
+                            try? handle.close()
+                        }
+                    }
                 )
                 print("advertise-only: oturum kabul edildi — sentetik video akışı başlıyor")
                 fflush(stdout)
-                streamSyntheticVideo(session: session)
+                Thread.detachNewThread {
+                    streamSyntheticVideo(session: session)
+                }
             } catch {
                 FileHandle.standardError.write(Data("advertise accept hatası: \(error)\n".utf8))
                 Thread.sleep(forTimeInterval: 1)

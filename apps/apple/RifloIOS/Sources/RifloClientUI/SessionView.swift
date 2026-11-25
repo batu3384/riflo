@@ -8,6 +8,7 @@ import RifloTouch
 /// Uzak masaüstü oturum görünümü — Metal yüzeyi + trackpad gesture katmanı.
 public struct SessionView: View {
     @ObservedObject var controller: ClientSessionController
+    @Environment(\.scenePhase) private var scenePhase
 
     public init(controller: ClientSessionController) {
         self.controller = controller
@@ -43,6 +44,11 @@ public struct SessionView: View {
                         .padding(8)
                         .background(.ultraThinMaterial, in: Capsule())
                         .padding(.top, 8)
+                }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    controller.syncClipboardToHost()
                 }
             }
     }
