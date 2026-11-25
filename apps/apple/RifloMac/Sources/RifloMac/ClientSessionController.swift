@@ -59,6 +59,9 @@ final class ClientSessionController {
     var connected = false
     var errorMessage: String?
     var rttText: String?
+    var cursorX: Double = -1
+    var cursorY: Double = -1
+    var cursorVisible = false
     var codecText = "HEVC"
     var connectionKind = "LAN"
 
@@ -67,6 +70,7 @@ final class ClientSessionController {
     private let sessionBox = SessionBox()
     private let rendererStorage = RendererStorage()
     fileprivate var clipboardSync: ClipboardSync?
+    private let audioPlayback = AudioPlaybackEngine()
     private var connectThread: Thread?
     private var telemetryTask: Task<Void, Never>?
     private var stopped = false
@@ -111,6 +115,7 @@ final class ClientSessionController {
                     }
                     controller.clipboardSync = sync
                     sync.start()
+                    controller.audioPlayback.start()
                 }
             } onError: { error in
                 Task { @MainActor in
@@ -147,10 +152,24 @@ final class ClientSessionController {
                         decoder.decode(accessUnit: data, presentationTimeNs: pts)
                     }
                 },
-                onCursor: { _ in },
+                onCursor: { event in
+                    if case .cursorPosition(let x, let y) = event {
+                        Task { @MainActor in
+                            guard let controller = weakBox.controller else { return }
+                            controller.cursorX = Double(x) / 65535.0
+                            controller.cursorY = Double(y) / 65535.0
+                            controller.cursorVisible = x >= 0 && y >= 0
+                        }
+                    }
+                },
                 onClipboard: { text in
                     Task { @MainActor in
                         weakBox.controller?.clipboardSync?.applyRemote(text)
+                    }
+                },
+                onAudio: { pcm in
+                    Task { @MainActor in
+                        weakBox.controller?.audioPlayback.enqueuePcm(pcm)
                     }
                 }
             )
@@ -228,6 +247,7 @@ final class ClientSessionController {
         telemetryTask?.cancel()
         clipboardSync?.stop()
         clipboardSync = nil
+        audioPlayback.stop()
         sessionBox.close()
         decoder.stop()
     }

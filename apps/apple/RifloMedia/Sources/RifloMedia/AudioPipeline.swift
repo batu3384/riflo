@@ -1,0 +1,196 @@
+import AVFoundation
+import CoreMedia
+import Foundation
+
+public let rifloAudioSampleRate: Double = 48_000
+public let rifloAudioChannels: Int = 2
+public let rifloAudioFrameSamples: Int = 960
+
+public protocol CaptureAudioOutput: AnyObject, Sendable {
+    func captureEngine(_ engine: CaptureEngine, didCaptureAudio sampleBuffer: CMSampleBuffer)
+}
+
+public final class PcmConverter: @unchecked Sendable {
+    private let inputFormat: AVAudioFormat
+    private let outputFormat: AVAudioFormat
+    private let converter: AVAudioConverter?
+    private var accumulated: [Int16] = []
+    private let lock = NSLock()
+
+    public init?(inputFormat: AVAudioFormat) {
+        guard let outputFormat = AVAudioFormat(
+            commonFormat: .pcmFormatInt16,
+            sampleRate: rifloAudioSampleRate,
+            channels: AVAudioChannelCount(rifloAudioChannels),
+            interleaved: true
+        ) else { return nil }
+        self.inputFormat = inputFormat
+        self.outputFormat = outputFormat
+        self.converter = AVAudioConverter(from: inputFormat, to: outputFormat)
+    }
+
+    public func convert(sampleBuffer: CMSampleBuffer) -> [[Int16]] {
+        guard let converter else { return [] }
+        guard let pcmBuffer = Self.makePcmBuffer(from: sampleBuffer, format: inputFormat) else { return [] }
+
+        let ratio = rifloAudioSampleRate / inputFormat.sampleRate
+        let outputCapacity = AVAudioFrameCount(Double(pcmBuffer.frameLength) * ratio + 64)
+        guard let outputBuffer = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: outputCapacity) else { return [] }
+
+        var error: NSError?
+        var consumed = false
+        let status = converter.convert(to: outputBuffer, error: &error) { _, outStatus in
+            if consumed {
+                outStatus.pointee = .noDataNow
+                return nil
+            }
+            consumed = true
+            outStatus.pointee = .haveData
+            return pcmBuffer
+        }
+        guard status != .error, error == nil else { return [] }
+
+        let frameLength = Int(outputBuffer.frameLength)
+        guard frameLength > 0, let int16Data = outputBuffer.int16ChannelData else { return [] }
+        var samples: [Int16] = []
+        samples.reserveCapacity(frameLength * rifloAudioChannels)
+        for channel in 0..<rifloAudioChannels {
+            _ = channel
+        }
+        let channelCount = Int(outputBuffer.format.channelCount)
+        if outputBuffer.format.isInterleaved {
+            let base = int16Data[0]
+            for i in 0..<(frameLength * channelCount) {
+                samples.append(base[i])
+            }
+        } else {
+            for frame in 0..<frameLength {
+                for channel in 0..<min(channelCount, rifloAudioChannels) {
+                    samples.append(int16Data[channel][frame])
+                }
+            }
+        }
+
+        lock.lock()
+        accumulated.append(contentsOf: samples)
+        var frames: [[Int16]] = []
+        let frameLen = rifloAudioFrameSamples * rifloAudioChannels
+        while accumulated.count >= frameLen {
+            frames.append(Array(accumulated.prefix(frameLen)))
+            accumulated.removeFirst(frameLen)
+        }
+        lock.unlock()
+        return frames
+    }
+
+    private static func makePcmBuffer(from sampleBuffer: CMSampleBuffer, format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        var size = 0
+        var bufferListPointer: UnsafeMutablePointer<AudioBufferList>?
+        var blockBuffer: CMBlockBuffer?
+        let status = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer,
+            bufferListSizeNeededOut: &size,
+            bufferListOut: nil,
+            bufferListSize: 0,
+            blockBufferAllocator: nil,
+            blockBufferMemoryAllocator: nil,
+            flags: 0,
+            blockBufferOut: nil
+        )
+        guard status == noErr else { return nil }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        bufferListPointer = raw.assumingMemoryBound(to: AudioBufferList.self)
+        let fillStatus = CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(
+            sampleBuffer,
+            bufferListSizeNeededOut: nil,
+            bufferListOut: bufferListPointer,
+            bufferListSize: size,
+            blockBufferAllocator: nil,
+            blockBufferMemoryAllocator: nil,
+            flags: 0,
+            blockBufferOut: &blockBuffer
+        )
+        guard fillStatus == noErr, let abl = bufferListPointer else { return nil }
+
+        let frameCount = AVAudioFrameCount(CMSampleBufferGetNumSamples(sampleBuffer))
+        guard let pcmBuffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount) else { return nil }
+        pcmBuffer.frameLength = frameCount
+
+        let buffers = UnsafeMutableAudioBufferListPointer(abl)
+        if let floatData = pcmBuffer.floatChannelData, format.commonFormat == .pcmFormatFloat32 {
+            if format.isInterleaved {
+                if let source = buffers.first?.mData {
+                    memcpy(floatData[0], source, Int(buffers.first?.mDataByteSize ?? 0))
+                }
+            } else {
+                for (index, buffer) in buffers.enumerated() where index < Int(format.channelCount) {
+                    if let source = buffer.mData {
+                        memcpy(floatData[index], source, Int(buffer.mDataByteSize))
+                    }
+                }
+            }
+        }
+        return pcmBuffer
+    }
+}
+
+public final class AudioPlaybackEngine: @unchecked Sendable {
+    private let engine = AVAudioEngine()
+    private let player = AVAudioPlayerNode()
+    private let format: AVAudioFormat?
+    private var started = false
+    private let lock = NSLock()
+    private var scheduledAhead: TimeInterval = 0
+
+    public init() {
+        format = AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: rifloAudioSampleRate,
+            channels: AVAudioChannelCount(rifloAudioChannels),
+            interleaved: false
+        )
+    }
+
+    public func start() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !started, let format else { return }
+        engine.attach(player)
+        engine.connect(player, to: engine.mainMixerNode, format: format)
+        do {
+            try engine.start()
+            player.play()
+            started = true
+        } catch {}
+    }
+
+    public func enqueuePcm(_ samples: [Int16]) {
+        guard let format else { return }
+        lock.lock()
+        let isStarted = started
+        lock.unlock()
+        guard isStarted else { return }
+        let frameCount = samples.count / rifloAudioChannels
+        guard frameCount > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frameCount))
+        else { return }
+        buffer.frameLength = AVAudioFrameCount(frameCount)
+        guard let channels = buffer.floatChannelData else { return }
+        for frame in 0..<frameCount {
+            for channel in 0..<rifloAudioChannels {
+                channels[channel][frame] = Float(samples[frame * rifloAudioChannels + channel]) / 32768.0
+            }
+        }
+        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in }
+    }
+
+    public func stop() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard started else { return }
+        player.stop()
+        engine.stop()
+        started = false
+    }
+}

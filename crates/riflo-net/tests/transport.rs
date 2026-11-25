@@ -617,7 +617,7 @@ async fn full_session_video_input_cursor_and_telemetry() {
     let (ha_tx, _ha_rx) = mpsc::channel(64);
     let _host_dispatch = Arc::new(DatagramDispatcher::start(host_conn.clone(), hv_tx, ha_tx));
     let (cv_tx, cv_rx) = mpsc::channel(256);
-    let (ca_tx, _ca_rx) = mpsc::channel(64);
+    let (ca_tx, ca_rx) = mpsc::channel(64);
     let client_dispatch = Arc::new(DatagramDispatcher::start(client_conn.clone(), cv_tx, ca_tx));
 
     let encoder = Arc::new(RecordingEncoder {
@@ -654,13 +654,21 @@ async fn full_session_video_input_cursor_and_telemetry() {
     let client_clip_cb = Box::new(move |message: riflo_protocol::ClipboardMessage| {
         let _ = client_clip_tx.try_send(message);
     });
+    let (audio_tx, mut audio_rx2) = mpsc::channel(64);
+    let audio_cb = Box::new(move |pcm: &[i16]| {
+        let _ = audio_tx.try_send(pcm.to_vec());
+    });
     let client_session = ClientSession::new(
         client_conn,
         Arc::clone(&client_dispatch),
-        cv_rx,
-        frame_cb,
-        cursor_cb,
-        client_clip_cb,
+        riflo_net::ClientMediaPipeline {
+            video_rx: cv_rx,
+            audio_rx: ca_rx,
+            frame_callback: frame_cb,
+            cursor_callback: cursor_cb,
+            clipboard_callback: client_clip_cb,
+            audio_pcm_callback: audio_cb,
+        },
         ReassemblerConfig {
             fragment_stride: 1100,
             ..ReassemblerConfig::default()
@@ -740,6 +748,28 @@ async fn full_session_video_input_cursor_and_telemetry() {
         riflo_protocol::ClipboardMessage::Text("host-clip".to_string())
     );
 
+    let pcm: Vec<i16> = (0..(960 * 2))
+        .map(|i| ((i * 37) % 2000 - 1000) as i16)
+        .collect();
+    host_session.send_audio_pcm(&pcm).expect("send audio");
+    let received = timeout(Duration::from_secs(5), async {
+        let mut collected: Vec<i16> = Vec::new();
+        while collected.len() < pcm.len() {
+            match audio_rx2.recv().await {
+                Some(chunk) => collected.extend_from_slice(&chunk),
+                None => break,
+            }
+        }
+        collected
+    })
+    .await
+    .expect("audio timeout");
+    assert!(
+        received.len() >= pcm.len(),
+        "audio frames must flow host->client, got {} samples",
+        received.len()
+    );
+
     client_session.request_keyframe().await.expect("keyframe");
     timeout(Duration::from_secs(5), async {
         loop {
@@ -761,4 +791,167 @@ async fn full_session_video_input_cursor_and_telemetry() {
 
     host_session.shutdown();
     client_session.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pairing_flow_establishes_trust() {
+    use riflo_net::{PairingState, client_pair, handle_pairing_connection};
+
+    let host_identity = DeviceIdentity::generate().expect("generate host identity");
+    let client_identity = DeviceIdentity::generate().expect("generate client identity");
+    let host_pub = *host_identity.public_key().as_bytes();
+
+    // Ön güven yok — pairing tek başına kurmalı.
+    let host_peers = Arc::new(TrustedPeers::new());
+    let pairing = Arc::new(PairingState::new());
+
+    let host_policy: Arc<dyn TrustPolicy> = Arc::new({
+        let trusted = Arc::clone(&host_peers);
+        let pairing = Arc::clone(&pairing);
+        move |peer: &PeerId| {
+            riflo_net::TrustPolicy::is_trusted(trusted.as_ref(), peer) || pairing.is_armed()
+        }
+    });
+    let client_pairing = Arc::new(PairingState::new());
+    client_pairing.set_open(true);
+    let client_policy: Arc<dyn TrustPolicy> = Arc::new({
+        let open = Arc::clone(&client_pairing);
+        move |_peer: &PeerId| open.is_armed()
+    });
+
+    let host = RifloEndpoint::bind(
+        EndpointConfig::new(host_identity, NetworkMode::LanOnly, host_policy)
+            .with_bind_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)),
+    )
+    .await
+    .expect("bind host");
+    let client = RifloEndpoint::bind(
+        EndpointConfig::new(client_identity.clone(), NetworkMode::LanOnly, client_policy)
+            .with_bind_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)),
+    )
+    .await
+    .expect("bind client");
+
+    let pin = pairing.arm(120).expect("arm pairing");
+    assert_eq!(pin.len(), 6);
+
+    let host_port = host.primary_udp_port().expect("host port");
+    let host_peer = DiscoveredPeer::lan(
+        host.local_peer(),
+        vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), host_port)],
+    )
+    .expect("host peer");
+
+    // Host tarafı accept döngüsü: pairing bağlantısını işle.
+    let host_accept = tokio::spawn({
+        let pairing = Arc::clone(&pairing);
+        let host_peers = Arc::clone(&host_peers);
+        async move {
+            let conn = host.accept().await.expect("accept pairing conn");
+            handle_pairing_connection(&conn, &pairing, &host_peers, &host_pub)
+                .await
+                .expect("handle pairing")
+        }
+    });
+
+    let conn = timeout(Duration::from_secs(5), client.connect(&host_peer))
+        .await
+        .expect("connect timeout")
+        .expect("connect pairing");
+    let accepted = timeout(
+        Duration::from_secs(5),
+        client_pair(&conn, &client_identity, &pin),
+    )
+    .await
+    .expect("pair timeout")
+    .expect("pair exchange");
+    assert!(accepted, "correct pin must be accepted");
+
+    let host_outcome = timeout(Duration::from_secs(5), host_accept)
+        .await
+        .expect("host accept timeout")
+        .expect("join");
+    assert!(host_outcome, "host must accept correct pin");
+
+    assert!(
+        host_peers.contains(&client_identity.public_key()),
+        "host must trust client key after pairing"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pairing_wrong_pin_rejected() {
+    use riflo_net::{PairingState, client_pair, handle_pairing_connection};
+
+    let host_identity = DeviceIdentity::generate().expect("generate host identity");
+    let client_identity = DeviceIdentity::generate().expect("generate client identity");
+    let host_pub = *host_identity.public_key().as_bytes();
+
+    let host_peers = Arc::new(TrustedPeers::new());
+    let pairing = Arc::new(PairingState::new());
+    let host_policy: Arc<dyn TrustPolicy> = Arc::new({
+        let trusted = Arc::clone(&host_peers);
+        let pairing = Arc::clone(&pairing);
+        move |peer: &PeerId| {
+            riflo_net::TrustPolicy::is_trusted(trusted.as_ref(), peer) || pairing.is_armed()
+        }
+    });
+    let client_pairing = Arc::new(PairingState::new());
+    client_pairing.set_open(true);
+    let client_policy: Arc<dyn TrustPolicy> = Arc::new({
+        let open = Arc::clone(&client_pairing);
+        move |_peer: &PeerId| open.is_armed()
+    });
+
+    let host = RifloEndpoint::bind(
+        EndpointConfig::new(host_identity, NetworkMode::LanOnly, host_policy)
+            .with_bind_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)),
+    )
+    .await
+    .expect("bind host");
+    let client = RifloEndpoint::bind(
+        EndpointConfig::new(client_identity.clone(), NetworkMode::LanOnly, client_policy)
+            .with_bind_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)),
+    )
+    .await
+    .expect("bind client");
+
+    let pin = pairing.arm(120).expect("arm pairing");
+    let wrong = if pin == "000000" { "000001" } else { "000000" }.to_string();
+    let host_port = host.primary_udp_port().expect("host port");
+    let host_peer = DiscoveredPeer::lan(
+        host.local_peer(),
+        vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), host_port)],
+    )
+    .expect("host peer");
+
+    let host_accept = tokio::spawn({
+        let pairing = Arc::clone(&pairing);
+        let host_peers = Arc::clone(&host_peers);
+        async move {
+            let conn = host.accept().await.expect("accept");
+            handle_pairing_connection(&conn, &pairing, &host_peers, &host_pub)
+                .await
+                .expect("handle")
+        }
+    });
+
+    let conn = timeout(Duration::from_secs(5), client.connect(&host_peer))
+        .await
+        .expect("connect timeout")
+        .expect("connect");
+    let accepted = timeout(
+        Duration::from_secs(5),
+        client_pair(&conn, &client_identity, &wrong),
+    )
+    .await
+    .expect("pair timeout")
+    .expect("pair exchange");
+    assert!(!accepted, "wrong pin must be rejected");
+    let host_outcome = timeout(Duration::from_secs(5), host_accept)
+        .await
+        .expect("timeout")
+        .expect("join");
+    assert!(!host_outcome);
+    assert!(!host_peers.contains(&client_identity.public_key()));
 }

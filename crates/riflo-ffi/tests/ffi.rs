@@ -128,6 +128,8 @@ fn ffi_host_client_video_and_input_roundtrip() {
             std::ptr::null_mut(),
             None,
             std::ptr::null_mut(),
+            None,
+            std::ptr::null_mut(),
             &mut client_session,
         )
     };
@@ -312,6 +314,137 @@ fn ffi_discovery_finds_advertised_host() {
 
     unsafe {
         riflo_ffi::riflo_discovery_stop(discovery);
+        riflo_ffi::riflo_host_destroy(host);
+    }
+}
+
+#[test]
+fn ffi_pairing_establishes_mutual_trust() {
+    let _guard = ENV_LOCK.lock().expect("env lock");
+    assert_eq!(riflo_ffi::riflo_init(), 0);
+
+    let mut host: *mut riflo_ffi::RifloHost = std::ptr::null_mut();
+    let mut client: *mut riflo_ffi::RifloClient = std::ptr::null_mut();
+    unsafe { std::env::set_var("RIFLO_IDENTITY_ACCOUNT", "pair-host-identity") };
+    assert_eq!(unsafe { riflo_ffi::riflo_host_create(&mut host) }, 0);
+    unsafe { std::env::set_var("RIFLO_IDENTITY_ACCOUNT", "pair-client-identity") };
+    assert_eq!(unsafe { riflo_ffi::riflo_client_create(&mut client) }, 0);
+    unsafe { std::env::remove_var("RIFLO_IDENTITY_ACCOUNT") };
+
+    let mut host_peer_buf = [0_i8; 65];
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_host_peer_id(host, host_peer_buf.as_mut_ptr(), 65) },
+        0
+    );
+    let host_peer = unsafe { std::ffi::CStr::from_ptr(host_peer_buf.as_ptr()) }
+        .to_str()
+        .expect("peer str")
+        .to_owned();
+
+    let mut port = 0_u16;
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_host_udp_port(host, &mut port) },
+        0
+    );
+
+    // Hiçbir ön güven yok: pairing PIN'i ile güven kurulmalı.
+    let mut pin_buf = [0_i8; 7];
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_host_pairing_begin(host, 120, pin_buf.as_mut_ptr()) },
+        0
+    );
+    let pin = unsafe { std::ffi::CStr::from_ptr(pin_buf.as_ptr()) }
+        .to_str()
+        .expect("pin str")
+        .to_owned();
+    assert_eq!(pin.len(), 6, "pin must be six digits");
+
+    let host_peer_c = std::ffi::CString::new(host_peer.clone()).expect("cstring");
+    let ip_c = std::ffi::CString::new("127.0.0.1").expect("cstring");
+    let pin_c = std::ffi::CString::new(pin).expect("cstring");
+
+    // Yanlış PIN reddedilmeli.
+    let wrong_pin_c = std::ffi::CString::new("000000").expect("cstring");
+    let wrong_status = unsafe {
+        riflo_ffi::riflo_client_pair(
+            client,
+            ip_c.as_ptr(),
+            port,
+            host_peer_c.as_ptr(),
+            wrong_pin_c.as_ptr(),
+        )
+    };
+    assert!(
+        wrong_status != 0 || wrong_pin_c == pin_c,
+        "wrong pin must be rejected (unless it randomly matches)"
+    );
+
+    let pair_status = unsafe {
+        riflo_ffi::riflo_client_pair(
+            client,
+            ip_c.as_ptr(),
+            port,
+            host_peer_c.as_ptr(),
+            pin_c.as_ptr(),
+        )
+    };
+    assert_eq!(pair_status, 0, "correct pin must be accepted");
+
+    // Pairing sonrası client host'a güveniyor; host da client'a güvenmeli.
+    // Bunu normal oturum bağlantısıyla doğrula.
+    let host_addr = host as usize;
+    let accept_handle = std::thread::spawn(move || {
+        let host = host_addr as *mut riflo_ffi::RifloHost;
+        let callbacks = riflo_ffi::RifloEncoderCallbacks {
+            user_data: std::ptr::null_mut(),
+            on_keyframe_request: Some(on_keyframe),
+            on_bitrate: Some(on_bitrate),
+            on_fps: Some(on_fps),
+        };
+        let mut session: *mut riflo_ffi::RifloSession = std::ptr::null_mut();
+        let status = unsafe {
+            riflo_ffi::riflo_host_accept(
+                host,
+                callbacks,
+                Some(on_input),
+                std::ptr::null_mut(),
+                Some(on_clipboard),
+                std::ptr::null_mut(),
+                &mut session,
+            )
+        };
+        (status, session as usize)
+    });
+    std::thread::sleep(std::time::Duration::from_millis(200));
+
+    let mut client_session: *mut riflo_ffi::RifloSession = std::ptr::null_mut();
+    let connect_status = unsafe {
+        riflo_ffi::riflo_client_connect(
+            client,
+            ip_c.as_ptr(),
+            port,
+            host_peer_c.as_ptr(),
+            Some(on_frame),
+            std::ptr::null_mut(),
+            None,
+            std::ptr::null_mut(),
+            None,
+            std::ptr::null_mut(),
+            None,
+            std::ptr::null_mut(),
+            &mut client_session,
+        )
+    };
+    assert_eq!(connect_status, 0, "paired devices must connect");
+    assert!(!client_session.is_null());
+
+    let (accept_status, host_session) = accept_handle.join().expect("accept join");
+    assert_eq!(accept_status, 0);
+    assert_ne!(host_session, 0);
+
+    unsafe {
+        riflo_ffi::riflo_host_pairing_end(host);
+        riflo_ffi::riflo_client_destroy(client);
         riflo_ffi::riflo_host_destroy(host);
     }
 }

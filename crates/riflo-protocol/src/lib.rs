@@ -5,6 +5,7 @@ mod control;
 mod datagram;
 mod error;
 mod input;
+pub mod pairing;
 mod stream;
 mod types;
 

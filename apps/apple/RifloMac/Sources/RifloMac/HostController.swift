@@ -1,3 +1,5 @@
+import AVFoundation
+import CoreMedia
 import CoreVideo
 import Foundation
 import RifloCore
@@ -9,6 +11,8 @@ final class HostController: NSObject, @unchecked Sendable {
     private var handle: RifloHostHandle?
     private var capture: CaptureEngine?
     private var encoder: EncodeEngine?
+    private var pcmConverter: PcmConverter?
+    private var cursorTracker: CursorTracker?
     private let injector = InputInjector()
     private var acceptThread: Thread?
     private var session: RifloSession?
@@ -65,6 +69,15 @@ final class HostController: NSObject, @unchecked Sendable {
                 lock.lock()
                 self.session = session
                 lock.unlock()
+                let size = self.screenSize()
+                let tracker = CursorTracker(screenWidth: size.width, screenHeight: size.height) { [weak session] x, y in
+                    guard let session else { return }
+                    Task.detached {
+                        try? session.sendCursorPosition(x: x, y: y)
+                    }
+                }
+                self.cursorTracker = tracker
+                tracker.start()
                 let sync = ClipboardSync { [weak session] text in
                     guard let session else { return }
                     Task.detached {
@@ -92,7 +105,8 @@ final class HostController: NSObject, @unchecked Sendable {
                 let configuration = CaptureConfiguration(
                     width: display.width,
                     height: display.height,
-                    fps: 60
+                    fps: 60,
+                    captureAudio: true
                 )
                 let capture = CaptureEngine()
                 let encoder = EncodeEngine()
@@ -104,6 +118,7 @@ final class HostController: NSObject, @unchecked Sendable {
                     expectedFrameRate: 60
                 ))
                 capture.output = self
+                capture.audioOutput = self
                 try await capture.start(display: display, configuration: configuration)
                 self.capture = capture
                 self.encoder = encoder
@@ -145,6 +160,8 @@ final class HostController: NSObject, @unchecked Sendable {
 
     func stop() {
         running = false
+        cursorTracker?.stop()
+        cursorTracker = nil
         clipboardSync?.stop()
         clipboardSync = nil
         session?.close()
@@ -166,6 +183,34 @@ extension HostController: CaptureOutput {
     }
 
     func captureEngine(_ engine: CaptureEngine, didFail error: MediaError) {}
+}
+
+extension HostController: CaptureAudioOutput {
+    func captureEngine(_ engine: CaptureEngine, didCaptureAudio sampleBuffer: CMSampleBuffer) {
+        if pcmConverter == nil {
+            guard let description = CMSampleBufferGetFormatDescription(sampleBuffer),
+                  let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(description)
+            else { return }
+            let channels = Int(asbd.pointee.mChannelsPerFrame)
+            guard let format = AVAudioFormat(
+                commonFormat: .pcmFormatFloat32,
+                sampleRate: asbd.pointee.mSampleRate,
+                channels: AVAudioChannelCount(max(channels, 1)),
+                interleaved: channels == 1 ? true : (asbd.pointee.mFormatFlags & kAudioFormatFlagIsNonInterleaved) == 0
+            ) else { return }
+            pcmConverter = PcmConverter(inputFormat: format)
+        }
+        guard let converter = pcmConverter else { return }
+        let frames = converter.convert(sampleBuffer: sampleBuffer)
+        guard !frames.isEmpty else { return }
+        lock.lock()
+        let session = self.session
+        lock.unlock()
+        guard let session else { return }
+        for frame in frames {
+            try? session.sendAudioPcm(frame)
+        }
+    }
 }
 
 extension HostController: EncodeOutput {

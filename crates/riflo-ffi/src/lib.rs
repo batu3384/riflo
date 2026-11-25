@@ -32,17 +32,21 @@ pub extern "C" fn riflo_init() -> i32 {
 pub struct RifloHost {
     endpoint: RifloEndpoint,
     trusted: Arc<TrustedPeers>,
+    pairing: Arc<riflo_net::PairingState>,
+    session_conn_rx: tokio::sync::Mutex<mpsc::Receiver<riflo_net::RifloConnection>>,
     advertiser: Mutex<Option<riflo_net::MdnsAdvertiser>>,
 }
 
 pub struct RifloClient {
     endpoint: RifloEndpoint,
     trusted: Arc<TrustedPeers>,
+    pairing: Arc<riflo_net::PairingState>,
+    identity: DeviceIdentity,
 }
 
 pub enum SessionKind {
-    Host(HostSession),
-    Client(ClientSession),
+    Host(Box<HostSession>),
+    Client(Box<ClientSession>),
 }
 
 pub struct RifloSession {
@@ -75,6 +79,7 @@ impl EncoderControl for FfiEncoderControl {
 type FrameCallback = extern "C" fn(*mut core::ffi::c_void, u64, bool, *const u8, usize);
 type InputCallbackFfi = extern "C" fn(*mut core::ffi::c_void, i32, i32, i32, i64);
 type ClipboardCallbackFfi = extern "C" fn(*mut core::ffi::c_void, i32, *const u8, usize);
+type AudioPcmCallbackFfi = extern "C" fn(*mut core::ffi::c_void, *const i16, usize);
 
 fn clipboard_cb(
     callback: Option<ClipboardCallbackFfi>,
@@ -127,13 +132,25 @@ fn identity() -> Option<DeviceIdentity> {
     store.load_or_create().ok()
 }
 
-fn endpoint_with_identity() -> Option<(RifloEndpoint, Arc<TrustedPeers>)> {
+fn endpoint_with_identity() -> Option<(
+    RifloEndpoint,
+    Arc<TrustedPeers>,
+    Arc<riflo_net::PairingState>,
+    DeviceIdentity,
+)> {
     let identity = identity()?;
     let trusted = Arc::new(TrustedPeers::new());
-    let policy: Arc<dyn TrustPolicy> = trusted.clone();
-    let config = EndpointConfig::new(identity, NetworkMode::Internet, policy);
+    let pairing = Arc::new(riflo_net::PairingState::new());
+    let policy: Arc<dyn TrustPolicy> = Arc::new({
+        let trusted = Arc::clone(&trusted);
+        let pairing = Arc::clone(&pairing);
+        move |peer: &PeerId| {
+            riflo_net::TrustPolicy::is_trusted(trusted.as_ref(), peer) || pairing.is_armed()
+        }
+    });
+    let config = EndpointConfig::new(identity.clone(), NetworkMode::Internet, policy);
     let endpoint = runtime().block_on(RifloEndpoint::bind(config)).ok()?;
-    Some((endpoint, trusted))
+    Some((endpoint, trusted, pairing, identity))
 }
 
 #[unsafe(no_mangle)]
@@ -145,11 +162,45 @@ pub unsafe extern "C" fn riflo_host_create(out_host: *mut *mut RifloHost) -> i32
         return -1;
     }
     match endpoint_with_identity() {
-        Some((endpoint, trusted)) => {
+        Some((endpoint, trusted, pairing, identity)) => {
+            let host_pub = *identity.public_key().as_bytes();
+            let (conn_tx, conn_rx) = mpsc::channel(8);
+            {
+                let endpoint = endpoint.clone();
+                let trusted = Arc::clone(&trusted);
+                let pairing = Arc::clone(&pairing);
+                runtime().spawn(async move {
+                    loop {
+                        let Ok(candidate) = endpoint.accept().await else {
+                            continue;
+                        };
+                        let peer = candidate.remote_peer();
+                        let is_trusted = riflo_crypto::DevicePublicKey::from_bytes(peer.as_bytes())
+                            .map(|key| trusted.contains(&key))
+                            .unwrap_or(false);
+                        if is_trusted {
+                            if conn_tx.send(candidate).await.is_err() {
+                                return;
+                            }
+                            continue;
+                        }
+                        if pairing.is_armed() {
+                            let _ = riflo_net::handle_pairing_connection(
+                                &candidate, &pairing, &trusted, &host_pub,
+                            )
+                            .await;
+                            continue;
+                        }
+                        candidate.close(1, b"untrusted");
+                    }
+                });
+            }
             unsafe {
                 *out_host = Box::into_raw(Box::new(RifloHost {
                     endpoint,
                     trusted,
+                    pairing,
+                    session_conn_rx: tokio::sync::Mutex::new(conn_rx),
                     advertiser: Mutex::new(None),
                 }))
             };
@@ -168,8 +219,15 @@ pub unsafe extern "C" fn riflo_client_create(out_client: *mut *mut RifloClient) 
         return -1;
     }
     match endpoint_with_identity() {
-        Some((endpoint, trusted)) => {
-            unsafe { *out_client = Box::into_raw(Box::new(RifloClient { endpoint, trusted })) };
+        Some((endpoint, trusted, pairing, identity)) => {
+            unsafe {
+                *out_client = Box::into_raw(Box::new(RifloClient {
+                    endpoint,
+                    trusted,
+                    pairing,
+                    identity,
+                }))
+            };
             0
         }
         None => -2,
@@ -344,6 +402,94 @@ fn input_to_ffi(message: &InputMessage) -> Option<(i32, i32, i32, i64)> {
 
 #[unsafe(no_mangle)]
 /// # Safety
+/// `riflo_host_pairing_begin` requires a valid host handle; `pin_out` must be writable for 7 bytes.
+pub unsafe extern "C" fn riflo_host_pairing_begin(
+    host: *mut RifloHost,
+    ttl_secs: u64,
+    pin_out: *mut c_char,
+) -> i32 {
+    if host.is_null() || pin_out.is_null() {
+        return -1;
+    }
+    match unsafe { &*host }.pairing.arm(ttl_secs) {
+        Ok(digits) => {
+            unsafe {
+                ptr::copy_nonoverlapping(digits.as_ptr().cast(), pin_out, 6);
+                *pin_out.add(6) = 0;
+            }
+            0
+        }
+        Err(_) => -2,
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_host_pairing_end` requires a valid host handle.
+pub unsafe extern "C" fn riflo_host_pairing_end(host: *mut RifloHost) {
+    if !host.is_null() {
+        unsafe { &*host }.pairing.disarm();
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_client_pair` requires a valid client handle and valid null-terminated strings.
+pub unsafe extern "C" fn riflo_client_pair(
+    client: *mut RifloClient,
+    host_ip: *const c_char,
+    host_port: u16,
+    peer_id: *const c_char,
+    pin_digits: *const c_char,
+) -> i32 {
+    if client.is_null() {
+        return -1;
+    }
+    let (Some(ip_text), Some(peer_text), Some(pin_text)) = (
+        unsafe { c_str(host_ip) },
+        unsafe { c_str(peer_id) },
+        unsafe { c_str(pin_digits) },
+    ) else {
+        return -1;
+    };
+    let Ok(ip) = ip_text.parse::<IpAddr>() else {
+        return -2;
+    };
+    let Ok(peer) = peer_text.parse::<PeerId>() else {
+        return -2;
+    };
+    let addr = SocketAddr::new(ip, host_port);
+    let Ok(discovered) = riflo_net::DiscoveredPeer::lan(peer, vec![addr]) else {
+        return -2;
+    };
+    let accepted = runtime().block_on(async {
+        let client_ref = unsafe { &*client };
+        client_ref.pairing.set_open(true);
+        let connection = client_ref.endpoint.connect(&discovered).await.ok();
+        if connection.is_none() {
+            client_ref.pairing.set_open(false);
+        }
+        let connection = connection?;
+        let accepted = riflo_net::client_pair(&connection, &client_ref.identity, pin_text)
+            .await
+            .ok()?;
+        if accepted {
+            let key = riflo_crypto::DevicePublicKey::from_bytes(peer.as_bytes()).ok()?;
+            client_ref.trusted.trust(key).ok()?;
+        }
+        connection.close(0, b"pairing done");
+        client_ref.pairing.set_open(false);
+        Some(accepted)
+    });
+    match accepted {
+        Some(true) => 0,
+        Some(false) => -4,
+        None => -3,
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
 /// `riflo_host_accept` requires valid non-null handles obtained from the corresponding create function;
 /// out pointers must be writable, input pointers readable for their documented length.
 pub unsafe extern "C" fn riflo_host_accept(
@@ -378,7 +524,10 @@ pub unsafe extern "C" fn riflo_host_accept(
         }
     });
     let result = runtime().block_on(async {
-        let connection = unsafe { (*host).endpoint.accept() }.await.ok()?;
+        let host_ref = unsafe { &*host };
+        let mut guard = host_ref.session_conn_rx.lock().await;
+        let connection = guard.recv().await?;
+        drop(guard);
         let clipboard_cb = clipboard_cb(clipboard_callback, UserData(clipboard_user_data));
         let session = HostSession::new(connection, encoder, input_cb, clipboard_cb, 1100)
             .await
@@ -395,7 +544,7 @@ pub unsafe extern "C" fn riflo_host_accept(
     match result {
         Some((session, dispatcher)) => {
             let boxed = Box::new(RifloSession {
-                kind: Mutex::new(Some(SessionKind::Host(session))),
+                kind: Mutex::new(Some(SessionKind::Host(Box::new(session)))),
                 dispatcher,
             });
             unsafe { *out_session = Box::into_raw(boxed) };
@@ -420,6 +569,8 @@ pub unsafe extern "C" fn riflo_client_connect(
     cursor_user_data: *mut core::ffi::c_void,
     clipboard_callback: Option<ClipboardCallbackFfi>,
     clipboard_user_data: *mut core::ffi::c_void,
+    audio_callback: Option<AudioPcmCallbackFfi>,
+    audio_user_data: *mut core::ffi::c_void,
     out_session: *mut *mut RifloSession,
 ) -> i32 {
     if client.is_null() || out_session.is_null() {
@@ -464,20 +615,30 @@ pub unsafe extern "C" fn riflo_client_connect(
             .await
             .ok()?;
         let (video_tx, video_rx) = mpsc::channel(VIDEO_CHANNEL_CAPACITY);
-        let (audio_tx, _audio_rx) = mpsc::channel(AUDIO_CHANNEL_CAPACITY);
+        let (audio_tx, audio_rx) = mpsc::channel(AUDIO_CHANNEL_CAPACITY);
         let dispatcher = Arc::new(DatagramDispatcher::start(
             connection.clone(),
             video_tx,
             audio_tx,
         ));
         let clipboard_cb = clipboard_cb(clipboard_callback, UserData(clipboard_user_data));
+        let audio_user_data = UserData(audio_user_data);
+        let audio_cb: riflo_net::AudioPcmCallback = Box::new(move |pcm| {
+            if let Some(callback) = audio_callback {
+                callback(audio_user_data.ptr(), pcm.as_ptr(), pcm.len());
+            }
+        });
         let session = ClientSession::new(
             connection,
             Arc::clone(&dispatcher),
-            video_rx,
-            frame_cb,
-            cursor_cb,
-            clipboard_cb,
+            riflo_net::ClientMediaPipeline {
+                video_rx,
+                audio_rx,
+                frame_callback: frame_cb,
+                cursor_callback: cursor_cb,
+                clipboard_callback: clipboard_cb,
+                audio_pcm_callback: audio_cb,
+            },
             ReassemblerConfig::default(),
         )
         .await
@@ -487,7 +648,7 @@ pub unsafe extern "C" fn riflo_client_connect(
     match result {
         Some((session, dispatcher)) => {
             let boxed = Box::new(RifloSession {
-                kind: Mutex::new(Some(SessionKind::Client(session))),
+                kind: Mutex::new(Some(SessionKind::Client(Box::new(session)))),
                 dispatcher,
             });
             unsafe { *out_session = Box::into_raw(boxed) };
@@ -721,6 +882,60 @@ pub unsafe extern "C" fn riflo_session_close(session: *mut RifloSession) {
             SessionKind::Host(host) => host.shutdown(),
             SessionKind::Client(client) => client.shutdown(),
         }
+    }
+}
+
+/// Sends the host cursor position in normalized 16-bit screen coordinates.
+/// # Safety
+/// Requires a valid host session handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn riflo_session_send_cursor_position(
+    session: *mut RifloSession,
+    x: i32,
+    y: i32,
+) -> i32 {
+    if session.is_null() {
+        return -1;
+    }
+    let guard = match unsafe { (*session).kind.lock() } {
+        Ok(guard) => guard,
+        Err(_) => return -2,
+    };
+    match guard.as_ref() {
+        Some(SessionKind::Host(host)) => runtime()
+            .block_on(
+                host.send_cursor_update(riflo_protocol::InputMessage::CursorPosition { x, y }),
+            )
+            .map(|()| 0)
+            .unwrap_or(-3),
+        _ => -4,
+    }
+}
+
+/// Sends one or more 20ms stereo 48kHz PCM frames (host direction).
+/// # Safety
+/// Requires a valid session handle; `pcm` must be readable for `samples` i16 values,
+/// and `samples` must be a multiple of 1920 (960 samples x 2 channels per 20ms frame).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn riflo_session_send_audio_pcm(
+    session: *mut RifloSession,
+    pcm: *const i16,
+    samples: usize,
+) -> i32 {
+    if session.is_null() || pcm.is_null() || samples == 0 {
+        return -1;
+    }
+    let data = unsafe { std::slice::from_raw_parts(pcm, samples) };
+    let guard = match unsafe { (*session).kind.lock() } {
+        Ok(guard) => guard,
+        Err(_) => return -2,
+    };
+    match guard.as_ref() {
+        Some(SessionKind::Host(host)) => match host.send_audio_pcm(data) {
+            Ok(_) => 0,
+            Err(_) => -3,
+        },
+        _ => -4,
     }
 }
 

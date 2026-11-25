@@ -2861,8 +2861,11 @@ name = "riflo-net"
 version = "0.1.0"
 dependencies = [
  "bytes",
+ "ed25519-dalek",
+ "getrandom 0.4.3",
  "iroh",
  "mdns-sd",
+ "riflo-audio",
  "riflo-core",
  "riflo-crypto",
  "riflo-protocol",

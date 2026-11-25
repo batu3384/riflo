@@ -12,6 +12,17 @@ struct SessionView: View {
             MetalSessionView(controller: controller)
                 .background(Color.black)
 
+            if controller.cursorVisible {
+                GeometryReader { geometry in
+                    RemoteCursorView()
+                        .position(
+                            x: controller.cursorX * geometry.size.width,
+                            y: controller.cursorY * geometry.size.height
+                        )
+                }
+                .allowsHitTesting(false)
+            }
+
             VStack {
                 HStack {
                     Spacer()
@@ -202,5 +213,14 @@ struct MetalSessionView: NSViewRepresentable {
         if let layer = controller.renderer?.layer, layer.superlayer == nil {
             nsView.attachMetalLayer(layer)
         }
+    }
+}
+
+struct RemoteCursorView: View {
+    var body: some View {
+        Image(systemName: "arrowtriangle.up.fill")
+            .font(.system(size: 14))
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.8), radius: 1.5, x: 0, y: 0.5)
     }
 }

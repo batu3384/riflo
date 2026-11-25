@@ -18,6 +18,7 @@ pub enum StreamKind {
     Control = 0x11,
     Clipboard = 0x12,
     FileTransfer = 0x13,
+    Pairing = 0x14,
 }
 
 impl StreamKind {
@@ -35,6 +36,7 @@ impl TryFrom<u8> for StreamKind {
             0x11 => Ok(Self::Control),
             0x12 => Ok(Self::Clipboard),
             0x13 => Ok(Self::FileTransfer),
+            0x14 => Ok(Self::Pairing),
             other => Err(ProtocolError::InvalidStreamKind(other)),
         }
     }

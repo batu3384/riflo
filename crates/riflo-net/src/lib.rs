@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod audio;
 mod channels;
 mod connection;
 mod control_plane;
@@ -8,12 +9,14 @@ mod dispatch;
 mod endpoint;
 mod error;
 mod media;
+mod pairing;
 mod peer;
 mod session;
 mod telemetry;
 mod trust;
 mod wol;
 
+pub use audio::{AudioPcmCallback, AudioPlayer, AudioSender};
 pub use channels::{ReceivedFrameHeader, read_frame_into, write_encoded_frame, write_frame};
 pub use connection::RifloConnection;
 pub use control_plane::{
@@ -26,8 +29,12 @@ pub use dispatch::{DatagramDispatcher, DispatchStats};
 pub use endpoint::{CONNECTION_CLOSE_AUTH_FAILURE, EndpointConfig, NetworkMode, RifloEndpoint};
 pub use error::{NetError, Result};
 pub use media::{MediaReceiver, MediaSender};
+pub use pairing::{PairingState, client_pair, handle_pairing_connection};
 pub use peer::{DiscoveredPeer, PEER_ID_LEN, PeerId};
-pub use session::{ClientSession, ClipboardCallback, FrameCallback, HostSession, InputCallback};
+pub use session::{
+    ClientMediaPipeline, ClientSession, ClipboardCallback, FrameCallback, HostSession,
+    InputCallback,
+};
 pub use telemetry::{TelemetryReporter, apply_control_message, apply_telemetry, report_once};
 pub use trust::TrustPolicy;
 pub use wol::{WOL_DEFAULT_PORT, WOL_PACKET_LEN, magic_packet, send_wake_on_lan};

@@ -12,17 +12,20 @@ public struct CaptureConfiguration: Sendable {
     public var height: Int
     public var minimumFrameInterval: CMTime
     public var queueDepth: Int
+    public var captureAudio: Bool
 
-    public init(width: Int, height: Int, fps: Int, queueDepth: Int = 4) {
+    public init(width: Int, height: Int, fps: Int, queueDepth: Int = 4, captureAudio: Bool = false) {
         self.width = width
         self.height = height
         self.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
         self.queueDepth = queueDepth
+        self.captureAudio = captureAudio
     }
 }
 
 public final class CaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable {
     public weak var output: (any CaptureOutput)?
+    public weak var audioOutput: (any CaptureAudioOutput)?
 
     private var stream: SCStream?
     private let outputQueue = DispatchQueue(label: "ai.riflo.capture", qos: .userInteractive)
@@ -42,12 +45,15 @@ public final class CaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable 
         streamConfig.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         streamConfig.showsCursor = false
         streamConfig.captureResolution = .best
-        streamConfig.capturesAudio = false
+        streamConfig.capturesAudio = configuration.captureAudio
         streamConfig.excludesCurrentProcessAudio = true
         streamConfig.colorSpaceName = CGColorSpace.displayP3
 
         let stream = SCStream(filter: filter, configuration: streamConfig, delegate: nil)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: outputQueue)
+        if configuration.captureAudio {
+            try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: outputQueue)
+        }
         self.stream = stream
         do {
             try await stream.startCapture()
@@ -73,6 +79,12 @@ public final class CaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable 
         didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
         of type: SCStreamOutputType
     ) {
+        if type == .audio {
+            if CMSampleBufferDataIsReady(sampleBuffer) {
+                audioOutput?.captureEngine(self, didCaptureAudio: sampleBuffer)
+            }
+            return
+        }
         guard type == .screen, CMSampleBufferDataIsReady(sampleBuffer) else { return }
         guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let first = attachments.first,

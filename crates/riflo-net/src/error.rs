@@ -41,6 +41,10 @@ pub enum NetError {
     DatagramReceive(String),
     #[error("mDNS error: {0}")]
     Mdns(String),
+    #[error("audio pipeline: {0}")]
+    Audio(String),
+    #[error("invalid configuration: {0}")]
+    InvalidConfig(String),
     #[error("datagram dispatcher lock poisoned")]
     DispatcherPoisoned,
     #[error("operation timed out")]

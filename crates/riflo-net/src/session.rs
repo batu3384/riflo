@@ -25,6 +25,7 @@ pub type InputCallback = Box<dyn FnMut(InputMessage) + Send>;
 pub struct HostSession {
     connection: RifloConnection,
     media_sender: Mutex<MediaSender>,
+    audio_sender: Mutex<crate::AudioSender>,
     input_send: AsyncMutex<iroh::endpoint::SendStream>,
     clipboard_send: AsyncMutex<iroh::endpoint::SendStream>,
     control_send: SharedControlSend,
@@ -124,11 +125,20 @@ impl HostSession {
         Ok(Self {
             connection,
             media_sender: Mutex::new(MediaSender::new(fragment_payload)?),
+            audio_sender: Mutex::new(crate::AudioSender::new()?),
             input_send: AsyncMutex::new(input_send),
             clipboard_send: AsyncMutex::new(clipboard_send),
             control_send,
             tasks,
         })
+    }
+
+    pub fn send_audio_pcm(&self, pcm: &[i16]) -> Result<usize> {
+        let mut guard = self
+            .audio_sender
+            .lock()
+            .map_err(|_| NetError::DispatcherPoisoned)?;
+        guard.send_pcm(&self.connection, pcm)
     }
 
     pub async fn send_clipboard(&self, message: &ClipboardMessage) -> Result<()> {
@@ -191,16 +201,30 @@ pub struct ClientSession {
     tasks: Vec<JoinHandle<()>>,
 }
 
+pub struct ClientMediaPipeline {
+    pub video_rx: mpsc::Receiver<Bytes>,
+    pub audio_rx: mpsc::Receiver<Bytes>,
+    pub frame_callback: FrameCallback,
+    pub cursor_callback: InputCallback,
+    pub clipboard_callback: ClipboardCallback,
+    pub audio_pcm_callback: crate::AudioPcmCallback,
+}
+
 impl ClientSession {
     pub async fn new(
         connection: RifloConnection,
         dispatcher: Arc<DatagramDispatcher>,
-        mut video_rx: mpsc::Receiver<Bytes>,
-        mut frame_callback: FrameCallback,
-        cursor_callback: InputCallback,
-        clipboard_callback: ClipboardCallback,
+        pipeline: ClientMediaPipeline,
         reassembler_config: ReassemblerConfig,
     ) -> Result<Self> {
+        let ClientMediaPipeline {
+            mut video_rx,
+            mut audio_rx,
+            mut frame_callback,
+            cursor_callback,
+            clipboard_callback,
+            audio_pcm_callback,
+        } = pipeline;
         let (control_send, _control_recv) = connection.open_bi_stream(StreamKind::Control).await?;
         let (input_send, mut input_recv) = connection.open_bi_stream(StreamKind::Input).await?;
         let (clipboard_send, mut clipboard_recv) =
@@ -279,6 +303,29 @@ impl ClientSession {
                     decode_input_message(header.message_type, &scratch[..header.payload_len])
                 {
                     cursor_callback(message);
+                }
+            }
+        }));
+        tasks.push(tokio::spawn(async move {
+            let mut player = match crate::AudioPlayer::new(3) {
+                Ok(player) => player,
+                Err(_) => return,
+            };
+            let mut audio_pcm_callback = audio_pcm_callback;
+            let mut playout = tokio::time::interval(Duration::from_millis(20));
+            loop {
+                tokio::select! {
+                    datagram = audio_rx.recv() => {
+                        let Some(datagram) = datagram else { break };
+                        let now_us = (now_ns() / 1_000) as i64;
+                        let _ = player.insert_datagram(&datagram, now_us);
+                    }
+                    _ = playout.tick() => {
+                        let pcm = player.pop_playout();
+                        if !pcm.is_empty() {
+                            audio_pcm_callback(pcm);
+                        }
+                    }
                 }
             }
         }));

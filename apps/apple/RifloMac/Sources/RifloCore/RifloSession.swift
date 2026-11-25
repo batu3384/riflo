@@ -31,6 +31,17 @@ public final class RifloSession: @unchecked Sendable {
         }
     }
 
+    public func sendCursorPosition(x: Int32, y: Int32) throws {
+        try require(riflo_session_send_cursor_position(handle, x, y))
+    }
+
+    public func sendAudioPcm(_ samples: [Int16]) throws {
+        try samples.withUnsafeBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return }
+            try require(riflo_session_send_audio_pcm(handle, base, UInt(samples.count)))
+        }
+    }
+
     public func sendClipboardText(_ text: String) throws {
         try text.withCString { cstr in
             try require(riflo_session_send_clipboard_text(handle, cstr))
@@ -116,6 +127,13 @@ private let hostClipboardCallback: @convention(c) (UnsafeMutableRawPointer?, Int
     }
 }
 
+private let clientAudioCallback: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<Int16>?, UInt) -> Void = { userData, pcm, count in
+    guard let userData, let pcm, count > 0 else { return }
+    let context = Unmanaged<ClientConnectContext>.fromOpaque(userData).takeUnretainedValue()
+    let buffer = UnsafeBufferPointer(start: pcm, count: Int(count))
+    context.onAudio(Array(buffer))
+}
+
 private let clientClipboardCallback: @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<UInt8>?, UInt) -> Void = { userData, kind, data, len in
     guard kind == 1, let userData, let data, len > 0 else { return }
     let context = Unmanaged<ClientConnectContext>.fromOpaque(userData).takeUnretainedValue()
@@ -161,6 +179,7 @@ final class ClientConnectContext {
     var onFrame: (UInt64, Bool, UnsafeRawBufferPointer) -> Void = { _, _, _ in }
     var onCursor: (InputEvent) -> Void = { _ in }
     var onClipboard: (String) -> Void = { _ in }
+    var onAudio: ([Int16]) -> Void = { _ in }
 }
 
 private let clientFrameCallback: @convention(c) (UnsafeMutableRawPointer?, UInt64, Bool, UnsafePointer<UInt8>?, UInt) -> Void = { userData, pts, keyframe, data, len in
@@ -181,12 +200,14 @@ extension RifloClientHandle {
         to device: DiscoveredDevice,
         onFrame: @escaping (UInt64, Bool, UnsafeRawBufferPointer) -> Void,
         onCursor: @escaping (InputEvent) -> Void,
-        onClipboard: @escaping (String) -> Void = { _ in }
+        onClipboard: @escaping (String) -> Void = { _ in },
+        onAudio: @escaping ([Int16]) -> Void = { _ in }
     ) throws -> RifloSession {
         let context = ClientConnectContext()
         context.onFrame = onFrame
         context.onCursor = onCursor
         context.onClipboard = onClipboard
+        context.onAudio = onAudio
         let opaque = Unmanaged.passRetained(context).toOpaque()
 
         var session: OpaquePointer?
@@ -197,6 +218,7 @@ extension RifloClientHandle {
                     clientFrameCallback, opaque,
                     clientCursorCallback, opaque,
                     clientClipboardCallback, opaque,
+                    clientAudioCallback, opaque,
                     &session
                 )
             }
