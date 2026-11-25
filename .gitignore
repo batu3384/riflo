@@ -1,2 +1,5 @@
 /target/
 .DS_Store
+
+# Swift build artifacts
+apps/apple/**/.build/
