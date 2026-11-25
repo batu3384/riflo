@@ -98,11 +98,15 @@ Bilinen sınırlar: FFI kimliği kalıcı değil (keyring'e yazılmıyor), disco
 - Testler: net katmanı doğru/yanlış PIN + FFI pairing-sonrası tam oturum — 85 workspace testi geçti.
 - **Kalan**: Swift UI pairing akışı (host'ta PIN gösterimi + pairing modu butonu, client'ta PIN girişi — mevcut manuel "Güven" TOFU akışı yerine/yanına), QR alternatifi.
 
+## İlerleme — Dosya transferi + gecikme altyapısı (2026)
+
+- **Dosya transferi dikeyi tamam**: offer/accept/reject/chunk/done codec, sha256 bütünlük, transfer başına ayrı bi-stream, FFI export'ları + callback'ler, RifloMac drag-drop gönderim + gelen offer banner + ilerleme UI; host trusted peer'dan gelen dosyaları Downloads'a otomatik kabul eder (gerekçe: trusted peer zaten input enjekte edebilir). FFI byte-exact doğrulandı (1MB + tek-parça).
+- **Gecikme ölçüm altyapısı tamam**: ping wire formatına responder timestamp (NTP-tipi ofset), makine-geneli monotonik saat domain'i (unix CLOCK_MONOTONIC; windows QPC shortcut), FFI export'ları, RifloMac HUD'da `cam: X ms` capture-to-render göstergesi. Loopback'te ofset ~0 doğrulandı. Yakalanan hatalar: legacy measure_rtt tam-eşitlik karşılaştırması (wire değişince timeout), test endpoint drop'u bağlantıyı öldürüyordu.
+- **Sıradaki insan doğrulaması gerektiren tek blok kaldı**: gerçek cihazda video/input/pano/ses/imleç + cam-to-cam <15ms ölçümü (TCC izinleri bu ortamda verilemez).
+
 ### Güncel öncelik sırası
-1. RifloMac pairing UI + uçtan uca insan doğrulaması (video/input/pano/ses/imleç gerçek cihazda)
-2. Dosya transferi dikeyi (FileTransfer 0x13 stream'i rezerve)
-3. Gecikme ölçüm altyapısı (cam-to-cam <15ms LAN hedefi doğrulaması)
-4. RifloIOS / RifloWinUI istemcileri
-5. Windows capture/encode entegrasyonu + WASAPI ses + Windows pano OS entegrasyonu
-6. Monitör seçimi + yetenek anlaşması + kalite profili UI uçtan uca
-7. AV1/H264 fallback stratejisi, paketleme/imzalama/notarization
+1. Uçtan uca insan doğrulaması (video/input/pano/ses/imleç gerçek cihazda + <15ms LAN cam-to-cam ölçümü — altyapı hazır, HUD'da okunabilir)
+2. RifloIOS (client-only: trackpad/touch gesture engine, compact bar) / RifloWinUI istemcileri
+3. Windows capture/encode entegrasyonu + WASAPI ses + Windows pano OS entegrasyonu
+4. Monitör seçimi + yetenek anlaşması + kalite profili UI uçtan uca
+5. AV1/H264 fallback stratejisi, paketleme/imzalama/notarization
