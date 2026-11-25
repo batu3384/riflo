@@ -1,0 +1,194 @@
+import CoreMedia
+import CoreVideo
+import VideoToolbox
+
+public protocol DecodeOutput: AnyObject, Sendable {
+    func decodeEngine(_ engine: DecodeEngine, didDecode pixelBuffer: CVPixelBuffer, presentationTimeNs: UInt64)
+    func decodeEngineDidDropFrame(_ engine: DecodeEngine)
+}
+
+public final class DecodeEngine: @unchecked Sendable {
+    public weak var output: (any DecodeOutput)?
+
+    private var session: VTDecompressionSession?
+    private var formatDescription: CMFormatDescription?
+    private let lock = NSLock()
+
+    public init() {}
+
+    public func updateParameterSets(_ sets: HEVCParameterSets) throws {
+        let description = try Self.makeFormatDescription(sets: sets)
+        let outputAttributes: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferMetalCompatibilityKey: true,
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary
+        ]
+        var createdSession: VTDecompressionSession?
+        var callbackRecord = VTDecompressionOutputCallbackRecord(
+            decompressionOutputCallback: decompressionCallback,
+            decompressionOutputRefCon: Unmanaged.passUnretained(self).toOpaque()
+        )
+        let createStatus = VTDecompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            formatDescription: description,
+            decoderSpecification: nil,
+            imageBufferAttributes: outputAttributes as CFDictionary,
+            outputCallback: &callbackRecord,
+            decompressionSessionOut: &createdSession
+        )
+        guard createStatus == noErr, let createdSession else {
+            throw MediaError.decoderCreationFailed(createStatus)
+        }
+        lock.lock()
+        if let session {
+            VTDecompressionSessionInvalidate(session)
+        }
+        self.session = createdSession
+        self.formatDescription = description
+        lock.unlock()
+    }
+
+    public var isReady: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return session != nil
+    }
+
+    public func decode(accessUnit data: Data, presentationTimeNs: UInt64) {
+        lock.lock()
+        let session = self.session
+        let description = self.formatDescription
+        lock.unlock()
+        guard let session, let description, !data.isEmpty else {
+            output?.decodeEngineDidDropFrame(self)
+            return
+        }
+        var blockBuffer: CMBlockBuffer?
+        let copied = malloc(data.count)
+        guard let copied else { return }
+        data.copyBytes(to: copied.assumingMemoryBound(to: UInt8.self), count: data.count)
+        let blockStatus = CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: copied,
+            blockLength: data.count,
+            blockAllocator: nil,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: data.count,
+            flags: 0,
+            blockBufferOut: &blockBuffer
+        )
+        guard blockStatus == noErr, let blockBuffer else {
+            free(copied)
+            output?.decodeEngineDidDropFrame(self)
+            return
+        }
+        var timing = CMSampleTimingInfo(
+            duration: .invalid,
+            presentationTimeStamp: CMTime(value: CMTimeValue(presentationTimeNs), timescale: 1_000_000_000),
+            decodeTimeStamp: .invalid
+        )
+        var sampleSize = data.count
+        var sampleBuffer: CMSampleBuffer?
+        let sampleStatus = CMSampleBufferCreateReady(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: blockBuffer,
+            formatDescription: description,
+            sampleCount: 1,
+            sampleTimingEntryCount: 1,
+            sampleTimingArray: &timing,
+            sampleSizeEntryCount: 1,
+            sampleSizeArray: &sampleSize,
+            sampleBufferOut: &sampleBuffer
+        )
+        guard sampleStatus == noErr, let sampleBuffer else {
+            output?.decodeEngineDidDropFrame(self)
+            return
+        }
+        var flagsOut = VTDecodeInfoFlags()
+        let decodeStatus = VTDecompressionSessionDecodeFrame(
+            session,
+            sampleBuffer: sampleBuffer,
+            flags: [._EnableAsynchronousDecompression],
+            frameRefcon: nil,
+            infoFlagsOut: &flagsOut
+        )
+        if decodeStatus != noErr {
+            output?.decodeEngineDidDropFrame(self)
+        }
+    }
+
+    public func stop() {
+        lock.lock()
+        if let session {
+            VTDecompressionSessionInvalidate(session)
+        }
+        session = nil
+        formatDescription = nil
+        lock.unlock()
+    }
+
+    private static func makeFormatDescription(sets: HEVCParameterSets) throws -> CMFormatDescription {
+        var description: CMFormatDescription?
+        let status: OSStatus = withUnsafeParameterSetPointers(sets) { pointers, sizes in
+            CMVideoFormatDescriptionCreateFromHEVCParameterSets(
+                allocator: kCFAllocatorDefault,
+                parameterSetCount: 3,
+                parameterSetPointers: pointers,
+                parameterSetSizes: sizes,
+                nalUnitHeaderLength: 4,
+                extensions: nil,
+                formatDescriptionOut: &description
+            )
+        }
+        guard status == noErr, let description else {
+            throw MediaError.decoderCreationFailed(status)
+        }
+        return description
+    }
+
+    fileprivate func handleDecoded(status: OSStatus, imageBuffer: CVImageBuffer?, presentationTimeStamp: CMTime) {
+        guard status == noErr, let imageBuffer else {
+            output?.decodeEngineDidDropFrame(self)
+            return
+        }
+        let nanos: UInt64
+        if presentationTimeStamp.isValid, presentationTimeStamp.timescale > 0 {
+            nanos = UInt64(presentationTimeStamp.value) * 1_000_000_000 / UInt64(presentationTimeStamp.timescale)
+        } else {
+            nanos = 0
+        }
+        output?.decodeEngine(self, didDecode: imageBuffer, presentationTimeNs: nanos)
+    }
+}
+
+private func withUnsafeParameterSetPointers(
+    _ sets: HEVCParameterSets,
+    _ body: (UnsafePointer<UnsafePointer<UInt8>>, UnsafePointer<Int>) -> OSStatus
+) -> OSStatus {
+    sets.vps.withUnsafeBytes { vps in
+        sets.sps.withUnsafeBytes { sps in
+            sets.pps.withUnsafeBytes { pps in
+                guard let vpsBase = vps.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                      let spsBase = sps.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                      let ppsBase = pps.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                else { return -1 }
+                let pointers: [UnsafePointer<UInt8>] = [vpsBase, spsBase, ppsBase]
+                let sizes: [Int] = [sets.vps.count, sets.sps.count, sets.pps.count]
+                return pointers.withUnsafeBufferPointer { pointerBuffer in
+                    sizes.withUnsafeBufferPointer { sizeBuffer in
+                        guard let pointerBase = pointerBuffer.baseAddress,
+                              let sizeBase = sizeBuffer.baseAddress else { return -1 }
+                        return body(pointerBase, sizeBase)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private let decompressionCallback: VTDecompressionOutputCallback = { refcon, _, status, _, imageBuffer, presentationTimeStamp, _ in
+    guard let refcon else { return }
+    let engine = Unmanaged<DecodeEngine>.fromOpaque(refcon).takeUnretainedValue()
+    engine.handleDecoded(status: status, imageBuffer: imageBuffer, presentationTimeStamp: presentationTimeStamp)
+}

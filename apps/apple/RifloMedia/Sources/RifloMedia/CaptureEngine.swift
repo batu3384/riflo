@@ -1,0 +1,95 @@
+import CoreMedia
+import CoreVideo
+import ScreenCaptureKit
+
+public protocol CaptureOutput: AnyObject, Sendable {
+    func captureEngine(_ engine: CaptureEngine, didCapture frame: CapturedFrame)
+    func captureEngine(_ engine: CaptureEngine, didFail error: MediaError)
+}
+
+public struct CaptureConfiguration: Sendable {
+    public var width: Int
+    public var height: Int
+    public var minimumFrameInterval: CMTime
+    public var queueDepth: Int
+
+    public init(width: Int, height: Int, fps: Int, queueDepth: Int = 4) {
+        self.width = width
+        self.height = height
+        self.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
+        self.queueDepth = queueDepth
+    }
+}
+
+public final class CaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable {
+    public weak var output: (any CaptureOutput)?
+
+    private var stream: SCStream?
+    private let outputQueue = DispatchQueue(label: "ai.riflo.capture", qos: .userInteractive)
+    private var continuation: CheckedContinuation<Void, Error>?
+
+    public override init() {
+        super.init()
+    }
+
+    public func start(display: SCDisplay, configuration: CaptureConfiguration) async throws {
+        let filter = SCContentFilter(display: display, excludingWindows: [])
+        let streamConfig = SCStreamConfiguration()
+        streamConfig.width = configuration.width
+        streamConfig.height = configuration.height
+        streamConfig.minimumFrameInterval = configuration.minimumFrameInterval
+        streamConfig.queueDepth = configuration.queueDepth
+        streamConfig.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        streamConfig.showsCursor = false
+        streamConfig.captureResolution = .best
+        streamConfig.capturesAudio = false
+        streamConfig.excludesCurrentProcessAudio = true
+        streamConfig.colorSpaceName = CGColorSpace.displayP3
+
+        let stream = SCStream(filter: filter, configuration: streamConfig, delegate: nil)
+        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: outputQueue)
+        self.stream = stream
+        do {
+            try await stream.startCapture()
+        } catch {
+            self.stream = nil
+            throw MediaError.captureUnavailable("startCapture failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func stop() async {
+        guard let stream else { return }
+        self.stream = nil
+        try? await stream.stopCapture()
+    }
+
+    public static func availableDisplays() async throws -> [SCDisplay] {
+        let content = try await SCShareableContent.current
+        return content.displays
+    }
+
+    public func stream(
+        _ stream: SCStream,
+        didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
+        of type: SCStreamOutputType
+    ) {
+        guard type == .screen, CMSampleBufferDataIsReady(sampleBuffer) else { return }
+        guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+              let first = attachments.first,
+              let statusRaw = first[.status] as? Int,
+              statusRaw == SCFrameStatus.complete.rawValue
+        else { return }
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let nanos: UInt64
+        if pts.isValid, pts.timescale != 0 {
+            nanos = UInt64(pts.value) * 1_000_000_000 / UInt64(max(pts.timescale, 1))
+        } else {
+            nanos = 0
+        }
+        output?.captureEngine(self, didCapture: CapturedFrame(
+            pixelBuffer: pixelBuffer,
+            presentationTimeNs: nanos
+        ))
+    }
+}
