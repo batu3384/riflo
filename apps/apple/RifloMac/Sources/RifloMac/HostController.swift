@@ -193,17 +193,37 @@ final class HostController: NSObject, @unchecked Sendable {
         let capture = CaptureEngine()
         let encoder = EncodeEngine()
         encoder.output = self
+        // codec seçimi: client HEVC decode ilan ettiyse HEVC (daha iyi sıkıştırma),
+        // yoksa H264 fallback. caps henüz gelmediyse HEVC varsay — caps control mesajı
+        // bağlantının ilk mesajlarından; H264-only client'ta ilk keyframe sonrası restart gerekir
+        // shortcut: caps geç gelirse codec değişimi yapılmıyor, monitör değişiminde yeniden seçilir
+        let codec = self.negotiatedCodec()
         try encoder.start(configuration: EncodeConfiguration(
             width: display.width,
             height: display.height,
             bitrate: 12_000_000,
-            expectedFrameRate: 60
+            expectedFrameRate: 60,
+            codec: codec
         ))
         capture.output = self
         capture.audioOutput = self
         try await capture.start(display: display, configuration: configuration)
         self.capture = capture
         self.encoder = encoder
+    }
+
+    /// Peer capabilities'e göre codec seçimi — caps bitleri riflo-protocol ile aynı:
+    /// HEVC_DECODE=1<<0, H264_DECODE=1<<4.
+    private func negotiatedCodec() -> VideoCodec {
+        lock.lock()
+        let session = self.session
+        lock.unlock()
+        guard let session, let peer = session.peerCapabilities() else { return .hevc }
+        let hevcDecode: UInt32 = 1 << 0
+        let h264Decode: UInt32 = 1 << 4
+        if peer.caps & hevcDecode != 0 { return .hevc }
+        if peer.caps & h264Decode != 0 { return .h264 }
+        return .hevc
     }
 
     /// Client monitör seçtiğinde yakalama hattını yeni display'e taşır.
@@ -330,6 +350,7 @@ extension HostController: EncodeOutput {
                 data: base,
                 length: buffer.count,
                 ptsNs: RifloSession.wireDomainPts(accessUnit.presentationTimeNs),
+                codec: accessUnit.codecWireValue,
                 keyframe: accessUnit.isKeyframe
             )
         }

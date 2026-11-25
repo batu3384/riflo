@@ -15,6 +15,7 @@ final class HarnessState: @unchecked Sendable {
     var decodedCount = 0
     var keyframesWithParamSets = 0
     var frameCallbackCount = 0
+    var wireCodecCounts: [UInt8: Int] = [:]
     var decodedDimensions: (Int, Int) = (0, 0)
     var latencySumMs = 0.0
     var latencySamples = 0
@@ -108,7 +109,8 @@ doneSem.wait()
 exit(0)
 
 func runnerMain() {
-print("e2e-harness: başlatılıyor")
+let codecArg: VideoCodec = CommandLine.arguments.contains("--codec") && CommandLine.arguments.drop(while: { $0 != "--codec" }).dropFirst().first == "h264" ? .h264 : .hevc
+print("e2e-harness: başlatılıyor codec=\(codecArg.rawValue)")
     
     // 1) host + client kurulumu, karşılıklı trust
     let host: RifloHostHandle
@@ -186,13 +188,14 @@ print("e2e-harness: başlatılıyor")
             let device = DiscoveredDevice(peerId: hostPeerId, name: "e2e-host", ip: "127.0.0.1", port: hostPort)
             let session = try client.connect(
                 to: device,
-                onFrame: { pts, keyframe, buffer in
+                onFrame: { pts, codec, keyframe, buffer in
                     guard let base = buffer.baseAddress, buffer.count > 0 else { return }
                     let data = Data(bytes: base, count: buffer.count)
                     state.lock.lock()
                     state.frameCallbackCount += 1
+                    state.wireCodecCounts[codec, default: 0] += 1
                     state.lock.unlock()
-                    if keyframe, let sets = HevcWireFormat.extractParameterSets(data: data) {
+                    if keyframe, let videoCodec = VideoCodec(wireValue: codec), let sets = HevcWireFormat.extractParameterSets(data: data, codec: videoCodec) {
                         state.lock.lock()
                         state.keyframesWithParamSets += 1
                         state.lock.unlock()
@@ -243,8 +246,9 @@ print("e2e-harness: oturum kuruldu, encode başlıyor (offset: \(decodeSink.cloc
     let sink = EncodeSink()
     encoder.output = sink
     do {
+        let codec = codecArg
         try encoder.start(configuration: EncodeConfiguration(
-            width: width, height: height, bitrate: 8_000_000, expectedFrameRate: 60
+            width: width, height: height, bitrate: 8_000_000, expectedFrameRate: 60, codec: codec
         ))
     } catch {
         fail("encoder start: \(error.localizedDescription)")
@@ -259,7 +263,7 @@ print("e2e-harness: oturum kuruldu, encode başlıyor (offset: \(decodeSink.cloc
             guard let base = buffer.baseAddress else { return }
             try? hostSession.sendVideo(
                 data: base, length: buffer.count,
-                ptsNs: RifloSession.wireDomainPts(accessUnit.presentationTimeNs), keyframe: accessUnit.isKeyframe
+                ptsNs: RifloSession.wireDomainPts(accessUnit.presentationTimeNs), codec: accessUnit.codecWireValue, keyframe: accessUnit.isKeyframe
             )
         }
         produceLock.lock()
@@ -357,6 +361,11 @@ if samples > 0 {
     if keyframes < 1 { failures.append("hiç keyframe parametre seti çıkarılamadı") }
     if decoded < 30 { failures.append("decoded frame sayısı düşük: \(decoded) < 30") }
     if dims.0 != width || dims.1 != height { failures.append("decode boyutları hatalı: \(dims.0)x\(dims.1)") }
+    let codecs = state.wireCodecCounts
+    let expectedWire = codecArg.wireValue
+    if codecs.count != 1 || codecs[expectedWire] == nil {
+        failures.append("wire codec hatalı: beklenen \(expectedWire), gelen dağılım \(codecs)")
+    }
     
     if failures.isEmpty {
         print("E2E PASS: encode→QUIC→decode zinciri \(decoded) kare ile doğrulandı")

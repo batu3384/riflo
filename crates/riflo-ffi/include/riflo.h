@@ -33,6 +33,7 @@ typedef enum RifloInputKind {
 typedef void (*RifloFrameCallback)(
     void* user_data,
     uint64_t pts_ns,
+    uint8_t codec,
     bool keyframe,
     const uint8_t* data,
     uintptr_t len
@@ -134,6 +135,7 @@ int32_t riflo_session_send_video(
     const uint8_t* data,
     uintptr_t len,
     uint64_t pts_ns,
+    uint8_t codec,
     bool keyframe
 );
 int32_t riflo_session_send_key_input(RifloSession* session, uint32_t usage_id, bool down);

@@ -10,6 +10,7 @@ static INPUT_A: AtomicU32 = AtomicU32::new(0);
 extern "C" fn on_frame(
     _user: *mut core::ffi::c_void,
     _pts: u64,
+    _codec: u8,
     _keyframe: bool,
     _data: *const u8,
     len: usize,
@@ -51,6 +52,7 @@ extern "C" fn on_audio(_user: *mut core::ffi::c_void, _data: *const i16, len: us
 #[test]
 fn ffi_host_client_video_and_input_roundtrip() {
     let _guard = ENV_LOCK.lock().expect("env lock");
+    unsafe { std::env::set_var("RIFLO_IDENTITY_MEMORY", "1") };
     assert_eq!(riflo_ffi::riflo_init(), 0);
 
     let mut host: *mut riflo_ffi::RifloHost = std::ptr::null_mut();
@@ -160,6 +162,7 @@ fn ffi_host_client_video_and_input_roundtrip() {
                 payload.as_ptr(),
                 payload.len(),
                 1_000_000,
+                1,
                 true,
             )
         },
@@ -288,6 +291,7 @@ fn ffi_host_client_video_and_input_roundtrip() {
 fn ffi_identity_is_persistent_across_handles() {
     let _guard = ENV_LOCK.lock().expect("env lock");
     unsafe { std::env::remove_var("RIFLO_IDENTITY_ACCOUNT") };
+    unsafe { std::env::set_var("RIFLO_IDENTITY_MEMORY", "1") };
     assert_eq!(riflo_ffi::riflo_init(), 0);
     let mut first: *mut riflo_ffi::RifloClient = std::ptr::null_mut();
     let mut second: *mut riflo_ffi::RifloClient = std::ptr::null_mut();
@@ -339,6 +343,7 @@ extern "C" fn on_discovered(
 #[test]
 fn ffi_discovery_finds_advertised_host() {
     let _guard = ENV_LOCK.lock().expect("env lock");
+    unsafe { std::env::set_var("RIFLO_IDENTITY_MEMORY", "1") };
     assert_eq!(riflo_ffi::riflo_init(), 0);
     unsafe { std::env::set_var("RIFLO_IDENTITY_ACCOUNT", "test-discovery-host") };
     let mut host: *mut riflo_ffi::RifloHost = std::ptr::null_mut();
@@ -386,6 +391,7 @@ fn ffi_discovery_finds_advertised_host() {
 #[test]
 fn ffi_pairing_establishes_mutual_trust() {
     let _guard = ENV_LOCK.lock().expect("env lock");
+    unsafe { std::env::set_var("RIFLO_IDENTITY_MEMORY", "1") };
     assert_eq!(riflo_ffi::riflo_init(), 0);
 
     let mut host: *mut riflo_ffi::RifloHost = std::ptr::null_mut();
@@ -544,6 +550,7 @@ extern "C" fn on_file_done(user_data: *mut core::ffi::c_void, status: i32) {
 #[test]
 fn ffi_file_transfer_roundtrip() {
     let _guard = ENV_LOCK.lock().expect("env lock");
+    unsafe { std::env::set_var("RIFLO_IDENTITY_MEMORY", "1") };
     assert_eq!(riflo_ffi::riflo_init(), 0);
 
     let mut host: *mut riflo_ffi::RifloHost = std::ptr::null_mut();

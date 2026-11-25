@@ -115,7 +115,7 @@ impl EncoderControl for FfiEncoderControl {
     }
 }
 
-type FrameCallback = extern "C" fn(*mut core::ffi::c_void, u64, bool, *const u8, usize);
+type FrameCallback = extern "C" fn(*mut core::ffi::c_void, u64, u8, bool, *const u8, usize);
 type InputCallbackFfi = extern "C" fn(*mut core::ffi::c_void, i32, i32, i32, i64);
 type ClipboardCallbackFfi = extern "C" fn(*mut core::ffi::c_void, i32, *const u8, usize);
 type AudioPcmCallbackFfi = extern "C" fn(*mut core::ffi::c_void, *const i16, usize);
@@ -179,11 +179,30 @@ unsafe fn c_str<'a>(ptr: *const c_char) -> Option<&'a str> {
 }
 
 fn identity() -> Option<DeviceIdentity> {
-    use riflo_crypto::{IdentityStore, KeyringIdentityStore};
+    use riflo_crypto::{IdentityStore, KeyringIdentityStore, MemoryIdentityStore};
     // RIFLO_IDENTITY_ACCOUNT overrides the keyring account; used by loopback tests
     // where host and client share one machine but must have distinct identities.
     let account =
         std::env::var("RIFLO_IDENTITY_ACCOUNT").unwrap_or_else(|_| "device-identity".into());
+    // RIFLO_IDENTITY_MEMORY=1: keychain yerine process-içi store — test ortamlarında
+    // keychain ACL prompt'u headless process'i sonsuz bekletebildiği için testler bunu kullanır.
+    // Üretim yolu her zaman keyring'dir.
+    if std::env::var("RIFLO_IDENTITY_MEMORY").as_deref() == Ok("1") {
+        use std::collections::HashMap;
+        use std::sync::{Arc, OnceLock};
+        // account başına tek store — host/client aynı process'te ayrı kimlik alır
+        static STORES: OnceLock<std::sync::Mutex<HashMap<String, Arc<MemoryIdentityStore>>>> =
+            OnceLock::new();
+        let map = STORES.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+        let store = {
+            let mut guard = map.lock().ok()?;
+            guard
+                .entry(account)
+                .or_insert_with(|| Arc::new(MemoryIdentityStore::new()))
+                .clone()
+        };
+        return store.load_or_create().ok();
+    }
     let store = KeyringIdentityStore::new("ai.riflo", account).ok()?;
     store.load_or_create().ok()
 }
@@ -679,6 +698,7 @@ pub unsafe extern "C" fn riflo_client_connect(
             callback(
                 frame_user_data.ptr(),
                 meta.capture_ts_ns,
+                meta.codec.as_u8(),
                 meta.keyframe,
                 bytes.as_ptr(),
                 bytes.len(),
@@ -777,6 +797,7 @@ pub unsafe extern "C" fn riflo_session_send_video(
     data: *const u8,
     len: usize,
     pts_ns: u64,
+    codec: u8,
     keyframe: bool,
 ) -> i32 {
     if session.is_null() || data.is_null() || len == 0 {
@@ -789,7 +810,8 @@ pub unsafe extern "C" fn riflo_session_send_video(
     };
     match guard.as_ref() {
         Some(SessionKind::Host(host)) => {
-            match host.send_video_frame(payload, pts_ns, riflo_protocol::Codec::Hevc, 0, keyframe) {
+            let codec = riflo_protocol::Codec::try_from(codec).unwrap_or(riflo_protocol::Codec::Hevc);
+        match host.send_video_frame(payload, pts_ns, codec, 0, keyframe) {
                 Ok(_) => 0,
                 Err(_) => -3,
             }

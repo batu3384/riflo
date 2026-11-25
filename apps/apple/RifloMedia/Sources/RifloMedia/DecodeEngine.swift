@@ -16,7 +16,7 @@ public final class DecodeEngine: @unchecked Sendable {
 
     public init() {}
 
-    public func updateParameterSets(_ sets: HEVCParameterSets) throws {
+    public func updateParameterSets(_ sets: CodecParameterSets) throws {
         let description = try Self.makeFormatDescription(sets: sets)
         let outputAttributes: [CFString: Any] = [
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
@@ -128,18 +128,33 @@ public final class DecodeEngine: @unchecked Sendable {
         lock.unlock()
     }
 
-    private static func makeFormatDescription(sets: HEVCParameterSets) throws -> CMFormatDescription {
+    private static func makeFormatDescription(sets: CodecParameterSets) throws -> CMFormatDescription {
         var description: CMFormatDescription?
-        let status: OSStatus = withUnsafeParameterSetPointers(sets) { pointers, sizes in
-            CMVideoFormatDescriptionCreateFromHEVCParameterSets(
-                allocator: kCFAllocatorDefault,
-                parameterSetCount: 3,
-                parameterSetPointers: pointers,
-                parameterSetSizes: sizes,
-                nalUnitHeaderLength: 4,
-                extensions: nil,
-                formatDescriptionOut: &description
-            )
+        let status: OSStatus
+        switch sets {
+        case .hevc(let hevc):
+            status = withUnsafeParameterSetPointers(hevc.orderedNalsData) { pointers, sizes in
+                CMVideoFormatDescriptionCreateFromHEVCParameterSets(
+                    allocator: kCFAllocatorDefault,
+                    parameterSetCount: 3,
+                    parameterSetPointers: pointers,
+                    parameterSetSizes: sizes,
+                    nalUnitHeaderLength: 4,
+                    extensions: nil,
+                    formatDescriptionOut: &description
+                )
+            }
+        case .h264:
+            status = withUnsafeParameterSetPointers(sets.orderedNals) { pointers, sizes in
+                CMVideoFormatDescriptionCreateFromH264ParameterSets(
+                    allocator: kCFAllocatorDefault,
+                    parameterSetCount: 2,
+                    parameterSetPointers: pointers,
+                    parameterSetSizes: sizes,
+                    nalUnitHeaderLength: 4,
+                    formatDescriptionOut: &description
+                )
+            }
         }
         guard status == noErr, let description else {
             throw MediaError.decoderCreationFailed(status)
@@ -157,27 +172,41 @@ public final class DecodeEngine: @unchecked Sendable {
     }
 }
 
+/// NAL listesi üzerinde nested withUnsafeBytes — 2 veya 3 elemanlı listeler için.
 private func withUnsafeParameterSetPointers(
-    _ sets: HEVCParameterSets,
+    _ nals: [Data],
     _ body: (UnsafePointer<UnsafePointer<UInt8>>, UnsafePointer<Int>) -> OSStatus
 ) -> OSStatus {
-    sets.vps.withUnsafeBytes { vps in
-        sets.sps.withUnsafeBytes { sps in
-            sets.pps.withUnsafeBytes { pps in
-                guard let vpsBase = vps.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                      let spsBase = sps.baseAddress?.assumingMemoryBound(to: UInt8.self),
-                      let ppsBase = pps.baseAddress?.assumingMemoryBound(to: UInt8.self)
-                else { return -1 }
-                let pointers: [UnsafePointer<UInt8>] = [vpsBase, spsBase, ppsBase]
-                let sizes: [Int] = [sets.vps.count, sets.sps.count, sets.pps.count]
-                return pointers.withUnsafeBufferPointer { pointerBuffer in
-                    sizes.withUnsafeBufferPointer { sizeBuffer in
-                        guard let pointerBase = pointerBuffer.baseAddress,
-                              let sizeBase = sizeBuffer.baseAddress else { return -1 }
-                        return body(pointerBase, sizeBase)
-                    }
-                }
+    guard !nals.isEmpty else { return -1 }
+    return nals[0].withUnsafeBytes { first in
+        guard let firstBase = first.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return -1 }
+        if nals.count == 1 {
+            return invokePointerBody([firstBase], nals, body)
+        }
+        return nals[1].withUnsafeBytes { second in
+            guard let secondBase = second.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return -1 }
+            if nals.count == 2 {
+                return invokePointerBody([firstBase, secondBase], nals, body)
             }
+            return nals[2].withUnsafeBytes { third in
+                guard let thirdBase = third.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return -1 }
+                return invokePointerBody([firstBase, secondBase, thirdBase], nals, body)
+            }
+        }
+    }
+}
+
+private func invokePointerBody(
+    _ bases: [UnsafePointer<UInt8>],
+    _ nals: [Data],
+    _ body: (UnsafePointer<UnsafePointer<UInt8>>, UnsafePointer<Int>) -> OSStatus
+) -> OSStatus {
+    let sizes = nals.map { $0.count }
+    return bases.withUnsafeBufferPointer { pointerBuffer in
+        sizes.withUnsafeBufferPointer { sizeBuffer in
+            guard let pointerBase = pointerBuffer.baseAddress,
+                  let sizeBase = sizeBuffer.baseAddress else { return -1 }
+            return body(pointerBase, sizeBase)
         }
     }
 }

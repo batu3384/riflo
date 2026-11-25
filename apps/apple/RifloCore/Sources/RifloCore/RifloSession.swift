@@ -14,8 +14,8 @@ public final class RifloSession: @unchecked Sendable {
         self.retainedContext = context
     }
 
-    public func sendVideo(data: UnsafeRawPointer, length: Int, ptsNs: UInt64, keyframe: Bool) throws {
-        try require(riflo_session_send_video(handle, data.assumingMemoryBound(to: UInt8.self), UInt(length), ptsNs, keyframe))
+    public func sendVideo(data: UnsafeRawPointer, length: Int, ptsNs: UInt64, codec: UInt8, keyframe: Bool) throws {
+        try require(riflo_session_send_video(handle, data.assumingMemoryBound(to: UInt8.self), UInt(length), ptsNs, codec, keyframe))
     }
 
     public func sendInput(_ event: InputEvent) throws {
@@ -344,17 +344,17 @@ extension RifloHostHandle {
 }
 
 final class ClientConnectContext {
-    var onFrame: (UInt64, Bool, UnsafeRawBufferPointer) -> Void = { _, _, _ in }
+    var onFrame: (UInt64, UInt8, Bool, UnsafeRawBufferPointer) -> Void = { _, _, _, _ in }
     var onCursor: (InputEvent) -> Void = { _ in }
     var onClipboard: (String) -> Void = { _ in }
     var onAudio: ([Int16]) -> Void = { _ in }
 }
 
-private let clientFrameCallback: @convention(c) (UnsafeMutableRawPointer?, UInt64, Bool, UnsafePointer<UInt8>?, UInt) -> Void = { userData, pts, keyframe, data, len in
+private let clientFrameCallback: @convention(c) (UnsafeMutableRawPointer?, UInt64, UInt8, Bool, UnsafePointer<UInt8>?, UInt) -> Void = { userData, pts, codec, keyframe, data, len in
     guard let userData, let data, len > 0 else { return }
     let context = Unmanaged<ClientConnectContext>.fromOpaque(userData).takeUnretainedValue()
     let buffer = UnsafeRawBufferPointer(start: data, count: Int(len))
-    context.onFrame(pts, keyframe, buffer)
+    context.onFrame(pts, codec, keyframe, buffer)
 }
 
 private let clientCursorCallback: @convention(c) (UnsafeMutableRawPointer?, Int32, Int32, Int32, Int64) -> Void = { userData, kind, a, b, c in
@@ -366,7 +366,7 @@ private let clientCursorCallback: @convention(c) (UnsafeMutableRawPointer?, Int3
 extension RifloClientHandle {
     public func connect(
         to device: DiscoveredDevice,
-        onFrame: @escaping (UInt64, Bool, UnsafeRawBufferPointer) -> Void,
+        onFrame: @escaping (UInt64, UInt8, Bool, UnsafeRawBufferPointer) -> Void,
         onCursor: @escaping (InputEvent) -> Void,
         onClipboard: @escaping (String) -> Void = { _ in },
         onAudio: @escaping ([Int16]) -> Void = { _ in }

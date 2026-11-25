@@ -12,12 +12,14 @@ public struct EncodeConfiguration: Sendable {
     public var height: Int
     public var bitrate: Int
     public var expectedFrameRate: Int
+    public var codec: VideoCodec
 
-    public init(width: Int, height: Int, bitrate: Int, expectedFrameRate: Int) {
+    public init(width: Int, height: Int, bitrate: Int, expectedFrameRate: Int, codec: VideoCodec = .hevc) {
         self.width = width
         self.height = height
         self.bitrate = bitrate
         self.expectedFrameRate = expectedFrameRate
+        self.codec = codec
     }
 }
 
@@ -25,6 +27,7 @@ public final class EncodeEngine: @unchecked Sendable {
     public weak var output: (any EncodeOutput)?
 
     private var session: VTCompressionSession?
+    private var codec: VideoCodec = .hevc
     private var forceNextKeyframe = false
     private let lock = NSLock()
 
@@ -46,7 +49,7 @@ public final class EncodeEngine: @unchecked Sendable {
             allocator: kCFAllocatorDefault,
             width: Int32(configuration.width),
             height: Int32(configuration.height),
-            codecType: kCMVideoCodecType_HEVC,
+            codecType: configuration.codec == .hevc ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264,
             encoderSpecification: encoderSpec as CFDictionary,
             imageBufferAttributes: imageAttributes as CFDictionary,
             compressedDataAllocator: nil,
@@ -58,6 +61,7 @@ public final class EncodeEngine: @unchecked Sendable {
             throw MediaError.encoderCreationFailed(status)
         }
         self.session = session
+        self.codec = configuration.codec
         try configure(session: session, configuration: configuration)
     }
 
@@ -73,10 +77,13 @@ public final class EncodeEngine: @unchecked Sendable {
                 throw MediaError.encoderConfigurationFailed(status)
             }
         }
+        let profileLevel: CFString = configuration.codec == .hevc
+            ? kVTProfileLevel_HEVC_Main_AutoLevel
+            : kVTProfileLevel_H264_High_AutoLevel
         let optional: [(CFString, Any)] = [
             (kVTCompressionPropertyKey_MaxFrameDelayCount, 1),
             (kVTCompressionPropertyKey_ExpectedFrameRate, configuration.expectedFrameRate),
-            (kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_HEVC_Main_AutoLevel),
+            (kVTCompressionPropertyKey_ProfileLevel, profileLevel),
         ]
         for (key, value) in optional {
             VTSessionSetProperty(session, key: key, value: value as CFTypeRef)
@@ -136,9 +143,11 @@ public final class EncodeEngine: @unchecked Sendable {
         let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[CFString: Any]]
         let notSync = (attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool) ?? false
         let isKeyframe = !notSync
-        var parameterSets: HEVCParameterSets?
+        var parameterSets: CodecParameterSets?
         if isKeyframe, let formatDescription = CMSampleBufferGetFormatDescription(sampleBuffer) {
-            parameterSets = Self.extractParameterSets(from: formatDescription)
+            parameterSets = codec == .hevc
+                ? Self.extractHevcParameterSets(from: formatDescription).map { .hevc($0) }
+                : Self.extractH264ParameterSets(from: formatDescription).map { .h264(sps: $0, pps: $1) }
         }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let nanos = pts.nanosecondsSafely
@@ -146,11 +155,12 @@ public final class EncodeEngine: @unchecked Sendable {
             data: payload,
             isKeyframe: isKeyframe,
             presentationTimeNs: nanos,
+            codec: codec,
             parameterSets: parameterSets
         ))
     }
 
-    private static func extractParameterSets(from description: CMFormatDescription) -> HEVCParameterSets? {
+    private static func extractHevcParameterSets(from description: CMFormatDescription) -> HEVCParameterSets? {
         var sets: [Data] = []
         var parameterSetCount = 0
         var headerLength: Int32 = 0
@@ -170,6 +180,28 @@ public final class EncodeEngine: @unchecked Sendable {
         }
         guard sets.count == 3 else { return nil }
         return HEVCParameterSets(vps: sets[0], sps: sets[1], pps: sets[2])
+    }
+
+    private static func extractH264ParameterSets(from description: CMFormatDescription) -> (Data, Data)? {
+        var collected: [Data] = []
+        var parameterSetCount = 0
+        var headerLength: Int32 = 0
+        for index in 0..<2 {
+            var pointer: UnsafePointer<UInt8>?
+            var size = 0
+            let status = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                description,
+                parameterSetIndex: index,
+                parameterSetPointerOut: &pointer,
+                parameterSetSizeOut: &size,
+                parameterSetCountOut: &parameterSetCount,
+                nalUnitHeaderLengthOut: &headerLength
+            )
+            guard status == noErr, let pointer, size > 0 else { return nil }
+            collected.append(Data(bytes: pointer, count: size))
+        }
+        guard collected.count == 2 else { return nil }
+        return (collected[0], collected[1])
     }
 }
 

@@ -175,11 +175,11 @@ final class ClientSessionController {
             try client.trustPeer(device.peerId)
             let session = try client.connect(
                 to: device,
-                onFrame: { pts, keyframe, buffer in
+                onFrame: { pts, codec, keyframe, buffer in
                     guard let base = buffer.baseAddress, buffer.count > 0 else { return }
                     let data = Data(bytes: base, count: buffer.count)
                     if keyframe {
-                        ClientSessionController.feedParameterSets(data: data, decoder: decoder)
+                        ClientSessionController.feedParameterSets(data: data, codec: codec, decoder: decoder)
                     }
                     if decoder.isReady {
                         decoder.decode(accessUnit: data, presentationTimeNs: pts)
@@ -218,8 +218,9 @@ final class ClientSessionController {
         }
     }
 
-    private nonisolated static func feedParameterSets(data: Data, decoder: DecodeEngine) {
-        guard let sets = HevcWireFormat.extractParameterSets(data: data) else { return }
+    private nonisolated static func feedParameterSets(data: Data, codec: UInt8, decoder: DecodeEngine) {
+        guard let videoCodec = VideoCodec(wireValue: codec),
+              let sets = HevcWireFormat.extractParameterSets(data: data, codec: videoCodec) else { return }
         try? decoder.updateParameterSets(sets)
     }
 

@@ -18,12 +18,17 @@ public struct EncodedAccessUnit: Sendable {
     public let data: Data
     public let isKeyframe: Bool
     public let presentationTimeNs: UInt64
-    public let parameterSets: HEVCParameterSets?
+    public let codec: VideoCodec
+    public let parameterSets: CodecParameterSets?
 
-    public init(data: Data, isKeyframe: Bool, presentationTimeNs: UInt64, parameterSets: HEVCParameterSets?) {
+    /// riflo-protocol wire codec değeri (Hevc=1, H264=3)
+    public var codecWireValue: UInt8 { codec.wireValue }
+
+    public init(data: Data, isKeyframe: Bool, presentationTimeNs: UInt64, codec: VideoCodec = .hevc, parameterSets: CodecParameterSets?) {
         self.data = data
         self.isKeyframe = isKeyframe
         self.presentationTimeNs = presentationTimeNs
+        self.codec = codec
         self.parameterSets = parameterSets
     }
 }
@@ -37,6 +42,51 @@ public struct HEVCParameterSets: Sendable, Equatable {
         self.vps = vps
         self.sps = sps
         self.pps = pps
+    }
+
+    var orderedNalsData: [Data] { [vps, sps, pps] }
+}
+
+/// Wire üzerinde taşınan video codec'i — riflo-protocol Codec enum'unun medya karşılığı.
+public enum VideoCodec: String, Sendable, CaseIterable {
+    case hevc
+    case h264
+
+    /// riflo-protocol wire değeri: Hevc=1, Av1=2, H264=3
+    public var wireValue: UInt8 {
+        switch self {
+        case .hevc: return 1
+        case .h264: return 3
+        }
+    }
+
+    public init?(wireValue: UInt8) {
+        switch wireValue {
+        case 1: self = .hevc
+        case 3: self = .h264
+        default: return nil
+        }
+    }
+}
+
+/// Codec-bağımsız parametre setleri — HEVC 3'lü (vps/sps/pps), H264 ikili (sps/pps).
+public enum CodecParameterSets: Sendable, Equatable {
+    case hevc(HEVCParameterSets)
+    case h264(sps: Data, pps: Data)
+
+    public var codec: VideoCodec {
+        switch self {
+        case .hevc: return .hevc
+        case .h264: return .h264
+        }
+    }
+
+    /// Wire gömme sırası — HEVC: vps,sps,pps; H264: sps,pps
+    public var orderedNals: [Data] {
+        switch self {
+        case .hevc(let sets): return [sets.vps, sets.sps, sets.pps]
+        case .h264(let sps, let pps): return [sps, pps]
+        }
     }
 }
 
