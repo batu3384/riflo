@@ -19,6 +19,8 @@ public final class RemoteSession: Identifiable {
     public enum State: Equatable {
         case connecting
         case connected
+        /// bağlantı koptu, kendiliğinden yeniden kuruluyor (deneme sayısı)
+        case reconnecting(Int)
         case failed(String)
         case ended
     }
@@ -66,7 +68,26 @@ public final class RemoteSession: Identifiable {
         }
     }
 
-    public var isAlive: Bool { state == .connecting || state == .connected }
+    public var isAlive: Bool {
+        switch state {
+        case .connecting, .connected, .reconnecting: true
+        default: false
+        }
+    }
+
+    /// Karşı cihazın platformuna uygun sistem kısayolları.
+    public var shortcuts: [RemoteShortcut] {
+        device.platform == .windows ? RemoteShortcut.windows : RemoteShortcut.mac
+    }
+
+    public func send(_ shortcut: RemoteShortcut) {
+        send(shortcut.events)
+    }
+
+    /// Metni tuş vuruşları olarak yazar (parola alanları, uzun metin).
+    public func typeText(_ text: String) {
+        send(KeyText.events(for: text))
+    }
     public var path: String { device.isOnline ? "Yerel ağ" : "İnternet" }
 
     private let client: RifloClientHandle
@@ -149,10 +170,11 @@ public final class RemoteSession: Identifiable {
     }
 
     private func didConnect(_ session: RifloSession) {
-        guard state == .connecting else {
+        guard isAlive, state != .connected else {
             session.close()
             return
         }
+        reconnectAttempt = 0
         state = .connected
         audio.start()
         audio.setMuted(audioMuted)
@@ -171,9 +193,33 @@ public final class RemoteSession: Identifiable {
     }
 
     private func didFail(_ message: String) {
+        if case .reconnecting = state {
+            scheduleReconnect(message)
+            return
+        }
         guard state == .connecting else { return }
         state = .failed(message)
         teardown()
+    }
+
+    private var reconnectAttempt = 0
+
+    /// Wi-Fi geçişi, uyku ya da kısa kesintide oturum kendiliğinden geri gelir:
+    /// 1, 2, 4, 8 sn aralıklarla dört deneme, sonra kullanıcıya bırakılır.
+    private func scheduleReconnect(_ message: String) {
+        teardown()
+        guard reconnectAttempt < 4 else {
+            state = .failed(message)
+            return
+        }
+        reconnectAttempt += 1
+        state = .reconnecting(reconnectAttempt)
+        let delay = Double(1 << (reconnectAttempt - 1))
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, case .reconnecting = self.state else { return }
+            self.restartConnection()
+        }
     }
 
     /// Oturumu kapatır ve dizinden çıkarır.
@@ -186,10 +232,17 @@ public final class RemoteSession: Identifiable {
 
     /// Kopan oturumu aynı cihaza yeniden kurar.
     public func reconnect() {
+        reconnectAttempt = 0
         teardown()
         stats = Stats()
         hasVideo = false
         start()
+    }
+
+    private func restartConnection() {
+        let previous = state
+        start()
+        state = previous
     }
 
     private func teardown() {
@@ -206,6 +259,10 @@ public final class RemoteSession: Identifiable {
 
     private func telemetryLoop() async {
         var lastFrames = sink.frames.take()
+        // QUIC, kopmayı ancak boşta kalma zaman aşımıyla (~30 sn) fark eder; bu sürede
+        // görüntü donuk kalırdı. Ardışık yanıtsız ping'ler kopma sayılır.
+        var everAnswered = false
+        var missedPings = 0
         while !Task.isCancelled, state == .connected {
             try? await Task.sleep(for: .milliseconds(500))
             let box = box
@@ -220,9 +277,9 @@ public final class RemoteSession: Identifiable {
                 return (session.isClosed, session.measureRtt(), latency)
             }.value
             guard !Task.isCancelled else { return }
-            if probe.closed {
-                state = .failed("Bağlantı koptu.")
-                teardown()
+            if probe.rtt != nil { everAnswered = true; missedPings = 0 } else if everAnswered { missedPings += 1 }
+            if probe.closed || missedPings >= 4 {
+                scheduleReconnect("Bağlantı koptu.")
                 return
             }
             let frames = sink.frames.take()

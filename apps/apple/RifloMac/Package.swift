@@ -6,7 +6,7 @@ let package = Package(
     defaultLocalization: "tr",
     platforms: [.macOS(.v26)],
     products: [
-        .executable(name: "RifloMac", targets: ["RifloMac"])
+        .executable(name: "Riflo", targets: ["RifloMac"])
     ],
     dependencies: [
         .package(path: "../RifloKit"),

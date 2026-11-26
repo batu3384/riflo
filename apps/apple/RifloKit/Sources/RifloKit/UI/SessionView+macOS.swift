@@ -13,6 +13,7 @@ public struct SessionWindowView: View {
     @State private var chromeVisible = true
     @State private var hideTask: Task<Void, Never>?
     @State private var importing = false
+    @State private var typing = false
 
     public init(session: RemoteSession, onClose: @escaping () -> Void) {
         self.session = session
@@ -31,7 +32,7 @@ public struct SessionWindowView: View {
             SessionStatusOverlay(session: session, onClose: onClose)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if chromeVisible && session.state == .connected {
+            if chromeVisible && session.state == .connected || session.state == .connected && typing {
                 toolbar
                     .padding(.top, 10)
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -50,6 +51,7 @@ public struct SessionWindowView: View {
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             if case .success(let urls) = result { urls.forEach(session.sendFile) }
         }
+        .sheet(isPresented: $typing) { TypeTextSheet(session: session) }
         .onAppear { scheduleHide() }
         .onDisappear { hideTask?.cancel() }
     }
@@ -68,6 +70,10 @@ public struct SessionWindowView: View {
                 Divider().frame(height: 16)
                 Button { importing = true } label: { Image(systemName: "arrow.up.doc") }
                     .help("Dosya gönder (ya da dosyayı görüntünün üstüne bırakın)")
+                ShortcutsMenu(session: session) { typing = true }
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Sistem kısayolları ve metin gönderme")
                 SessionOptionsMenu(session: session)
                     .menuIndicator(.hidden)
                     .fixedSize()

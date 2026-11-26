@@ -13,6 +13,8 @@ public struct SessionScreen: View {
     @State private var controlsOpen = true
     @State private var keyboard = false
     @State private var importing = false
+    @State private var typing = false
+    @State private var zoomReset = 0
 
     public init(session: RemoteSession, onClose: @escaping () -> Void) {
         self.session = session
@@ -22,7 +24,7 @@ public struct SessionScreen: View {
     public var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            RemoteCanvas(session: session, keyboardVisible: keyboard)
+            RemoteCanvas(session: session, keyboardVisible: keyboard, zoomResetToken: zoomReset)
                 .ignoresSafeArea()
                 .accessibilityIdentifier("riflo-session-surface")
             RemoteCursorOverlay(session: session)
@@ -45,6 +47,7 @@ public struct SessionScreen: View {
         .persistentSystemOverlays(.hidden)
         .statusBarHidden()
         .fileOfferAlert(session)
+        .sheet(isPresented: $typing) { TypeTextSheet(session: session) }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { result in
             if case .success(let url) = result { session.sendFile(url: url) }
         }
@@ -82,6 +85,11 @@ public struct SessionScreen: View {
                             .accessibilityIdentifier("riflo-keyboard-toggle")
                         round("arrow.up.doc", label: "Dosya gönder") { importing = true }
                             .accessibilityIdentifier("riflo-send-file-button")
+                        ShortcutsMenu(session: session) { typing = true }
+                            .font(.body)
+                            .frame(width: 40, height: 40)
+                            .glassEffect(.regular.interactive(), in: .circle)
+                        round("arrow.down.right.and.arrow.up.left", label: "Ekrana sığdır") { zoomReset += 1 }
                         SessionOptionsMenu(session: session)
                             .font(.body)
                             .frame(width: 40, height: 40)

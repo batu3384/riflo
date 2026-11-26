@@ -1,13 +1,13 @@
 #!/bin/bash
-# RifloMac.app bundle üretimi — SwiftPM executable, Rust FFI statik linkli.
+# Riflo.app (macOS) bundle üretimi — SwiftPM executable, Rust FFI statik linkli.
 # Kullanım: scripts/package-macos-app.sh [release|debug]  (varsayılan release)
-# Çıktı: dist/RifloMac.app — Developer ID varsa onunla, yoksa ad-hoc imzalı (dağıtım için ayrıca notarization gerekir)
+# Çıktı: dist/Riflo.app — Developer ID varsa onunla, yoksa ad-hoc imzalı (dağıtım için ayrıca notarization gerekir)
 set -euo pipefail
 
 PROFILE="${1:-release}"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-APP_DIR="$REPO_ROOT/dist/RifloMac.app"
-BINARY_NAME="RifloMac"
+APP_DIR="$REPO_ROOT/dist/Riflo.app"
+BINARY_NAME="Riflo"
 
 cd "$REPO_ROOT"
 
@@ -65,7 +65,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>tr</string>
     <key>CFBundleDisplayName</key><string>Riflo</string>
-    <key>CFBundleExecutable</key><string>RifloMac</string>
+    <key>CFBundleExecutable</key><string>Riflo</string>
     <key>CFBundleIdentifier</key><string>com.batuhanyuksel.riflo.mac</string>
     <key>CFBundleIconFile</key><string>Riflo</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>

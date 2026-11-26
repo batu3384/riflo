@@ -26,7 +26,7 @@
 - macOS build: `cd apps/apple/RifloMac && RIFLO_RUST_PROFILE=debug swift build`
 - Swift birim testleri: `cd apps/apple/RifloKit && swift test`, `cd apps/apple/RifloMedia && swift test`
 - iOS paket derlemesi: `cd apps/apple/RifloKit && xcodebuild -scheme RifloKit -destination 'generic/platform=iOS Simulator' build`
-- Paketleme: `scripts/package-macos-app.sh release` → `dist/RifloMac.app` (yalnızca paketlenmiş app güvenilir test yüzeyi)
+- Paketleme: `scripts/package-macos-app.sh release` → `dist/Riflo.app` (yalnızca paketlenmiş app güvenilir test yüzeyi)
 
 ## Bilinen tuzaklar
 

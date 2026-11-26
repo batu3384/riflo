@@ -21,6 +21,14 @@ struct SessionStatusOverlay: View {
                 }
                 Button("Vazgeç", action: onClose).buttonStyle(.glass)
             }
+        case .reconnecting(let attempt):
+            card {
+                ProgressView().controlSize(.large)
+                Text("Bağlantı yeniden kuruluyor…").font(.headline)
+                Text("Deneme \(attempt)/4 · ağ geçişi veya kısa bir kesinti olabilir")
+                    .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                Button("Bağlantıyı kes", action: onClose).buttonStyle(.glass)
+            }
         case .failed(let message):
             card {
                 Image(systemName: "wifi.exclamationmark")
@@ -105,6 +113,72 @@ struct TransferToast: View {
             .glassEffect(.regular, in: .capsule)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
+    }
+}
+
+/// Sistem kısayolları menüsü — karşı cihazın platformuna göre.
+struct ShortcutsMenu: View {
+    let session: RemoteSession
+    let onTypeText: () -> Void
+
+    var body: some View {
+        Menu {
+            Section(session.device.platform == .windows ? "Windows kısayolları" : "Mac kısayolları") {
+                ForEach(session.shortcuts) { shortcut in
+                    Button(shortcut.title, systemImage: shortcut.symbol) { session.send(shortcut) }
+                }
+            }
+            Divider()
+            Button("Metin gönder…", systemImage: "text.cursor", action: onTypeText)
+        } label: {
+            Image(systemName: "command")
+        }
+        .accessibilityLabel("Kısayollar")
+        .accessibilityIdentifier("riflo-shortcuts-menu")
+    }
+}
+
+/// Uzun metni ya da parolayı tuş vuruşu olarak gönderir.
+struct TypeTextSheet: View {
+    let session: RemoteSession
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var pressReturn = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Metin gönder").font(.system(.title2, design: .rounded).weight(.bold))
+            Text("Yazdığınız metin, imlecin bulunduğu yere tuş tuş yazılır. Parola alanlarında da çalışır.")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            TextField("Metin", text: $text, axis: .vertical)
+                .lineLimit(3...8)
+                .textFieldStyle(.roundedBorder)
+                .focused($focused)
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                #endif
+            Toggle("Sonunda Enter'a bas", isOn: $pressReturn)
+            HStack {
+                Spacer()
+                Button("Vazgeç", role: .cancel) { dismiss() }.buttonStyle(.glass)
+                Button("Gönder") {
+                    session.typeText(pressReturn ? text + "\n" : text)
+                    dismiss()
+                }
+                .buttonStyle(.glassProminent)
+                .disabled(text.isEmpty)
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(26)
+        #if os(macOS)
+        .frame(width: 460)
+        #endif
+        .presentationDetents([.medium])
+        .onAppear { focused = true }
     }
 }
 

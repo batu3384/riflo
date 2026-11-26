@@ -46,6 +46,7 @@ struct GestureTranslator {
 struct RemoteCanvas: UIViewRepresentable {
     let session: RemoteSession
     var keyboardVisible: Bool
+    var zoomResetToken = 0
 
     func makeUIView(context: Context) -> TouchCaptureView {
         let view = TouchCaptureView()
@@ -64,6 +65,10 @@ struct RemoteCanvas: UIViewRepresentable {
     }
 
     func updateUIView(_ view: TouchCaptureView, context: Context) {
+        if view.zoomResetToken != zoomResetToken {
+            view.zoomResetToken = zoomResetToken
+            view.resetZoom()
+        }
         if keyboardVisible {
             view.keyboardField?.becomeFirstResponder()
         } else {
@@ -83,6 +88,63 @@ final class TouchCaptureView: UIView {
     /// yazılım klavyesi için gizli giriş alanı — first responder olunca klavye açılır;
     /// karakterler delegate üzerinden HID key event'lerine çevrilir
     private(set) var keyboardField: SoftwareKeyboardField?
+    var zoomResetToken = 0
+    /// İki parmak kıstırma: yakınlaştırma + kaydırma. Bu sırada jest motoru susar;
+    /// yoksa kıstırma uzak tarafa kaydırma olarak giderdi.
+    private var pinching = false
+    private var zoom: CGFloat = 1
+    private var offset: CGPoint = .zero
+    private var pinchStartZoom: CGFloat = 1
+    private var pinchStartOffset: CGPoint = .zero
+    private var pinchStartCenter: CGPoint = .zero
+    private lazy var pinch: UIPinchGestureRecognizer = {
+        let recognizer = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+        recognizer.cancelsTouchesInView = false
+        recognizer.delaysTouchesEnded = false
+        return recognizer
+    }()
+
+    @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
+        guard let container = superview else { return }
+        let center = recognizer.location(in: container)
+        switch recognizer.state {
+        case .began:
+            pinching = true
+            engine.reset()
+            longPressTimer?.invalidate()
+            pinchStartZoom = zoom
+            pinchStartOffset = offset
+            pinchStartCenter = center
+        case .changed:
+            let newZoom = min(max(pinchStartZoom * recognizer.scale, 1), 5)
+            // kıstırma noktası sabit kalsın + parmak hareketi kaydırsın
+            let ratio = newZoom / pinchStartZoom
+            let mid = CGPoint(x: bounds.midX, y: bounds.midY)
+            var next = CGPoint(
+                x: (pinchStartOffset.x - (pinchStartCenter.x - mid.x)) * ratio + (pinchStartCenter.x - mid.x) + (center.x - pinchStartCenter.x),
+                y: (pinchStartOffset.y - (pinchStartCenter.y - mid.y)) * ratio + (pinchStartCenter.y - mid.y) + (center.y - pinchStartCenter.y)
+            )
+            let limitX = bounds.width * (newZoom - 1) / 2
+            let limitY = bounds.height * (newZoom - 1) / 2
+            next.x = min(max(next.x, -limitX), limitX)
+            next.y = min(max(next.y, -limitY), limitY)
+            zoom = newZoom
+            offset = next
+            applyTransform()
+        default:
+            break
+        }
+    }
+
+    private func applyTransform() {
+        transform = CGAffineTransform(translationX: offset.x, y: offset.y).scaledBy(x: zoom, y: zoom)
+    }
+
+    func resetZoom() {
+        zoom = 1
+        offset = .zero
+        UIView.animate(withDuration: 0.25) { self.applyTransform() }
+    }
 
     override class var layerClass: AnyClass { CAMetalLayer.self }
 
@@ -101,6 +163,7 @@ final class TouchCaptureView: UIView {
         super.didMoveToWindow()
         // updateUIView timing'i güvenilmez — window'a eklenir eklenmez klavye odağı alınır.
         if window != nil {
+            if pinch.view == nil { addGestureRecognizer(pinch) }
             ensureKeyboardField()
             becomeFirstResponder()
         }
@@ -168,6 +231,14 @@ final class TouchCaptureView: UIView {
     }
 
     private func forward(_ touches: Set<UITouch>, phase: TouchSample.Phase) {
+        if pinching {
+            // tüm parmaklar kalkınca jest motoru temiz başlar
+            if phase == .ended || phase == .cancelled {
+                for touch in touches { touchIds.removeValue(forKey: ObjectIdentifier(touch)) }
+                if touchIds.isEmpty { pinching = false; engine.reset() }
+            }
+            return
+        }
         let now = ProcessInfo.processInfo.systemUptime
         for touch in touches {
             let key = ObjectIdentifier(touch)
@@ -253,58 +324,10 @@ final class SoftwareKeyboardField: UITextField, UITextFieldDelegate {
     /// Uluslararası karakterler taşınmaz — host kendi layout'unda çözer,
     /// remote-desktop standardı budur.
     private func emitChar(_ char: Character) {
-        if let (usage, shift) = SoftwareKeyboardField.hidUsage(for: char) {
+        if let (usage, shift) = KeyText.hidUsage(for: char) {
             emitKey(usage, shift: shift)
         }
     }
 
-    static func hidUsage(for char: Character) -> (UInt32, Bool)? {
-        switch char {
-        case "a"..."z":
-            return (0x04 + UInt32(char.asciiValue! - Character("a").asciiValue!), false)
-        case "A"..."Z":
-            return (0x04 + UInt32(char.asciiValue! - Character("A").asciiValue!), true)
-        case "1"..."9":
-            return (0x1E + UInt32(char.asciiValue! - Character("1").asciiValue!), false)
-        case "0": return (0x27, false)
-        case "\n": return (0x28, false)  // return
-        case "\t": return (0x2B, false)  // tab
-        case " ": return (0x2C, false)    // space
-        case "-": return (0x2D, false)
-        case "=": return (0x2E, false)
-        case "[": return (0x2F, false)
-        case "]": return (0x30, false)
-        case "\\": return (0x31, false)
-        case ";": return (0x33, false)
-        case "'": return (0x34, false)
-        case "`": return (0x35, false)
-        case ",": return (0x36, false)
-        case ".": return (0x37, false)
-        case "/": return (0x38, false)
-        // shift'li semboller — US layout
-        case "!": return (0x1E, true)
-        case "@": return (0x1F, true)
-        case "#": return (0x20, true)
-        case "$": return (0x21, true)
-        case "%": return (0x22, true)
-        case "^": return (0x23, true)
-        case "&": return (0x24, true)
-        case "*": return (0x25, true)
-        case "(": return (0x26, true)
-        case ")": return (0x27, true)
-        case "_": return (0x2D, true)
-        case "+": return (0x2E, true)
-        case "{": return (0x2F, true)
-        case "}": return (0x30, true)
-        case "|": return (0x31, true)
-        case ":": return (0x33, true)
-        case "\"": return (0x34, true)
-        case "~": return (0x35, true)
-        case "<": return (0x36, true)
-        case ">": return (0x37, true)
-        case "?": return (0x38, true)
-        default: return nil
-        }
-    }
 }
 #endif
