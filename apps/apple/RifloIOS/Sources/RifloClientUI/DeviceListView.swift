@@ -47,6 +47,25 @@ public struct DeviceListView: View {
                                     }
                                 }
                             }
+
+                            // güvenilen ama şu an ağda görünmeyen cihazlar — keşfedilenler
+                            // yukarıda tek kartla tekilleşir, burada yalnızca çevrimdışı/uzak olanlar
+                            let offlineTrusted = controller.trustedPeers.filter { peer in
+                                !controller.devices.contains(where: { $0.peerId == peer.id })
+                            }
+                            if !offlineTrusted.isEmpty {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    Text("GÜVENİLEN CİHAZLAR")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .tracking(0.6)
+                                        .foregroundStyle(RifloTheme.textTertiary)
+                                    VStack(spacing: 8) {
+                                        ForEach(offlineTrusted) { peer in
+                                            trustedCard(peer)
+                                        }
+                                    }
+                                }
+                            }
                         }
                         .padding(.horizontal, 18)
                         .padding(.bottom, 30)
@@ -116,6 +135,9 @@ public struct DeviceListView: View {
         .onAppear {
             controller.startDiscovery()
             controller.startNetworkMonitoring()
+            // ana liste güvenilen bölümü ve rozetleri bu veriye dayanır —
+            // yalnızca sheet açılışında tazelenirse ilk açılışta hep boş kalırdı
+            controller.refreshTrustedPeers()
         }
     }
 
@@ -285,6 +307,51 @@ public struct DeviceListView: View {
         .buttonStyle(.plain)
         // XCUITest cihazı identifier üzerinden bulur
         .accessibilityIdentifier(device.name)
+    }
+
+    private func trustedCard(_ peer: TrustedPeer) -> some View {
+        Button {
+            // ağda görünmüyorsa iroh relay/holepunch yolu — QR akışıyla aynı
+            let device = DiscoveredDevice(peerId: peer.id, name: peer.name.isEmpty ? "İsimsiz cihaz" : peer.name, ip: "0.0.0.0", port: 0)
+            controller.connect(to: device)
+        } label: {
+            HStack(spacing: 12) {
+                if let preview = SessionPreviewStore.image(peerId: peer.id) {
+                    Image(uiImage: preview)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                        .frame(width: 68, height: 40)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 7)
+                                .strokeBorder(RifloTheme.hairlineStrong, lineWidth: 1)
+                        }
+                } else {
+                    RifloTheme.IconTile(systemName: "desktopcomputer", size: 44)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(peer.name.isEmpty ? "İsimsiz cihaz" : peer.name)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(RifloTheme.textPrimary)
+                    Text(String(peer.id.prefix(16)) + "…")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(RifloTheme.textTertiary)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(RifloTheme.textTertiary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .rifloCard()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("trusted-card-\(peer.id)")
     }
 
     private var wanCard: some View {

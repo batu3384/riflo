@@ -206,6 +206,15 @@ func advertiseOnlyMain() {
                 )
                 print("advertise-only: oturum kabul edildi — sentetik video akışı başlıyor")
                 fflush(stdout)
+                // PIN single-use: oturum kurulduysa pairing tüketildi demektir — yeniden
+                // arm edip dosyayı tazele, yoksa ardışık test koşuları ölü PIN ile fail eder
+                Thread.detachNewThread {
+                    if let freshPin = try? host.beginPairing(ttl: 3600) {
+                        try? freshPin.write(toFile: "/tmp/riflo-test-pin", atomically: true, encoding: .utf8)
+                        print("advertise-only: pairing yeniden arm edildi")
+                        fflush(stdout)
+                    }
+                }
                 Thread.detachNewThread {
                     streamSyntheticVideo(session: session)
                 }

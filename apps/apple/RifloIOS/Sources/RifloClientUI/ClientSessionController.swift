@@ -311,7 +311,12 @@ public final class ClientSessionController: ObservableObject {
         Task.detached {
             do {
                 try client.pair(ip: device.ip, port: device.port, peerId: device.peerId, pin: pin)
-                await MainActor.run { completion(true) }
+                await MainActor.run {
+                    // trust kaydı pairing'de yazılır — liste canlı güncellenmezse
+                    // Güvenilen bölümü ve rozetler ancak yeniden açılışta dolardı
+                    self.refreshTrustedPeers()
+                    completion(true)
+                }
             } catch {
                 print("riflo-ios: pair hatası: \(error)")
                 await MainActor.run { completion(false) }
