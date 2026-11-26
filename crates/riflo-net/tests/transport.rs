@@ -766,6 +766,21 @@ async fn full_session_video_input_cursor_and_telemetry() {
         riflo_protocol::ClipboardMessage::Text("host-clip".to_string())
     );
 
+    let big = vec![7_u8; riflo_protocol::MAX_CLIPBOARD_IMAGE_BYTES + 128];
+    client_session
+        .send_clipboard(&riflo_protocol::ClipboardMessage::ImagePng(big.clone()))
+        .await
+        .expect("send large clipboard image");
+    let host_image = timeout(Duration::from_secs(5), host_clip_rx.recv())
+        .await
+        .expect("large clipboard timeout")
+        .expect("channel open");
+    assert_eq!(
+        host_image,
+        riflo_protocol::ClipboardMessage::ImagePng(big),
+        "png larger than one frame must reassemble"
+    );
+
     let pcm: Vec<i16> = (0..(960 * 2))
         .map(|i| ((i * 37) % 2000 - 1000) as i16)
         .collect();
@@ -884,7 +899,10 @@ async fn pairing_flow_establishes_trust() {
     .expect("pair timeout")
     .expect("pair exchange");
     assert!(accepted.accepted, "correct pin must be accepted");
-    assert_eq!(accepted.host_name, "test-host", "host ismi response'da taşınmalı");
+    assert_eq!(
+        accepted.host_name, "test-host",
+        "host ismi response'da taşınmalı"
+    );
 
     let host_outcome = timeout(Duration::from_secs(5), host_accept)
         .await
@@ -902,8 +920,14 @@ async fn pairing_flow_establishes_trust() {
         .into_iter()
         .find(|rec| rec.public_key == client_identity.public_key())
         .expect("client record");
-    assert_eq!(client_record.metadata.name, "test-client", "client ismi host kaydına yazılmalı");
-    assert!(client_record.metadata.paired_at > 0, "pairing zamanı kaydedilmeli");
+    assert_eq!(
+        client_record.metadata.name, "test-client",
+        "client ismi host kaydına yazılmalı"
+    );
+    assert!(
+        client_record.metadata.paired_at > 0,
+        "pairing zamanı kaydedilmeli"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1046,6 +1070,103 @@ async fn file_transfer_roundtrip_with_integrity() {
     assert_eq!(received.len(), content.len());
     assert_eq!(received, content, "file content must be byte-exact");
 
+    accept_task.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn file_transfer_rejects_chunk_past_declared_size() {
+    use riflo_net::file_accept_loop;
+    use riflo_protocol::file_transfer::{
+        FileTransferMessage, decode_file_message, encode_file_message,
+    };
+
+    let pair = endpoint_pair().await;
+    let dir = std::env::temp_dir().join(format!("riflo-ft-over-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let dest = dir.join("dest.bin");
+    let dest_clone = dest.clone();
+    let offer_callback: riflo_net::OfferCallback = std::sync::Arc::new(move |offer| {
+        assert_eq!(offer.size, 4);
+        let dest = dest_clone.clone();
+        tokio::spawn(async move {
+            assert!(offer.accept(dest).await);
+        });
+    });
+    let host_endpoint = pair.host;
+    let accept_task = tokio::spawn(async move {
+        let conn = host_endpoint.accept().await.expect("accept conn");
+        file_accept_loop(conn, offer_callback, std::sync::Arc::new(|_, _, _, _| {})).await;
+    });
+    let client_conn = timeout(Duration::from_secs(5), pair.client.connect(&pair.host_peer))
+        .await
+        .expect("connect timeout")
+        .expect("connect");
+    let (mut send, mut recv) = client_conn
+        .open_bi_stream(StreamKind::FileTransfer)
+        .await
+        .expect("open file stream");
+    let mut payload = BytesMut::new();
+    encode_file_message(
+        &FileTransferMessage::Offer {
+            transfer_id: 7,
+            name: "x.bin".to_owned(),
+            size: 4,
+        },
+        &mut payload,
+    )
+    .expect("encode offer");
+    write_frame(&mut send, 0x01, 0, &payload)
+        .await
+        .expect("write offer");
+    let mut scratch = Vec::new();
+    let header = timeout(
+        Duration::from_secs(5),
+        read_frame_into(&mut recv, &mut scratch),
+    )
+    .await
+    .expect("accept timeout")
+    .expect("read accept");
+    let response = decode_file_message(header.message_type, &scratch[..header.payload_len])
+        .expect("decode accept");
+    assert!(matches!(
+        response,
+        FileTransferMessage::Accept { transfer_id: 7, .. }
+    ));
+    payload.clear();
+    encode_file_message(
+        &FileTransferMessage::Chunk {
+            transfer_id: 7,
+            offset: 0,
+            data: vec![0xab; 32],
+        },
+        &mut payload,
+    )
+    .expect("encode chunk");
+    write_frame(&mut send, 0x04, 0, &payload)
+        .await
+        .expect("write chunk");
+
+    let mut saw_file = false;
+    let mut len = 0_u64;
+    for _ in 0..40 {
+        if let Ok(meta) = std::fs::metadata(&dest) {
+            saw_file = true;
+            len = meta.len();
+            if len > 4 {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        saw_file,
+        "receiver should create the destination before the chunk"
+    );
+    assert!(
+        len <= 4,
+        "chunk larger than the declared size was written: {len}"
+    );
     accept_task.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1483,14 +1604,17 @@ async fn capabilities_flow_both_directions_and_are_queryable() {
     .expect("capabilities must arrive both ways");
 
     let (client_caps, client_fps, _, _) = host_session.peer_capabilities().expect("client caps");
-    assert_ne!(client_caps & riflo_protocol::CAP_CLIENT, 0, "client role bit");
+    assert_ne!(
+        client_caps & riflo_protocol::CAP_CLIENT,
+        0,
+        "client role bit"
+    );
     assert_eq!(client_fps, 60, "client max fps");
     let (host_caps, host_fps, host_w, _) = client_session.peer_capabilities().expect("host caps");
     assert_ne!(host_caps & riflo_protocol::CAP_HOST, 0, "host role bit");
     assert_eq!(host_fps, 120, "host max fps");
     assert_eq!(host_w, 5120, "host max width");
 }
-
 
 #[tokio::test]
 async fn connection_close_terminates_writes() {
@@ -1499,11 +1623,7 @@ async fn connection_close_terminates_writes() {
     let pair = endpoint_pair().await;
     let accept_host = pair.host.clone();
     let accept_task = tokio::spawn(async move { accept_host.accept().await });
-    let client_conn = pair
-        .client
-        .connect(&pair.host_peer)
-        .await
-        .expect("connect");
+    let client_conn = pair.client.connect(&pair.host_peer).await.expect("connect");
     let host_conn = accept_task.await.expect("accept join").expect("accept");
 
     host_conn.close(2, b"revoked");
@@ -1521,22 +1641,20 @@ async fn connection_close_terminates_writes() {
     assert!(client_result.is_err(), "client write after close must fail");
 }
 
-
 #[tokio::test]
 async fn connection_close_terminates_stream_writes() {
     // stream write close sonrası davranışı — FFI input/video yolu stream kullanıyor
     let pair = endpoint_pair().await;
     let accept_host = pair.host.clone();
     let accept_task = tokio::spawn(async move { accept_host.accept().await });
-    let client_conn = pair
-        .client
-        .connect(&pair.host_peer)
-        .await
-        .expect("connect");
+    let client_conn = pair.client.connect(&pair.host_peer).await.expect("connect");
     let host_conn = accept_task.await.expect("accept join").expect("accept");
 
     // stream aç — input kanalı kalıbı
-    let (mut client_send, _recv) = client_conn.open_bi_stream(StreamKind::Input).await.expect("open bi");
+    let (mut client_send, _recv) = client_conn
+        .open_bi_stream(StreamKind::Input)
+        .await
+        .expect("open bi");
 
     host_conn.close(2, b"revoked");
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1546,7 +1664,6 @@ async fn connection_close_terminates_stream_writes() {
     assert!(write_result.is_err(), "stream write after close must fail");
 }
 
-
 #[tokio::test]
 async fn connection_close_via_clone_terminates_original() {
     // FFI revoke yolu clone üzerinden close ediyor — clone'lar aynı QUIC
@@ -1554,11 +1671,7 @@ async fn connection_close_via_clone_terminates_original() {
     let pair = endpoint_pair().await;
     let accept_host = pair.host.clone();
     let accept_task = tokio::spawn(async move { accept_host.accept().await });
-    let client_conn = pair
-        .client
-        .connect(&pair.host_peer)
-        .await
-        .expect("connect");
+    let client_conn = pair.client.connect(&pair.host_peer).await.expect("connect");
     let host_conn = accept_task.await.expect("accept join").expect("accept");
 
     let clone = host_conn.clone();
@@ -1567,10 +1680,12 @@ async fn connection_close_via_clone_terminates_original() {
 
     let result = host_conn.send_datagram(bytes::Bytes::from_static(b"x"));
     eprintln!("original write after clone-close: ok={}", result.is_ok());
-    assert!(result.is_err(), "clone close must terminate original handle too");
+    assert!(
+        result.is_err(),
+        "clone close must terminate original handle too"
+    );
     let _ = client_conn;
 }
-
 
 #[tokio::test]
 async fn connection_survives_network_change_notification() {
@@ -1582,15 +1697,13 @@ async fn connection_survives_network_change_notification() {
     let pair = endpoint_pair().await;
     let accept_host = pair.host.clone();
     let accept_task = tokio::spawn(async move { accept_host.accept().await });
-    let client_conn = pair
-        .client
-        .connect(&pair.host_peer)
-        .await
-        .expect("connect");
+    let client_conn = pair.client.connect(&pair.host_peer).await.expect("connect");
     let host_conn = accept_task.await.expect("accept join").expect("accept");
 
     // veri akışı öncesi canlılık
-    client_conn.send_datagram(bytes::Bytes::from_static(b"pre")).expect("pre send");
+    client_conn
+        .send_datagram(bytes::Bytes::from_static(b"pre"))
+        .expect("pre send");
 
     // ağ değişimi bildirimi — iroh path'leri yeniden değerlendirir
     pair.client.network_change_notify().await;
@@ -1598,15 +1711,23 @@ async fn connection_survives_network_change_notification() {
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     // connection hâlâ açık ve veri akıyor olmalı
-    assert!(!client_conn.is_closed(), "network_change connection'ı öldürmemeli");
+    assert!(
+        !client_conn.is_closed(),
+        "network_change connection'ı öldürmemeli"
+    );
     assert!(!host_conn.is_closed(), "host tarafı da açık kalmalı");
-    client_conn.send_datagram(bytes::Bytes::from_static(b"post")).expect("post send");
+    client_conn
+        .send_datagram(bytes::Bytes::from_static(b"post"))
+        .expect("post send");
     let received = timeout(Duration::from_secs(2), host_conn.read_datagram())
         .await
         .expect("read timeout")
         .expect("read datagram");
     // pre+post datagramlardan biri gelmeli — akış sürüyor
-    assert!(received.as_ref() == b"pre" || received.as_ref() == b"post", "veri akışı sürmeli");
+    assert!(
+        received.as_ref() == b"pre" || received.as_ref() == b"post",
+        "veri akışı sürmeli"
+    );
 }
 
 /// P4-22 temel taşı: tek host endpoint'i eşzamanlı iki client oturumunu taşıyabilmeli.
@@ -1622,7 +1743,9 @@ async fn host_serves_two_concurrent_client_sessions() {
     let mut clients = Vec::new();
     for _ in 0..2 {
         let identity = DeviceIdentity::generate().expect("client identity");
-        host_peers.trust(identity.public_key()).expect("trust client");
+        host_peers
+            .trust(identity.public_key())
+            .expect("trust client");
         clients.push(identity);
     }
     let host_policy: Arc<dyn TrustPolicy> = host_peers;
@@ -1646,7 +1769,9 @@ async fn host_serves_two_concurrent_client_sessions() {
     let mut client_endpoints = Vec::new();
     for identity in clients {
         let client_peers = Arc::new(TrustedPeers::new());
-        client_peers.trust(host_identity.public_key()).expect("trust host");
+        client_peers
+            .trust(host_identity.public_key())
+            .expect("trust host");
         let client_policy: Arc<dyn TrustPolicy> = client_peers;
         let client = RifloEndpoint::bind(
             EndpointConfig::new(identity, NetworkMode::LanOnly, client_policy)
@@ -1696,7 +1821,10 @@ async fn host_serves_two_concurrent_client_sessions() {
                 .await
                 .expect("fragment timeout")
                 .expect("channel open");
-            if let Some(slot) = receiver.process_datagram(&datagram, 1_000_000).expect("process") {
+            if let Some(slot) = receiver
+                .process_datagram(&datagram, 1_000_000)
+                .expect("process")
+            {
                 completed = Some(slot);
             }
         }
