@@ -106,6 +106,18 @@ struct DeviceCenterView: View {
                     }
                 }
             }
+            // -uitest-autoapprove: onay çözümleme zincirini (resolveApproval(true) →
+            // oturum açılır → frame akışı) koordinat tıklaması olmadan doğrular
+            if CommandLine.arguments.contains("-uitest-autoapprove") {
+                Task { @MainActor in
+                    while true {
+                        try? await Task.sleep(for: .milliseconds(500))
+                        if appState.pendingApproval != nil {
+                            appState.resolveApproval(approved: true)
+                        }
+                    }
+                }
+            }
             #endif
         }
         .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
