@@ -44,3 +44,4 @@
 - iOS Info.plist anahtarları `project.yml` › `info.properties` içinde tutulur; xcodegen `Support/Info.plist`'i her üretimde yeniden yazar (elle eklenen anahtar kaybolur).
 - iOS TestFlight: `scripts/testflight-ios.sh` (yalnızca .ipa → `dist/ios/Riflo.ipa`), `scripts/testflight-ios.sh upload` (App Store Connect'e yükler). Build numarası zaman damgası.
 - Xcode arayüzü betikleri kısıtlı PATH ile çalıştırır; `Support/build-rust.sh` `~/.cargo/bin`'i kendisi ekler. GUI ortamını taklit: `env -i HOME="$HOME" PATH=/usr/bin:/bin xcodebuild …`
+- Uzaktan eşleşme testi: `.build/debug/Riflo -uitest-remotepair` (harness'la yalnızca kimlik + kodla, IP'siz/relay yolu).

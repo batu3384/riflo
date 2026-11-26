@@ -188,7 +188,12 @@ public final class DeviceDirectory {
         let target = device.connectTarget
         do {
             try await Task.detached(priority: .userInitiated) {
-                try client.pair(ip: target.ip, port: target.port, peerId: target.peerId, pin: pin)
+                do {
+                    try client.pair(ip: target.ip, port: target.port, peerId: target.peerId, pin: pin)
+                } catch where target.ip != "0.0.0.0" && !Self.isWrongCode(error) {
+                    // yerel adres (QR'dan) bu ağdan erişilemiyor: internet yolu
+                    try client.pair(ip: "0.0.0.0", port: 0, peerId: target.peerId, pin: pin)
+                }
             }.value
         } catch {
             throw PairError.rejected(Self.pairMessage(error))
@@ -214,10 +219,15 @@ public final class DeviceDirectory {
         return self.device(id: id) ?? device
     }
 
-    private static func pairMessage(_ error: Error) -> String {
+    nonisolated static func isWrongCode(_ error: Error) -> Bool {
         let text = "\(error)".lowercased()
         // yanlış kodda host bağlantıyı kapatır: kullanıcıya "kapatıldı" değil sebebi söylenir
-        if text.contains("pin") || text.contains("reject") || text.contains("auth") || text.contains("closed") || text.contains("kapat") {
+        return text.contains("pin") || text.contains("reject") || text.contains("auth") || text.contains("closed") || text.contains("kapat")
+    }
+
+    private static func pairMessage(_ error: Error) -> String {
+        let text = "\(error)".lowercased()
+        if isWrongCode(error) {
             return "Kod yanlış veya süresi dolmuş. Karşı cihazdaki güncel kodu girin."
         }
         if text.contains("timeout") || text.contains("unreachable") || text.contains("connect") {
@@ -251,6 +261,17 @@ public final class DeviceDirectory {
         sessions[device.id] = session
         session.start()
         return session
+    }
+
+    /// Başka ağdaki cihazla kimlik + ekrandaki kodla eşleşip bağlanır.
+    public func pairRemote(peerId: String, pin: String) async throws -> RemoteSession? {
+        let id = peerId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let device = self.device(id: id) ?? Device(
+            id: id, name: "", platform: .unknown, lanAddress: nil,
+            isPaired: false, pairedAt: nil, lastUsed: nil, canWake: false
+        )
+        try await pair(device, pin: pin)
+        return connect(self.device(id: id) ?? device)
     }
 
     /// Kimliği bilinen ama listede olmayan cihaz (ör. internetten kimlikle bağlanma).

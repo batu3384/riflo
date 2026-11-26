@@ -47,6 +47,7 @@ struct RemoteCanvas: UIViewRepresentable {
     let session: RemoteSession
     var keyboardVisible: Bool
     var zoomResetToken = 0
+    var directTouch = true
 
     func makeUIView(context: Context) -> TouchCaptureView {
         let view = TouchCaptureView()
@@ -54,9 +55,25 @@ struct RemoteCanvas: UIViewRepresentable {
         view.backgroundColor = .black
         view.attachRenderer(session.renderer)
         var translator = GestureTranslator()
-        view.onOutputs = { [weak session] outputs in
-            let events = outputs.flatMap { translator.events(for: $0) }
+        let haptic = UIImpactFeedbackGenerator(style: .light)
+        view.onOutputs = { [weak session, weak view] outputs in
+            // doğrudan dokunmada tek parmak jestlerini dokunma işleyicisi yönetir;
+            // motordan yalnızca iki parmak (kaydırma, sağ tık) kullanılır
+            let direct = view?.directTouch == true
+            let filtered = outputs.filter { output in
+                guard direct else { return true }
+                switch output {
+                case .scroll, .click(2), .doubleClick(2): return true
+                default: return false
+                }
+            }
+            if filtered.contains(where: { if case .click = $0 { true } else { false } }) { haptic.impactOccurred() }
+            let events = filtered.flatMap { translator.events(for: $0) }
             if !events.isEmpty { session?.send(events) }
+        }
+        view.onDirect = { [weak session] events, click in
+            if click { haptic.impactOccurred() }
+            session?.send(events)
         }
         view.onKey = { [weak session] usage, down in
             session?.send(.key(usageId: usage, down: down))
@@ -65,6 +82,7 @@ struct RemoteCanvas: UIViewRepresentable {
     }
 
     func updateUIView(_ view: TouchCaptureView, context: Context) {
+        view.directTouch = directTouch
         if view.zoomResetToken != zoomResetToken {
             view.zoomResetToken = zoomResetToken
             view.resetZoom()
@@ -89,6 +107,61 @@ final class TouchCaptureView: UIView {
     /// karakterler delegate üzerinden HID key event'lerine çevrilir
     private(set) var keyboardField: SoftwareKeyboardField?
     var zoomResetToken = 0
+    var directTouch = true
+    var onDirect: ([InputEvent], Bool) -> Void = { _, _ in }
+    private var directStart: (id: ObjectIdentifier, point: CGPoint, time: TimeInterval)?
+    private var directDragging = false
+
+    /// Görünüm noktası → uzak ekran (0…65535), letterbox'a göre.
+    private func remotePoint(_ point: CGPoint) -> InputEvent? {
+        let fit = MetalRenderer.fittedRect(video: renderer?.videoSize ?? .zero, in: bounds.size)
+        guard fit.width > 0, fit.height > 0 else { return nil }
+        let nx = min(max((point.x - fit.minX) / fit.width, 0), 1)
+        let ny = min(max((point.y - fit.minY) / fit.height, 0), 1)
+        return .mouseMoveAbsolute(x: Int32(nx * 65535), y: Int32(ny * 65535))
+    }
+
+    /// Doğrudan dokunma: dokun = o noktaya tık, sürükle = basılı sürükleme.
+    /// İkinci parmak gelince iptal edilir ve jest motoru (kaydırma/sağ tık) devralır.
+    private func handleDirect(_ touches: Set<UITouch>, phase: TouchSample.Phase, totalTouches: Int) {
+        guard directTouch else { return }
+        if totalTouches > 1 {
+            if directDragging { onDirect([.mouseButton(button: 0, down: false)], false) }
+            directStart = nil
+            directDragging = false
+            return
+        }
+        guard let touch = touches.first else { return }
+        let point = touch.location(in: self)
+        switch phase {
+        case .began:
+            directStart = (ObjectIdentifier(touch), point, touch.timestamp)
+            directDragging = false
+            if let move = remotePoint(point) { onDirect([move], false) }
+        case .moved:
+            guard let start = directStart, start.id == ObjectIdentifier(touch), let move = remotePoint(point) else { return }
+            if !directDragging, hypot(point.x - start.point.x, point.y - start.point.y) > 10 {
+                directDragging = true
+                onDirect([.mouseButton(button: 0, down: true), move], false)
+            } else if directDragging {
+                onDirect([move], false)
+            }
+        case .ended:
+            guard let start = directStart, start.id == ObjectIdentifier(touch) else { return }
+            if directDragging {
+                onDirect([.mouseButton(button: 0, down: false)], false)
+            } else if let move = remotePoint(point) {
+                onDirect([move, .mouseButton(button: 0, down: true), .mouseButton(button: 0, down: false)], true)
+            }
+            directStart = nil
+            directDragging = false
+        case .cancelled:
+            if directDragging { onDirect([.mouseButton(button: 0, down: false)], false) }
+            directStart = nil
+            directDragging = false
+        }
+    }
+
     /// İki parmak kıstırma: yakınlaştırma + kaydırma. Bu sırada jest motoru susar;
     /// yoksa kıstırma uzak tarafa kaydırma olarak giderdi.
     private var pinching = false
@@ -187,21 +260,21 @@ final class TouchCaptureView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        forward(touches, phase: .began)
+        forward(touches, phase: .began, event: event)
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        forward(touches, phase: .moved)
+        forward(touches, phase: .moved, event: event)
         scheduleLongPressCheck()
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        forward(touches, phase: .ended)
+        forward(touches, phase: .ended, event: event)
         longPressTimer?.invalidate()
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        forward(touches, phase: .cancelled)
+        forward(touches, phase: .cancelled, event: event)
         longPressTimer?.invalidate()
     }
 
@@ -230,7 +303,7 @@ final class TouchCaptureView: UIView {
         if !handled { super.pressesEnded(presses, with: event) }
     }
 
-    private func forward(_ touches: Set<UITouch>, phase: TouchSample.Phase) {
+    private func forward(_ touches: Set<UITouch>, phase: TouchSample.Phase, event: UIEvent?) {
         if pinching {
             // tüm parmaklar kalkınca jest motoru temiz başlar
             if phase == .ended || phase == .cancelled {
@@ -240,6 +313,8 @@ final class TouchCaptureView: UIView {
             return
         }
         let now = ProcessInfo.processInfo.systemUptime
+        // bu olaydaki tüm parmaklar (biten dahil): 1'den fazlaysa iki parmak jesti
+        handleDirect(touches, phase: phase, totalTouches: event?.allTouches?.count ?? touches.count)
         for touch in touches {
             let key = ObjectIdentifier(touch)
             if phase == .began, touchIds[key] == nil {

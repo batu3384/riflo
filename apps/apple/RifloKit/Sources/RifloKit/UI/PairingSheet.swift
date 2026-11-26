@@ -149,46 +149,90 @@ struct CodeField: View {
     }
 }
 
-/// Ağda görünmeyen (ör. internetteki) bir cihaza kimliğiyle bağlanma.
+/// Başka ağdaki (internet) bir cihaza bağlanma: kimlik + ilk seferde eşleştirme kodu.
 struct ConnectByIdSheet: View {
-    let onConnect: (String) -> Void
+    let directory: DeviceDirectory
+    let onOpen: (RemoteSession) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var peerId = ""
+    @State private var code = ""
+    @State private var working = false
+    @State private var error: String?
+    @FocusState private var codeFocused: Bool
 
-    private var valid: Bool {
-        let trimmed = peerId.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.count == 64 && trimmed.allSatisfy(\.isHexDigit)
-    }
+    private var trimmedId: String { peerId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+    private var validId: Bool { trimmedId.count == 64 && trimmedId.allSatisfy(\.isHexDigit) }
+    private var alreadyPaired: Bool { directory.device(id: trimmedId)?.isPaired == true }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("Kimlikle bağlan").font(.title2.weight(.semibold))
-            Text("Cihaz aynı ağda değilse, o cihazda Bu Mac › Cihaz kimliği'nde görünen 64 karakterlik kimliği yapıştırın. Cihazla önceden eşleşmiş olmanız gerekir.")
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                Image(systemName: "globe")
+                    .font(.title2)
+                    .foregroundStyle(Riflo.brand)
+                    .frame(width: 44, height: 44)
+                    .glassEffect(.regular, in: .circle)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Uzaktaki cihaza bağlan").font(.system(.title2, design: .rounded).weight(.bold))
+                    Text("Farklı ağdaki cihazlar için — uçtan uca şifreli").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Text("Karşı Mac'te Riflo › Bu Mac'te görünen cihaz kimliğini yapıştırın. İlk bağlantıda orada \"Eşleştirme kodu göster\"e basıp kodu da girin; sonraki bağlantılarda kod gerekmez.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            TextField("Cihaz kimliği", text: $peerId, axis: .vertical)
-                .font(.system(.body, design: .monospaced))
+            TextField("Cihaz kimliği (64 karakter)", text: $peerId, axis: .vertical)
+                .font(.system(.callout, design: .monospaced))
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(2...3)
                 #if os(iOS)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 #endif
+            if validId && !alreadyPaired {
+                Text("Eşleştirme kodu").font(.callout.weight(.semibold))
+                CodeField(code: $code, focused: $codeFocused, disabled: working)
+            }
+            if let error {
+                Label(error, systemImage: "exclamationmark.circle.fill")
+                    .font(.callout).foregroundStyle(Riflo.danger)
+            }
             HStack {
                 Spacer()
-                Button("Vazgeç", role: .cancel) { dismiss() }
-                    .buttonStyle(.glass)
-                Button("Bağlan") { onConnect(peerId) }
-                    .buttonStyle(.glassProminent)
-                    .disabled(!valid)
-                    .keyboardShortcut(.defaultAction)
+                Button("Vazgeç", role: .cancel) { dismiss() }.buttonStyle(.glass)
+                Button {
+                    submit()
+                } label: {
+                    if working { ProgressView().controlSize(.small) } else { Text(alreadyPaired ? "Bağlan" : "Eşleş ve bağlan") }
+                }
+                .buttonStyle(.glassProminent)
+                .disabled(!validId || working || (!alreadyPaired && code.count != 6))
+                .keyboardShortcut(.defaultAction)
+                .accessibilityIdentifier("riflo-remote-connect")
             }
         }
         .padding(26)
         #if os(macOS)
-        .frame(width: 460)
+        .frame(width: 480)
         #endif
-        .presentationDetents([.medium])
+        .presentationDetents([.large])
+    }
+
+    private func submit() {
+        if alreadyPaired {
+            if let session = directory.connect(peerId: trimmedId) { onOpen(session) }
+            return
+        }
+        working = true
+        error = nil
+        Task {
+            do {
+                if let session = try await directory.pairRemote(peerId: trimmedId, pin: code) { onOpen(session) }
+            } catch {
+                self.error = error.localizedDescription
+                code = ""
+            }
+            working = false
+        }
     }
 }

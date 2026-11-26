@@ -31,6 +31,14 @@ public final class Preferences {
     public var sharingEnabled: Bool {
         didSet { defaults.set(sharingEnabled, forKey: Keys.sharingEnabled) }
     }
+    /// Uzaktan erişim açıkken Mac boşta uyumaz (internetten erişim için gerekli).
+    public var preventSleep: Bool {
+        didSet { defaults.set(preventSleep, forKey: Keys.preventSleep) }
+    }
+    /// iOS işaretçi modu: true = dokunduğun yere tıkla, false = trackpad.
+    public var directTouch: Bool {
+        didSet { defaults.set(directTouch, forKey: Keys.directTouch) }
+    }
     /// Pano senkronu (iki yönlü metin).
     public var clipboardSync: Bool {
         didSet { defaults.set(clipboardSync, forKey: Keys.clipboardSync) }
@@ -43,6 +51,8 @@ public final class Preferences {
         static let storePreviews = "riflo.storeSessionPreviews"
         static let sharingEnabled = "riflo.sharingEnabled"
         static let clipboardSync = "riflo.clipboardSync"
+        static let preventSleep = "riflo.preventSleep"
+        static let directTouch = "riflo.directTouch"
     }
 
     private init() {
@@ -52,5 +62,7 @@ public final class Preferences {
         storePreviews = defaults.object(forKey: Keys.storePreviews) as? Bool ?? true
         sharingEnabled = defaults.bool(forKey: Keys.sharingEnabled)
         clipboardSync = defaults.object(forKey: Keys.clipboardSync) as? Bool ?? true
+        preventSleep = defaults.object(forKey: Keys.preventSleep) as? Bool ?? true
+        directTouch = defaults.object(forKey: Keys.directTouch) as? Bool ?? true
     }
 }

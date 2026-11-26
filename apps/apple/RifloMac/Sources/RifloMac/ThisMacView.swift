@@ -17,6 +17,7 @@ struct ThisMacView: View {
                 hero
                 if host.running && !host.permissionsReady { permissions }
                 if host.running { pairing }
+                if host.running { remoteAccess }
                 if host.running && !host.clients.isEmpty { clients }
                 options
             }
@@ -122,6 +123,41 @@ struct ThisMacView: View {
         }
     }
 
+    /// Başka ağdan bağlanma: cihaz kimliği + (ilk sefer) eşleştirme kodu.
+    private var remoteAccess: some View {
+        card("Başka ağdan bağlanma", subtitle: preferences.lanOnly
+             ? "Kapalı — Ayarlar'da \"Yalnızca yerel ağ\" açık. İnternet üzerinden bağlantı kurulmaz."
+             : "İnternet üzerinden uçtan uca şifreli bağlantı. Doğrudan bağlantı kurulamazsa şifreli röle kullanılır; röle içeriği göremez.") {
+            if !preferences.lanOnly {
+                HStack(alignment: .top, spacing: 14) {
+                    Image(systemName: "globe")
+                        .font(.title2)
+                        .foregroundStyle(Riflo.brand)
+                        .frame(width: 40, height: 40)
+                        .glassEffect(.regular, in: .circle)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Diğer cihazda: Riflo › Uzaktaki cihaza bağlan › bu kimliği yapıştırın. Daha önce eşleşmediyseniz yukarıdaki kodu da girin.")
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack {
+                            Text(host.peerId)
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1).truncationMode(.middle)
+                                .textSelection(.enabled)
+                            Button(copied ? "Kopyalandı" : "Kimliği kopyala") {
+                                NSPasteboard.general.clearContents()
+                                NSPasteboard.general.setString(host.peerId, forType: .string)
+                                copied = true
+                            }
+                            .buttonStyle(.glass)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private var clients: some View {
         card("Bu Mac'e bağlanabilen cihazlar", subtitle: nil) {
             ForEach(host.clients) { peer in
@@ -152,6 +188,10 @@ struct ThisMacView: View {
                 .onChange(of: preferences.requireApproval) { host.applyApprovalPolicy() }
             Divider()
             SwitchRow(title: "Bağlantı bitince ekranı kilitle", detail: nil, isOn: $preferences.lockOnSessionEnd)
+            Divider()
+            SwitchRow(title: "Mac'i uyanık tut", detail: "Uzaktan erişim açıkken Mac boşta uyumaz; internetten bağlanabilmek için gerekli. Ekran yine kapanır.",
+                      isOn: $preferences.preventSleep)
+                .onChange(of: preferences.preventSleep) { host.updateSleepAssertion() }
             Divider()
             HStack {
                 VStack(alignment: .leading, spacing: 2) {

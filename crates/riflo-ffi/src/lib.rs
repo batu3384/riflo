@@ -977,9 +977,17 @@ pub unsafe extern "C" fn riflo_client_pair(
     let Ok(peer) = peer_text.parse::<PeerId>() else {
         return -2;
     };
-    let addr = SocketAddr::new(ip, host_port);
-    let Ok(discovered) = riflo_net::DiscoveredPeer::lan(peer, vec![addr]) else {
-        return -2;
+    // 0.0.0.0 / port 0: cihaz aynı ağda değil — kimlikle relay + delik açma yolu.
+    // Güvenlik aynı: QUIC el sıkışması cihaz anahtarlarıyla, eşleşme host'un ekranda
+    // gösterdiği tek kullanımlık 2 dk'lık kodla; her kod tek denemede tükenir.
+    let discovered = if ip.is_unspecified() || host_port == 0 {
+        riflo_net::DiscoveredPeer::remote(peer)
+    } else {
+        let addr = SocketAddr::new(ip, host_port);
+        let Ok(discovered) = riflo_net::DiscoveredPeer::lan(peer, vec![addr]) else {
+            return -2;
+        };
+        discovered
     };
     let accepted = runtime().block_on(async {
         let client_ref = unsafe { &*client };

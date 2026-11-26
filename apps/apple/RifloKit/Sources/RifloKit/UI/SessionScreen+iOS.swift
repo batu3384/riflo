@@ -15,6 +15,8 @@ public struct SessionScreen: View {
     @State private var importing = false
     @State private var typing = false
     @State private var zoomReset = 0
+    @Bindable private var preferences = Preferences.shared
+    @State private var hint: String?
 
     public init(session: RemoteSession, onClose: @escaping () -> Void) {
         self.session = session
@@ -24,7 +26,7 @@ public struct SessionScreen: View {
     public var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            RemoteCanvas(session: session, keyboardVisible: keyboard, zoomResetToken: zoomReset)
+            RemoteCanvas(session: session, keyboardVisible: keyboard, zoomResetToken: zoomReset, directTouch: preferences.directTouch)
                 .ignoresSafeArea()
                 .accessibilityIdentifier("riflo-session-surface")
             RemoteCursorOverlay(session: session)
@@ -37,6 +39,17 @@ public struct SessionScreen: View {
         }
         .overlay(alignment: .bottom) {
             VStack(spacing: 10) {
+                if let hint {
+                    Text(hint)
+                        .font(.callout.weight(.medium))
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .glassEffect(.regular, in: .capsule)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        .task(id: hint) {
+                            try? await Task.sleep(for: .seconds(2))
+                            withAnimation { self.hint = nil }
+                        }
+                }
                 TransferToast(session: session)
                 if keyboard { KeyBar(session: session) }
             }
@@ -90,6 +103,13 @@ public struct SessionScreen: View {
                             .frame(width: 40, height: 40)
                             .glassEffect(.regular.interactive(), in: .circle)
                         round("arrow.down.right.and.arrow.up.left", label: "Ekrana sığdır") { zoomReset += 1 }
+                        round(preferences.directTouch ? "hand.tap" : "rectangle.and.hand.point.up.left",
+                              label: preferences.directTouch ? "Dokunmatik mod (trackpad'e geç)" : "Trackpad modu (dokunmatiğe geç)",
+                              active: true) {
+                            preferences.directTouch.toggle()
+                            hint = preferences.directTouch ? "Dokunmatik: dokunduğunuz yere tıklanır" : "Trackpad: parmağınızla imleci kaydırın"
+                        }
+                        .accessibilityIdentifier("riflo-pointer-mode")
                         SessionOptionsMenu(session: session)
                             .font(.body)
                             .frame(width: 40, height: 40)

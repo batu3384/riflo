@@ -2,6 +2,7 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import IOKit.pwr_mgt
 import Observation
 import RifloCore
 import RifloKit
@@ -43,6 +44,7 @@ final class HostService {
     private var pollTask: Task<Void, Never>?
     private var pairingTask: Task<Void, Never>?
     private let preferences = Preferences.shared
+    private var sleepAssertion: IOPMAssertionID = 0
     var onPrompt: () -> Void = {}
 
     var permissionsReady: Bool { screenRecordingGranted && accessibilityGranted }
@@ -79,6 +81,7 @@ final class HostService {
             peerId = host.peerId
             running = true
             error = nil
+            updateSleepAssertion()
             applyApprovalPolicy()
             refreshClients()
         } catch {
@@ -92,8 +95,25 @@ final class HostService {
         controller?.stop()
         controller = nil
         running = false
+        updateSleepAssertion()
         activeSessions = 0
         pendingApproval = nil
+    }
+
+    // MARK: Uyku
+
+    /// Uzaktan erişim açıkken Mac boşta uykuya geçmesin: uyuyan Mac'e internetten
+    /// ulaşılamaz. Ekranın kapanmasına izin verilir (enerji ve gizlilik).
+    func updateSleepAssertion() {
+        let want = running && preferences.preventSleep
+        if want, sleepAssertion == 0 {
+            IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleSystemSleep as CFString,
+                                        IOPMAssertionLevel(kIOPMAssertionLevelOn),
+                                        "Riflo uzaktan erişim açık" as CFString, &sleepAssertion)
+        } else if !want, sleepAssertion != 0 {
+            IOPMAssertionRelease(sleepAssertion)
+            sleepAssertion = 0
+        }
     }
 
     // MARK: Onay

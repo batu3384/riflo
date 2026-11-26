@@ -89,9 +89,9 @@ public struct LibraryView: View {
                 Button {
                     connectById = true
                 } label: {
-                    Label("Kimlikle bağlan", systemImage: "link")
+                    Label("Uzaktaki cihaza bağlan", systemImage: "globe")
                 }
-                .help("Ağda görünmeyen bir cihaza kimliğiyle bağlan")
+                .help("Farklı ağdaki bir cihaza kimliğiyle bağlan")
             }
         }
         .sheet(item: $pairing) { device in
@@ -101,9 +101,9 @@ public struct LibraryView: View {
             }
         }
         .sheet(isPresented: $connectById) {
-            ConnectByIdSheet { peerId in
+            ConnectByIdSheet(directory: directory) { session in
                 connectById = false
-                if let session = directory.connect(peerId: peerId) { onOpen(session) }
+                onOpen(session)
             }
         }
     }

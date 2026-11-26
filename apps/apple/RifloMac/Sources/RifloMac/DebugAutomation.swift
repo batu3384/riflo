@@ -50,6 +50,19 @@ enum DebugAutomation {
                 }
             }
         }
+        // -uitest-remotepair: harness'la yalnızca kimlik + kodla (internet yolu) eşleşip bağlanır
+        if arguments.contains("-uitest-remotepair") {
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                guard let id = try? String(contentsOfFile: "/tmp/riflo-test-peer", encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+                      let pin = try? String(contentsOfFile: "/tmp/riflo-test-pin", encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+                do {
+                    if let session = try await directory.pairRemote(peerId: id, pin: pin) { open(session) }
+                } catch {
+                    FileHandle.standardError.write(Data("remotepair hatası: \(error)\n".utf8))
+                }
+            }
+        }
         // -uitest-badconnect: erişilemeyen cihaza bağlanma hata akışı
         if arguments.contains("-uitest-badconnect") {
             Task {

@@ -61,6 +61,12 @@ public struct SessionWindowView: View {
             HStack(spacing: 14) {
                 Image(systemName: session.device.symbol).foregroundStyle(.secondary)
                 Text(session.device.displayName).font(.callout.weight(.semibold))
+                if !session.device.isOnline {
+                    Label("İnternet", systemImage: "globe")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Riflo.cyan)
+                        .help("Farklı ağ üzerinden uçtan uca şifreli bağlantı")
+                }
                 SessionStatsLabel(session: session)
                 if session.receivingAudio && !session.audioMuted {
                     Image(systemName: "speaker.wave.2.fill")
@@ -77,6 +83,12 @@ public struct SessionWindowView: View {
                 SessionOptionsMenu(session: session)
                     .menuIndicator(.hidden)
                     .fixedSize()
+                Button {
+                    NSApp.keyWindow?.toggleFullScreen(nil)
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                }
+                .help("Tam ekran (⌃⌘F)")
                 Button(role: .destructive, action: onClose) {
                     Image(systemName: "xmark")
                 }
