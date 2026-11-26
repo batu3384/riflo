@@ -52,6 +52,7 @@ public struct DeviceListView: View {
                         .padding(.bottom, 30)
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 .background(RifloTheme.canvas.ignoresSafeArea())
             .alert("Eşleştirme PIN'i", isPresented: Binding(
                 get: { pinTarget != nil },
