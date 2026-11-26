@@ -291,9 +291,7 @@ pub async fn receive_file(
     {
         write_message(send, &FileTransferMessage::Reject { transfer_id }).await?;
         let _ = send.finish();
-        return Err(NetError::InvalidConfig(
-            "yetersiz disk alanı".to_string(),
-        ));
+        return Err(NetError::InvalidConfig("yetersiz disk alanı".to_string()));
     }
 
     // resume desteği: hedef varsa mevcut boyuttan devam
@@ -364,11 +362,19 @@ pub async fn receive_file(
                 if offset != received {
                     return Err(NetError::StreamOpen("chunk offset mismatch".to_string()));
                 }
+                let next = received
+                    .checked_add(data.len() as u64)
+                    .ok_or_else(|| NetError::StreamOpen("chunk offset overflow".to_string()))?;
+                if next > size {
+                    return Err(NetError::StreamOpen(
+                        "chunk exceeds declared file size".to_string(),
+                    ));
+                }
                 file.write_all(&data)
                     .await
                     .map_err(|err| NetError::StreamWrite(err.to_string()))?;
                 hasher.update(&data);
-                received += data.len() as u64;
+                received = next;
                 if received - last_reported >= 512 * 1024 || received == size {
                     last_reported = received;
                     progress_callback(transfer_id, received, size, 0);
@@ -378,6 +384,12 @@ pub async fn receive_file(
                 transfer_id: id,
                 sha256,
             } if id == transfer_id => {
+                if received != size {
+                    progress_callback(transfer_id, received, size, -1);
+                    return Err(NetError::StreamOpen(
+                        "received byte count does not match declared size".to_string(),
+                    ));
+                }
                 let digest: [u8; 32] = hasher.finalize().into();
                 file.flush()
                     .await
@@ -455,4 +467,3 @@ fn disk_space_available(dir: &std::path::Path, needed: u64) -> bool {
 fn disk_space_available(_dir: &std::path::Path, _needed: u64) -> bool {
     true
 }
-
