@@ -124,15 +124,24 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
         let control = Arc::clone(&state.encoder_control);
         let capture_stop = Arc::clone(&state.stop);
         std::thread::spawn(move || {
-            let config = riflo_host_win::CaptureLoopConfig {
-                output_index: 0,
-                initial_bitrate: INITIAL_BITRATE,
-                initial_fps: INITIAL_FPS,
-            };
-            if let Err(err) =
-                riflo_host_win::run_capture_loop(media, control, config, capture_stop)
-            {
-                eprintln!("capture döngüsü bitti: {err}");
+            // supervisor: DXGI/MFT kurulumu geçici olarak başarısız olabilir (GPU
+            // yeniden yapılanması, oturum geçişi) — pipeline ölümcül hata sonrası
+            // yeniden kurulur, yoksa ilk hatada video kalıcı olarak ölürdü
+            while !capture_stop.load(Ordering::Relaxed) {
+                let config = riflo_host_win::CaptureLoopConfig {
+                    output_index: 0,
+                    initial_bitrate: INITIAL_BITRATE,
+                    initial_fps: INITIAL_FPS,
+                };
+                if let Err(err) = riflo_host_win::run_capture_loop(
+                    Arc::clone(&media),
+                    Arc::clone(&control),
+                    config,
+                    Arc::clone(&capture_stop),
+                ) {
+                    eprintln!("capture döngüsü bitti, yeniden kuruluyor: {err}");
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
             }
         });
     }
