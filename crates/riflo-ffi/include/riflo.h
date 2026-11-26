@@ -210,6 +210,9 @@ int32_t riflo_session_send_mouse_button(RifloSession* session, uint8_t button, b
 int32_t riflo_session_send_scroll(RifloSession* session, int16_t dx, int16_t dy);
 int32_t riflo_session_request_keyframe(RifloSession* session);
 int32_t riflo_session_send_clipboard_text(RifloSession* session, const char* text);
+typedef void (*RifloChatCallback)(void* user_data, const char* text);
+int32_t riflo_session_set_chat_callback(RifloSession* session, RifloChatCallback callback, void* user_data);
+int32_t riflo_session_send_chat(RifloSession* session, const char* text);
 int32_t riflo_session_send_audio_pcm(RifloSession* session, const int16_t* pcm, uintptr_t samples);
 
 /* Yerel yetenekleri karşı tarafa ilan eder. */

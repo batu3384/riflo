@@ -65,6 +65,19 @@ public final class RifloSession: @unchecked Sendable {
         return (arr[0], arr[1], arr[2], arr[3])
     }
 
+    public func sendChat(_ text: String) throws {
+        try text.withCString { cstr in
+            try require(riflo_session_send_chat(handle, cstr))
+        }
+    }
+
+    /// Karşıdan sohbet mesajı gelince çağrılır — metin kopyalanarak iletilir.
+    public func setChatHandler(_ handler: @escaping (String) -> Void) {
+        let context = ensureFileContext()
+        context.onChat = handler
+        riflo_session_set_chat_callback(handle, chatCCallback, contextOpaque())
+    }
+
     public func sendClipboardText(_ text: String) throws {
         try text.withCString { cstr in
             try require(riflo_session_send_clipboard_text(handle, cstr))
@@ -487,9 +500,17 @@ extension RifloClientHandle {
 
 final class FileTransferContext {
     var onOffer: (RifloSession.IncomingFileOffer) -> Void = { _ in }
+    var onChat: ((String) -> Void)?
     var onProgress: (UInt64, UInt64) -> Void = { _, _ in }
     var onDone: (Int32) -> Void = { _ in }
     var onRecvProgress: (UInt32, UInt64, UInt64, Int32) -> Void = { _, _, _, _ in }
+}
+
+private let chatCCallback: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?) -> Void = { userData, text in
+    guard let userData, let text else { return }
+    let context = Unmanaged<FileTransferContext>.fromOpaque(userData).takeUnretainedValue()
+    let message = String(cString: text)
+    context.onChat?(message)
 }
 
 private let fileOfferCCallback: @convention(c) (UnsafeMutableRawPointer?, UInt32, UnsafePointer<CChar>?, UInt64) -> Void = { userData, transferId, name, size in
