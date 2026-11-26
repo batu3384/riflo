@@ -93,7 +93,8 @@ struct DeviceCenterView: View {
             // PIN'i dosyaya yazar — harness --connect ile onay akışı uçtan uca doğrulanır
             if CommandLine.arguments.contains("-uitest-hostmode") {
                 if !appState.hostEnabled { appState.toggleHost() }
-                appState.requireApproval = true
+                // -uitest-noapproval ile auto-accept yolu doğrulanır (aktif oturum kartı)
+                appState.requireApproval = !CommandLine.arguments.contains("-uitest-noapproval")
                 if appState.pairingPin == nil { appState.togglePairing() }
                 Task { @MainActor in
                     for _ in 0..<40 {
