@@ -17,6 +17,10 @@ pub struct EndpointConfig {
     pub mode: NetworkMode,
     pub trust_policy: Arc<dyn TrustPolicy>,
     pub bind_addr: Option<SocketAddr>,
+    /// Self-host relay URL'si (örn. `https://relay.example.com`). Boşsa n0 public
+    /// relay ağı kullanılır. İki taraf da aynı relay'i kullanmalı — yoksa relay
+    /// üzerinden birbirlerini bulamazlar (doğrudan bağlantı yine çalışır).
+    pub relay_url: Option<String>,
 }
 
 impl EndpointConfig {
@@ -30,6 +34,7 @@ impl EndpointConfig {
             mode,
             trust_policy,
             bind_addr: None,
+            relay_url: None,
         }
     }
 
@@ -53,7 +58,19 @@ impl RifloEndpoint {
         let secret_key = iroh::SecretKey::from_bytes(&seed);
         let mut builder = match config.mode {
             NetworkMode::LanOnly => Endpoint::builder(presets::Minimal),
-            NetworkMode::Internet => Endpoint::builder(presets::N0),
+            NetworkMode::Internet => {
+                let builder = Endpoint::builder(presets::N0);
+                match &config.relay_url {
+                    Some(url) => {
+                        let relay_url: iroh::RelayUrl = url
+                            .parse()
+                            .map_err(|_| NetError::InvalidConfig(format!("geçersiz relay url: {url}")))?;
+                        let map = iroh::RelayMap::from_iter([relay_url]);
+                        builder.relay_mode(iroh::RelayMode::Custom(map))
+                    }
+                    None => builder,
+                }
+            }
         };
         builder = builder.secret_key(secret_key).alpns(vec![ALPN.to_vec()]);
         if let Some(bind_addr) = config.bind_addr {

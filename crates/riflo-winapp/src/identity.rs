@@ -31,6 +31,10 @@ pub async fn client_endpoint() -> Result<(RifloEndpoint, DeviceIdentity, Arc<Tru
         }
     });
     let config = EndpointConfig::new(identity.clone(), NetworkMode::Internet, policy);
+    let config = EndpointConfig {
+        relay_url: std::env::var("RIFLO_RELAY_URL").ok().filter(|v| !v.is_empty()),
+        ..config
+    };
     let endpoint = RifloEndpoint::bind(config)
         .await
         .map_err(|e| format!("endpoint açılamadı: {e}"))?;

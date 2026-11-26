@@ -20,6 +20,12 @@ const VIDEO_CHANNEL_CAPACITY: usize = 256;
 /// Endpoint create edilmeden önce ayarlanmalı; sonradan değişiklik yeni endpoint'lere uygulanır.
 static NETWORK_MODE_LAN_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Self-host relay: RIFLO_RELAY_URL ortam değişkeni (örn. https://relay.example.com).
+/// Boşsa n0 public relay ağı. İki tarafın da aynı relay'i kullanması gerekir.
+fn relay_url() -> Option<String> {
+    std::env::var("RIFLO_RELAY_URL").ok().filter(|v| !v.is_empty())
+}
+
 fn network_mode() -> NetworkMode {
     if NETWORK_MODE_LAN_ONLY.load(std::sync::atomic::Ordering::Acquire) {
         NetworkMode::LanOnly
@@ -355,6 +361,10 @@ fn endpoint_with_identity(role: TrustRole) -> Option<(
         }
     });
     let config = EndpointConfig::new(identity.clone(), network_mode(), policy);
+    let config = EndpointConfig {
+        relay_url: std::env::var("RIFLO_RELAY_URL").ok().filter(|v| !v.is_empty()),
+        ..config
+    };
     let endpoint = match runtime().block_on(RifloEndpoint::bind(config)) {
         Ok(ep) => ep,
         Err(err) => {

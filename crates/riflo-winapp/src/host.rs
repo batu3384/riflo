@@ -79,6 +79,10 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let config = EndpointConfig::new(identity.clone(), NetworkMode::Internet, policy);
+    let config = EndpointConfig {
+        relay_url: std::env::var("RIFLO_RELAY_URL").ok().filter(|v| !v.is_empty()),
+        ..config
+    };
     let endpoint = RifloEndpoint::bind(config).await?;
 
     // yerel ağ duyurusu — aynı ağdaki istemciler cihazı görsün; WoL MAC'i faz 2'de
