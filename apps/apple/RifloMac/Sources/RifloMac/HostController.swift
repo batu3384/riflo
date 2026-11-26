@@ -114,6 +114,11 @@ final class HostController: NSObject, @unchecked Sendable {
         handle?.endPairing()
     }
 
+    /// PIN yaşam durumu — bayat PIN göstermemek için AppState watch'u kullanır.
+    func pairingPinStatus() -> RifloHostHandle.PairingPinStatus {
+        handle?.pairingPinStatus() ?? .disarmed
+    }
+
     var handleTrustedPeerIds: [String] {
         handle?.trustedPeerIds ?? []
     }

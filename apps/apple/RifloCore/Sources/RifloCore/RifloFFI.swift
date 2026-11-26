@@ -247,6 +247,19 @@ public final class RifloHostHandle: @unchecked Sendable {
         riflo_host_pairing_end(handle)
     }
 
+    public enum PairingPinStatus: Int32, Sendable {
+        case disarmed = 0
+        case valid = 1
+        case expired = 2
+        case usedUp = 3
+    }
+
+    /// PIN tek kullanımlık ve kısa ömürlü — banner açıkken bayat PIN göstermemek
+    /// için durum sorgusu; valid değilse yeniden arm edilmeli.
+    public func pairingPinStatus() -> PairingPinStatus {
+        PairingPinStatus(rawValue: riflo_host_pairing_status(handle)) ?? .disarmed
+    }
+
     public func advertise(deviceName: String) throws {
         // WoL §12: primary ethernet MAC'i mDNS TXT'de ilan edilir —
         // client'lar çevrimdışı cihazı uyandırabilmek için önbeller.

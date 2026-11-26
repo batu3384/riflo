@@ -170,6 +170,10 @@ int32_t riflo_client_connect_remote(
 );
 
 int32_t riflo_host_pairing_begin(RifloHost* host, uint64_t ttl_secs, char* pin_out);
+
+/// PIN yaşam durumu: 0=disarmed 1=valid 2=expired 3=used-up.
+/// PIN single-use ve kısa ömürlü — UI bayat PIN göstermemeli.
+int32_t riflo_host_pairing_status(RifloHost* host);
 void riflo_host_pairing_end(RifloHost* host);
 int32_t riflo_client_pair(RifloClient* client, const char* host_ip, uint16_t host_port, const char* peer_id, const char* pin_digits);
 

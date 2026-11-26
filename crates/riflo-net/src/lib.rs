@@ -34,7 +34,7 @@ pub use file_transfer::{
     ReceiveOutcome, TransferOutcome, file_accept_loop, receive_file, send_file,
 };
 pub use media::{MediaReceiver, MediaSender};
-pub use pairing::{PairingState, client_pair, handle_pairing_connection};
+pub use pairing::{PairingState, client_pair, handle_pairing_connection, PairingPinStatus};
 pub use peer::{DiscoveredPeer, PEER_ID_LEN, PeerId};
 pub use session::{
     ClientMediaPipeline, ClientSession, ClipboardCallback, FrameCallback, HostSession,

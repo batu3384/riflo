@@ -233,10 +233,14 @@ final class AppState {
         }
     }
 
+    private var pairingWatchTask: Task<Void, Never>?
+
     func togglePairing() {
         if pairingPin != nil {
             host?.endPairing()
             pairingPin = nil
+            pairingWatchTask?.cancel()
+            pairingWatchTask = nil
             return
         }
         guard let host else {
@@ -245,8 +249,28 @@ final class AppState {
         }
         do {
             pairingPin = try host.beginPairing()
+            startPairingPinWatch()
         } catch {
             hostError = "Eşleştirme başlatılamadı: \(error.localizedDescription)"
+        }
+    }
+
+    /// PIN single-use ve 2 dk ömürlü — tüketilmiş veya süresi dolmuş PIN'in
+    /// banner'da kalması kullanıcıyı yanıltır. Eşleştirme açıkken durum izlenir;
+    /// geçersizleşince sessizce yenisi arm edilir, kullanıcı her zaman geçerli
+    /// PIN görür. Güvenlik özellikleri korunur: her PIN hâlâ tek kullanımlık.
+    private func startPairingPinWatch() {
+        pairingWatchTask?.cancel()
+        pairingWatchTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                guard let self, let host = self.host, self.pairingPin != nil else { return }
+                let status = host.pairingPinStatus()
+                guard status != .valid else { continue }
+                if let fresh = try? host.beginPairing() {
+                    self.pairingPin = fresh
+                }
+            }
         }
     }
 

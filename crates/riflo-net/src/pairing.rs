@@ -12,6 +12,14 @@ use riflo_protocol::pairing::{
 
 use crate::{NetError, Result, RifloConnection};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairingPinStatus {
+    Disarmed,
+    Valid,
+    Expired,
+    UsedUp,
+}
+
 pub struct PairingState {
     challenge: Mutex<Option<PinChallenge>>,
     armed: AtomicBool,
@@ -58,6 +66,28 @@ impl PairingState {
 
     pub fn is_armed(&self) -> bool {
         self.armed.load(Ordering::Acquire)
+    }
+
+    /// PIN yaşam durumu — single-use + TTL yüzünden gösterilen PIN bayatlayabilir;
+    /// UI bu sorguyla yeniden arm kararı verir.
+    pub fn pin_status(&self) -> PairingPinStatus {
+        if !self.is_armed() {
+            return PairingPinStatus::Disarmed;
+        }
+        let Ok(guard) = self.challenge.lock() else {
+            return PairingPinStatus::Disarmed;
+        };
+        let Some(challenge) = guard.as_ref() else {
+            return PairingPinStatus::Disarmed;
+        };
+        if challenge.is_used() {
+            return PairingPinStatus::UsedUp;
+        }
+        let now = riflo_crypto::unix_time_secs().unwrap_or(0);
+        if now >= challenge.expires_at_unix_secs() {
+            return PairingPinStatus::Expired;
+        }
+        PairingPinStatus::Valid
     }
 }
 

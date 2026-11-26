@@ -100,6 +100,12 @@ impl PinChallenge {
         &self.pin
     }
 
+    /// PIN ilk başarılı doğrulamada tüketilir — UI katmanı bayat PIN'i
+    /// göstermeye devam etmemeli; bu sorguyla tazelenme kararı verilir.
+    pub fn is_used(&self) -> bool {
+        self.used.load(Ordering::Acquire)
+    }
+
     pub const fn expires_at_unix_secs(&self) -> u64 {
         self.expires_at_unix_secs
     }
