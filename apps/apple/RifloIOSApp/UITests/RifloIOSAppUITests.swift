@@ -43,6 +43,16 @@ final class RifloIOSAppUITests: XCTestCase {
         let sessionSurface = app.otherElements["riflo-session-surface"]
         XCTAssertTrue(sessionSurface.waitForExistence(timeout: 20), "oturum ekranı açılmadı — pairing/connect başarısız")
 
+        // 4a) cross-device dosya transferi (önce: teklif uyarısı açıkken ekrana dokunulmasın) — harness oturum açılıştan 3s sonra
+        // test dosyasını teklif eder; alert kabul edilince progress badge'i görünmeli.
+        // input testinden ÖNCE yapılmalı: input testi ekran merkezine tap atar ve
+        // alert açıkken butonuna denk gelir — flake'in kök nedeniydi
+        let offerAlert = app.alerts["Dosya alınsın mı?"]
+        XCTAssertTrue(offerAlert.waitForExistence(timeout: 15), "dosya teklifi client'a ulaşmadı — cross-device file transfer çalışmıyor")
+        offerAlert.buttons["Kabul"].tap()
+        let transferProgress = app.staticTexts["riflo-transfer-progress"]
+        XCTAssertTrue(transferProgress.waitForExistence(timeout: 8), "transfer progress görünmedi — dosya alımı başlamadı")
+
         // 4) cross-device video — harness sentetik akışı decode edilip render edilmeli
         // gösterge kontrollerin içinde; kontroller 5 sn'de kapanır — açarak bekle
         let frameIndicator = app.staticTexts["riflo-video-frames"]
@@ -52,16 +62,6 @@ final class RifloIOSAppUITests: XCTestCase {
             videoSeen = frameIndicator.waitForExistence(timeout: 2)
         }
         XCTAssertTrue(videoSeen, "video karesi decode edilmedi — cross-device video akışı çalışmıyor")
-
-        // 5) cross-device dosya transferi — harness oturum açılıştan 3s sonra
-        // test dosyasını teklif eder; alert kabul edilince progress badge'i görünmeli.
-        // input testinden ÖNCE yapılmalı: input testi ekran merkezine tap atar ve
-        // alert açıkken butonuna denk gelir — flake'in kök nedeniydi
-        let offerAlert = app.alerts["Dosya alınsın mı?"]
-        XCTAssertTrue(offerAlert.waitForExistence(timeout: 15), "dosya teklifi client'a ulaşmadı — cross-device file transfer çalışmıyor")
-        offerAlert.buttons["Kabul"].tap()
-        let transferProgress = app.staticTexts["riflo-transfer-progress"]
-        XCTAssertTrue(transferProgress.waitForExistence(timeout: 8), "transfer progress görünmedi — dosya alımı başlamadı")
 
         // 6) cross-device input — tap gesture motorundan geçip host'a ulaşmalı.
         // harness input event'leri /tmp/riflo-host-input.log dosyasına yazar
@@ -123,6 +123,12 @@ final class RifloIOSAppUITests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.4)
         }
         XCTAssertTrue(keyLog.contains("key(usageId: 2147483745, down: true"), "yazılım klavyesi host'a ulaşmadı — key event yok: \(keyLog)")
+
+        // 11) ✕ ile çıkış — uygulama donmadan cihaz listesine dönmeli (ses durdurma
+        // kilitlenmesinin regresyon testi)
+        openControls(app)
+        app.buttons["riflo-disconnect-button"].tap()
+        XCTAssertTrue(app.buttons["riflo-remote-entry"].waitForExistence(timeout: 5), "oturumdan çıkış takıldı — uygulama dondu")
 
     }
 

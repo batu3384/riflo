@@ -120,7 +120,26 @@ public final class RemoteSession: Identifiable {
 
     // MARK: Yaşam döngüsü
 
+    /// Bağlantı denemesinin üst sınırı. Ulaşılamayan cihazda çekirdek uzun süre
+    /// bekleyebiliyor; kullanıcı sonsuz dönen gösterge yerine net bir hata görmeli.
+    static let connectTimeout: Duration = .seconds(20)
+    private var attemptId = 0
+
     func start() {
+        attemptId += 1
+        let attempt = attemptId
+        loops.append(Task { [weak self] in
+            try? await Task.sleep(for: Self.connectTimeout)
+            guard let self, !Task.isCancelled, self.attemptId == attempt else { return }
+            switch self.state {
+            case .connecting, .reconnecting:
+                self.didFail(self.device.isOnline
+                    ? "Cihaz yanıt vermedi. Karşı tarafta Riflo'nun açık ve uzaktan erişimin etkin olduğundan emin olun."
+                    : "Cihaza internet üzerinden ulaşılamadı. Karşı cihaz açık, uyanık ve çevrimiçi olmalı.")
+            default:
+                break
+            }
+        })
         state = .connecting
         let target = device.connectTarget
         let client = client

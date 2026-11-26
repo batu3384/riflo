@@ -46,6 +46,8 @@ final class HostService {
     private let preferences = Preferences.shared
     private var sleepAssertion: IOPMAssertionID = 0
     var onPrompt: () -> Void = {}
+    /// Host kimliği belli olunca (her başlatmada) — kendi Mac'imizi listeden gizlemek için.
+    var onPeerId: (String) -> Void = { _ in }
 
     var permissionsReady: Bool { screenRecordingGranted && accessibilityGranted }
 
@@ -79,6 +81,7 @@ final class HostService {
             try host.start(service: self)
             controller = host
             peerId = host.peerId
+            onPeerId(peerId)
             running = true
             error = nil
             updateSleepAssertion()

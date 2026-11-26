@@ -59,12 +59,16 @@ final class AppModel {
             guard let self else { return }
             self.prompts.show(host: self.host)
         }
-        host.bootstrap()
-        Task {
-            // kendi host kimliğimizi "Yakındaki cihazlar"da göstermeyelim
-            while host.peerId.isEmpty && host.running { try? await Task.sleep(for: .milliseconds(200)) }
-            directory.hiddenPeerIds = host.peerId.isEmpty ? [] : [host.peerId]
+        // kendi Mac'imiz listede görünmesin — uzaktan erişim sonradan açılsa da
+        // (eskiden yalnızca açılışta bakılıyordu; kullanıcı kendine bağlanmaya çalışıyordu)
+        // önceki açılışın kimliği de gizlenir: duyuru kaydı ağda bir süre kalabiliyor
+        if let known = UserDefaults.standard.string(forKey: "riflo.ownHostId") { directory.hiddenPeerIds.insert(known) }
+        host.onPeerId = { [weak self] id in
+            guard let self, !id.isEmpty else { return }
+            UserDefaults.standard.set(id, forKey: "riflo.ownHostId")
+            self.directory.hiddenPeerIds.insert(id)
         }
+        host.bootstrap()
         #if DEBUG
         DebugAutomation.run(model: self)
         #endif

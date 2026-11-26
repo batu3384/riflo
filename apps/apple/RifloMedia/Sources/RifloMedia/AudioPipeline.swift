@@ -208,7 +208,7 @@ public final class AudioPlaybackEngine: @unchecked Sendable {
             guard let self else { return }
             self.lock.lock()
             self.queuedFrames = max(0, self.queuedFrames - frameCount)
-            let underrun = self.queuedFrames == 0 && self.playing
+            let underrun = self.queuedFrames == 0 && self.playing && self.started
             if underrun { self.playing = false }
             self.lock.unlock()
             if underrun { self.player.pause() }
@@ -221,14 +221,17 @@ public final class AudioPlaybackEngine: @unchecked Sendable {
         if startNow { player.play() }
     }
 
+    /// `player.stop()` bekleyen arabelleklerin tamamlanma geri çağrılarını aynı
+    /// iş parçacığında çalıştırır ve onlar `lock`'u ister: kilit tutulurken çağrılırsa
+    /// kilitlenme (oturumdan çıkarken uygulama donuyordu). Önce durum, sonra durdurma.
     public func stop() {
         lock.lock()
-        defer { lock.unlock() }
-        guard started else { return }
-        player.stop()
-        engine.stop()
+        guard started else { lock.unlock(); return }
         started = false
         playing = false
         queuedFrames = 0
+        lock.unlock()
+        player.stop()
+        engine.stop()
     }
 }
