@@ -121,8 +121,10 @@ pub struct CaptureLoopConfig {
 
 /// Capture→encode→session besleme döngüsü — ayrı thread'de çalışır.
 /// DXGI frame acquire timeout'lı olduğundan stop bayrağı düzenli kontrol edilir.
+/// P4-22: tek pipeline tüm oturumlara yayın yapar — kayıt listesi zayıf referanslı;
+/// oturum kapanınca listeden düşer, liste boşalınca döngü biter (Ok döner).
 pub fn run_capture_loop(
-    session: Arc<HostSession>,
+    sessions: Arc<std::sync::Mutex<Vec<std::sync::Weak<HostSession>>>>,
     control: Arc<MftEncoderControl>,
     config: CaptureLoopConfig,
     stop: Arc<AtomicBool>,
@@ -136,8 +138,16 @@ pub fn run_capture_loop(
     let nanos_per_frame = 1_000_000_000_u64 / u64::from(config.initial_fps.max(1));
 
     let mut applied_bitrate = config.initial_bitrate;
+    let mut last_session_count = 0usize;
 
     while !stop.load(Ordering::Relaxed) {
+        // oturum yoksa yakalama yapma — DXGI acquire/encode GPU ve CPU yakmasın;
+        // thread process ömrünce yaşar, kayıt dolunca yayın kendiliğinden başlar
+        let has_viewers = sessions.lock().map(|g| g.iter().any(|w| w.strong_count() > 0)).unwrap_or(false);
+        if !has_viewers {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            continue;
+        }
         let frame = match capture.acquire_frame(33) {
             Ok(frame) => frame,
             Err(HostError::AcquireTimeout) => continue,
@@ -159,16 +169,33 @@ pub fn run_capture_loop(
         if control.take_keyframe_pending() && !encoder.force_keyframe() {
             encoder = MftEncoder::new(control.current_config(width, height))?;
         }
+        // yayın listesi: ölenleri ayıkla, boşsa pipeline'ı bitir
+        let targets: Vec<Arc<HostSession>> = {
+            let Ok(mut guard) = sessions.lock() else { continue };
+            guard.retain(|weak| weak.strong_count() > 0);
+            // yeni katılan varsa keyframe zorla — akışın ortasına düşen decode edemez
+            if guard.len() != last_session_count {
+                let _ = encoder.force_keyframe();
+                last_session_count = guard.len();
+            }
+            guard.iter().filter_map(std::sync::Weak::upgrade).collect()
+        };
+        if targets.is_empty() {
+            capture.release_frame()?;
+            continue;
+        }
         let outputs = encoder.encode_frame(&frame.texture, timestamp, frame_duration)?;
         for output in outputs {
             // MFT çıktısı length-prefixed AVCC uyumlu — wire formatıyla aynı
-            let _ = session.send_video_frame(
-                &output.data,
-                sequence_timestamp,
-                riflo_protocol::Codec::Hevc,
-                0,
-                sequence_timestamp == 0 || control.keyframe_pending.load(Ordering::Relaxed),
-            );
+            for target in &targets {
+                let _ = target.send_video_frame(
+                    &output.data,
+                    sequence_timestamp,
+                    riflo_protocol::Codec::Hevc,
+                    0,
+                    sequence_timestamp == 0 || control.keyframe_pending.load(Ordering::Relaxed),
+                );
+            }
         }
         capture.release_frame()?;
         timestamp += frame_duration;

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use riflo_crypto::{DevicePublicKey, IdentityStore, KeyringIdentityStore, TrustedPeers};
 use riflo_host_win::{
-    CaptureLoopConfig, InjectionBridge, MftEncoderControl, clipboard_apply_callback,
+    InjectionBridge, clipboard_apply_callback,
     run_capture_loop,
 };
 use riflo_net::{
@@ -29,6 +29,10 @@ pub struct HostState {
     /// canlı oturumların kapatma bayrakları — liste uzunluğu aktif oturum sayısı;
     /// "tüm bağlantıları kes" hepsini set eder
     pub sessions: Mutex<Vec<Arc<AtomicBool>>>,
+    /// P4-22 paylaşılan pipeline: tek capture+encoder tüm oturumlara yayın yapar.
+    /// Zayıf kayıt — oturum Arc'leri düşünce kayıt kendiliğinden ölür.
+    pub media_sessions: Arc<Mutex<Vec<std::sync::Weak<riflo_net::HostSession>>>>,
+    pub encoder_control: Arc<riflo_host_win::MftEncoderControl>,
     /// son arm edilen PIN + zamanı — geçerliliği bitmeden tekrar basılırsa aynı kod gösterilir
     pub pin_cache: Mutex<Option<(String, std::time::Instant)>>,
     /// QR payload için: kendi peer id'miz ve endpoint portu
@@ -106,10 +110,32 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
         require_approval: AtomicBool::new(false),
         stop: Arc::new(AtomicBool::new(false)),
         sessions: Mutex::new(Vec::new()),
+        media_sessions: Arc::new(Mutex::new(Vec::new())),
+        encoder_control: Arc::new(riflo_host_win::MftEncoderControl::new(INITIAL_BITRATE, INITIAL_FPS)),
         pin_cache: Mutex::new(None),
         self_peer_id: endpoint.local_peer().to_string(),
         self_udp_port: endpoint.primary_udp_port().unwrap_or(0),
     });
+
+    // P4-22: paylaşılan capture+encoder pipeline'ı uygulama ömrünce tek çalışır —
+    // oturum yoksa acquire atlanır, yayın kayıt dolunca kendiliğinden başlar
+    {
+        let media = Arc::clone(&state.media_sessions);
+        let control = Arc::clone(&state.encoder_control);
+        let capture_stop = Arc::clone(&state.stop);
+        std::thread::spawn(move || {
+            let config = riflo_host_win::CaptureLoopConfig {
+                output_index: 0,
+                initial_bitrate: INITIAL_BITRATE,
+                initial_fps: INITIAL_FPS,
+            };
+            if let Err(err) =
+                riflo_host_win::run_capture_loop(media, control, config, capture_stop)
+            {
+                eprintln!("capture döngüsü bitti: {err}");
+            }
+        });
+    }
 
     // oturum kabul döngüsü — ffi lib.rs:391-470 kalıbının Rust-native portu
     let accept_state = Arc::clone(&state);
@@ -203,7 +229,7 @@ fn spawn_session(connection: riflo_net::RifloConnection, state: Arc<HostState>) 
         sessions.push(Arc::clone(&session_stop));
     }
     tokio::spawn(async move {
-        let control = Arc::new(MftEncoderControl::new(INITIAL_BITRATE, INITIAL_FPS));
+        let control = Arc::clone(&state.encoder_control);
         let injection = Arc::new(InjectionBridge::new());
         let input_callback = {
             let injection = Arc::clone(&injection);
@@ -232,26 +258,14 @@ fn spawn_session(connection: riflo_net::RifloConnection, state: Arc<HostState>) 
             }
         };
 
-        // capture döngüsü ayrı thread'de — DXGI/MFT thread-affine
-        let capture_stop = Arc::new(AtomicBool::new(false));
-        let capture_stop_thread = Arc::clone(&capture_stop);
-        let session_capture = Arc::clone(&session);
-        let control_capture = Arc::clone(&control);
-        let capture_handle = std::thread::spawn(move || {
-            let config = CaptureLoopConfig {
-                output_index: 0,
-                initial_bitrate: INITIAL_BITRATE,
-                initial_fps: INITIAL_FPS,
-            };
-            if let Err(err) =
-                run_capture_loop(session_capture, control_capture, config, capture_stop_thread)
-            {
-                eprintln!("capture döngüsü bitti: {err}");
-            }
-        });
+        // paylaşılan pipeline'a kaydet — capture loop yayına kendiliğinden başlar
+        if let Ok(mut guard) = state.media_sessions.lock() {
+            guard.push(Arc::downgrade(&session));
+        }
+        let session_stop_thread = Arc::clone(&session_stop);
 
-        // pano senkronu
-        let clip_stop = Arc::clone(&capture_stop);
+        // pano senkronu oturum bazlı — oturum bitince durur
+        let clip_stop = Arc::clone(&session_stop);
         let session_clip = Arc::clone(&session);
         tokio::spawn(async move {
             riflo_host_win::run_clipboard_loop(session_clip, clip_stop).await;
@@ -267,10 +281,9 @@ fn spawn_session(connection: riflo_net::RifloConnection, state: Arc<HostState>) 
             }
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
-        capture_stop.store(true, Ordering::Relaxed);
-        // capture thread DXGI timeout'u sayesinde en geç ~33ms içinde çıkar;
-        // join edilmezse uygulama çıkarken yarım frame ile çökebilir
-        let _ = capture_handle.join();
+        session_stop_thread.store(true, Ordering::Relaxed);
+        // kayıt weak'i session Arc'leri düşünce ölür; capture loop bir sonraki
+        // turda ayıklar — oturum sonunda pipeline'a dokunmak gerekmez
         unregister_session(&state, &session_stop);
     });
 }
