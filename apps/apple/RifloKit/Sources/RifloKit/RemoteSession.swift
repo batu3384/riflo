@@ -635,16 +635,6 @@ final class FrameSink: DecodeOutput, @unchecked Sendable {
         lastPts.set(presentationTimeNs)
         renderer?.submit(pixelBuffer: pixelBuffer)
         frames.increment()
-        lock.lock()
-        total += 1
-        let count = total
-        lock.unlock()
-        // ilk önizleme hızlı, sonra yaklaşık 10 sn'de bir
-        if count == 20 || count % 600 == 0 {
-            let id = peerId
-            nonisolated(unsafe) let buffer = pixelBuffer
-            DispatchQueue.global(qos: .utility).async { PreviewStore.save(pixelBuffer: buffer, peerId: id) }
-        }
     }
 
     func decodeEngineDidDropFrame(_ engine: DecodeEngine) {

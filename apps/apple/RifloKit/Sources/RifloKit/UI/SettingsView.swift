@@ -15,7 +15,6 @@ public struct ClientSettingsForm: View {
         Form {
             Section("Oturum") {
                 Toggle("Panoyu paylaş", isOn: $preferences.clipboardSync)
-                Toggle("Cihaz önizlemelerini sakla", isOn: $preferences.storePreviews)
             }
             Section {
                 Toggle("Yalnızca yerel ağ", isOn: $preferences.lanOnly)

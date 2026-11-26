@@ -4,7 +4,6 @@ import SwiftUI
 /// sorulur, ardından oturum hemen açılır.
 public struct LibraryView: View {
     @Bindable var directory: DeviceDirectory
-    @Binding var query: String
     let banner: AnyView?
     let onOpen: (RemoteSession) -> Void
     @State private var filter: Filter = .all
@@ -25,24 +24,20 @@ public struct LibraryView: View {
         }
     }
 
-    public init(directory: DeviceDirectory, query: Binding<String>, banner: AnyView? = nil, onOpen: @escaping (RemoteSession) -> Void) {
+    public init(directory: DeviceDirectory, banner: AnyView? = nil, onOpen: @escaping (RemoteSession) -> Void) {
         self.directory = directory
-        self._query = query
         self.banner = banner
         self.onOpen = onOpen
     }
 
     private var paired: [Device] {
-        let trimmed = query.trimmingCharacters(in: .whitespaces)
-        return directory.pairedDevices.filter { device in
-            (trimmed.isEmpty || device.displayName.localizedCaseInsensitiveContains(trimmed)) && {
-                switch filter {
-                case .all: true
-                case .online: device.isOnline
-                case .mac: device.platform == .mac
-                case .windows: device.platform == .windows
-                }
-            }()
+        directory.pairedDevices.filter { device in
+            switch filter {
+            case .all: true
+            case .online: device.isOnline
+            case .mac: device.platform == .mac
+            case .windows: device.platform == .windows
+            }
         }
     }
 
@@ -195,7 +190,7 @@ public struct LibraryView: View {
                 }
             }
             if paired.isEmpty {
-                Text(query.isEmpty ? "Bu filtrede cihaz yok." : "\"\(query)\" ile eşleşen cihaz yok.")
+                Text("Bu filtrede cihaz yok.")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 160)
             } else {

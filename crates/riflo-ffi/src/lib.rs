@@ -300,7 +300,18 @@ fn identity() -> Option<DeviceIdentity> {
     }
 }
 
-fn endpoint_with_identity() -> Option<(
+/// Güven listesi role göre ayrıdır. Eskiden istemci ve host aynı listeyi paylaşıyordu:
+/// bu Mac'in bağlandığı her cihaz sorulmadan bu Mac'i kontrol edebiliyor, bu Mac'e
+/// eşleşen iPhone da "bağlanılabilir cihaz" olarak listeleniyordu.
+#[derive(Clone, Copy, PartialEq)]
+enum TrustRole {
+    /// bağlanabileceğim cihazlar
+    Client,
+    /// bana bağlanabilecek cihazlar
+    Host,
+}
+
+fn endpoint_with_identity(role: TrustRole) -> Option<(
     RifloEndpoint,
     Arc<TrustedPeers>,
     Arc<riflo_net::PairingState>,
@@ -315,9 +326,25 @@ fn endpoint_with_identity() -> Option<(
     };
     let account = std::env::var("RIFLO_IDENTITY_ACCOUNT")
         .unwrap_or_else(|_| "riflo-default".to_string());
-    let trusted = Arc::new(riflo_crypto::TrustedPeers::persistent(&format!("{account}-trusted")));
+    let shared = format!("{account}-trusted");
+    let trusted = Arc::new(riflo_crypto::TrustedPeers::persistent(&match role {
+        TrustRole::Client => shared.clone(),
+        TrustRole::Host => format!("{account}-trusted-host"),
+    }));
     if let Err(err) = trusted.load() {
         eprintln!("riflo-ffi: trusted peer kayıtları yüklenemedi: {err}");
+    }
+    // tek seferlik geçiş: ayrı host listesi yoksa eski ortak listedeki eşleşmeler
+    // korunur (mevcut kullanıcılar yeniden eşleşmek zorunda kalmaz)
+    if role == TrustRole::Host && trusted.records().map(|r| r.is_empty()).unwrap_or(false) {
+        let legacy = riflo_crypto::TrustedPeers::persistent(&shared);
+        if legacy.load().is_ok() {
+            for record in legacy.records().unwrap_or_default() {
+                if !record.metadata.revoked {
+                    let _ = trusted.trust_with_name(record.public_key, &record.metadata.name);
+                }
+            }
+        }
     }
     let pairing = Arc::new(riflo_net::PairingState::new());
     let policy: Arc<dyn TrustPolicy> = Arc::new({
@@ -346,7 +373,7 @@ pub unsafe extern "C" fn riflo_host_create(out_host: *mut *mut RifloHost) -> i32
     if out_host.is_null() {
         return -1;
     }
-    match endpoint_with_identity() {
+    match endpoint_with_identity(TrustRole::Host) {
         Some((endpoint, trusted, pairing, identity)) => {
             let host_pub = *identity.public_key().as_bytes();
             let (conn_tx, conn_rx) = mpsc::channel(8);
@@ -463,7 +490,7 @@ pub unsafe extern "C" fn riflo_client_create(out_client: *mut *mut RifloClient) 
     if out_client.is_null() {
         return -1;
     }
-    match endpoint_with_identity() {
+    match endpoint_with_identity(TrustRole::Client) {
         Some((endpoint, trusted, pairing, identity)) => {
             unsafe {
                 *out_client = Box::into_raw(Box::new(RifloClient {

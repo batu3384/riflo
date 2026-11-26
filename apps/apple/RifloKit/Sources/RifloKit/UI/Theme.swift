@@ -106,52 +106,45 @@ struct StatusDot: View {
     }
 }
 
-/// Son oturum karesi; yoksa cihaza özgü renkte örgü gradyan + büyük cihaz simgesi.
+/// Cihaz görseli — ekran içeriği gösterilmez. Ürün fotoğrafı düzeni: koyu zemin,
+/// cihaza özgü renkte yumuşak spot ışık, cihazın altında zemin gölgesi.
 struct DevicePreview: View {
     let device: Device
-    @State private var image: PlatformImage?
 
     var body: some View {
-        // sabit 16:10 çerçeve; görüntü taşmadan doldurur (4:3 kare kartı büyütmesin)
+        let hue = Riflo.hue(for: device.id)
         Color.clear
             .aspectRatio(Riflo.previewAspect, contentMode: .fit)
-            .overlay { content }
+            .overlay {
+                GeometryReader { geometry in
+                    let side = min(geometry.size.width, geometry.size.height)
+                    ZStack {
+                        LinearGradient(colors: [Color(white: 0.13), Color(white: 0.05)], startPoint: .top, endPoint: .bottom)
+                        RadialGradient(
+                            colors: [Color(hue: hue, saturation: 0.55, brightness: device.isOnline ? 0.55 : 0.28).opacity(0.85), .clear],
+                            center: UnitPoint(x: 0.5, y: 0.42), startRadius: 4, endRadius: side * 0.75
+                        )
+                        Ellipse()
+                            .fill(.black.opacity(0.55))
+                            .frame(width: side * 0.62, height: side * 0.07)
+                            .blur(radius: side * 0.03)
+                            .offset(y: side * 0.27)
+                        Image(systemName: device.symbol)
+                            .resizable()
+                            .scaledToFit()
+                            .fontWeight(.ultraLight)
+                            .symbolRenderingMode(.hierarchical)
+                            .foregroundStyle(
+                                LinearGradient(colors: [.white, Color(white: 0.72)], startPoint: .top, endPoint: .bottom)
+                            )
+                            .frame(width: side * 0.58, height: side * 0.42)
+                            .shadow(color: .black.opacity(0.45), radius: side * 0.04, y: side * 0.03)
+                            .offset(y: -side * 0.02)
+                    }
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                }
+            }
             .clipped()
-            .onAppear(perform: load)
-            .onReceive(NotificationCenter.default.publisher(for: .rifloPreviewUpdated)) { note in
-                if note.object == nil || note.object as? String == device.id { load() }
-            }
-    }
-
-    @ViewBuilder private var content: some View {
-        ZStack {
-            if let image {
-                Image(platformImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .transition(.opacity)
-            } else {
-                let hue = Riflo.hue(for: device.id)
-                MeshGradient(
-                    width: 2, height: 2,
-                    points: [[0, 0], [1, 0], [0, 1], [1, 1]],
-                    colors: [
-                        Color(hue: hue, saturation: 0.75, brightness: 0.55),
-                        Color(hue: hue + 0.08, saturation: 0.6, brightness: 0.32),
-                        Color(hue: hue - 0.06, saturation: 0.7, brightness: 0.22),
-                        Color(hue: hue + 0.04, saturation: 0.8, brightness: 0.12)
-                    ]
-                )
-                Image(systemName: device.symbol)
-                    .font(.system(size: 54, weight: .ultraLight))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
-            }
-        }
-    }
-
-    private func load() {
-        withAnimation(.easeOut(duration: 0.3)) { image = PreviewStore.image(peerId: device.id) }
     }
 }
 

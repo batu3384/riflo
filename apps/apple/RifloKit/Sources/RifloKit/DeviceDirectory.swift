@@ -142,6 +142,9 @@ public final class DeviceDirectory {
         #if DEBUG
         for device in demo { result[device.id] = device }
         #endif
+        // iPhone/iPad kontrol edilemez (Apple dışarıdan girdi enjeksiyonuna izin vermez):
+        // eski ortak güven listesinden gelen kayıtlar bağlanılabilir gibi görünmesin
+        result = result.filter { $0.value.platform != .iphone && $0.value.platform != .ipad }
         devices = result.values.sorted { lhs, rhs in
             if lhs.isPaired != rhs.isPaired { return lhs.isPaired }
             if lhs.isOnline != rhs.isOnline { return lhs.isOnline }
@@ -239,7 +242,6 @@ public final class DeviceDirectory {
     public func forget(_ device: Device) {
         try? client?.revokePeer(device.id)
         sessions[device.id]?.disconnect()
-        PreviewStore.remove(peerId: device.id)
         refreshTrusted()
     }
 

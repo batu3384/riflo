@@ -18,7 +18,6 @@ struct RifloIOSApp: App {
 struct RootView: View {
     let directory: DeviceDirectory
     @State private var active: RemoteSession?
-    @State private var query = ""
 
     var body: some View {
         TabView {
@@ -31,11 +30,6 @@ struct RootView: View {
                 NavigationStack {
                     ClientSettingsForm(directory: directory)
                         .navigationTitle("Ayarlar")
-                }
-            }
-            Tab(role: .search) {
-                NavigationStack {
-                    library.searchable(text: $query, prompt: "Cihaz ara")
                 }
             }
         }
@@ -55,7 +49,7 @@ struct RootView: View {
     }
 
     private var library: some View {
-        LibraryView(directory: directory, query: $query) { active = $0 }
+        LibraryView(directory: directory) { active = $0 }
             .toolbarTitleDisplayMode(.inline)
     }
 }

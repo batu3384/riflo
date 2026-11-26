@@ -5,7 +5,6 @@ import SwiftUI
 struct MainWindow: View {
     let model: AppModel
     @State private var section: Section? = .devices
-    @State private var query = ""
     @Environment(\.openWindow) private var openWindow
 
     enum Section: Hashable {
@@ -45,12 +44,11 @@ struct MainWindow: View {
             switch section ?? .devices {
             case .devices:
                 LibraryView(
-                    directory: model.directory, query: $query,
+                    directory: model.directory,
                     banner: model.host.running ? nil : AnyView(SharingPrompt(host: model.host))
                 ) { session in
                     openWindow(id: "session", value: session.id)
                 }
-                .searchable(text: $query, placement: .toolbar, prompt: "Cihaz ara")
                 .navigationTitle("")
             case .thisMac:
                 ThisMacView(host: model.host)

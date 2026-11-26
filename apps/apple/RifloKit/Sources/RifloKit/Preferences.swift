@@ -20,13 +20,6 @@ public final class Preferences {
     public var lockOnSessionEnd: Bool {
         didSet { defaults.set(lockOnSessionEnd, forKey: Keys.lockOnSessionEnd) }
     }
-    /// Cihaz kartlarında son oturum önizlemesi.
-    public var storePreviews: Bool {
-        didSet {
-            defaults.set(storePreviews, forKey: Keys.storePreviews)
-            if !storePreviews { PreviewStore.removeAll() }
-        }
-    }
     /// Bu Mac'e uzaktan erişim — uygulama açılınca host otomatik başlar.
     public var sharingEnabled: Bool {
         didSet { defaults.set(sharingEnabled, forKey: Keys.sharingEnabled) }
@@ -59,7 +52,8 @@ public final class Preferences {
         requireApproval = defaults.bool(forKey: Keys.requireApproval)
         lanOnly = defaults.bool(forKey: Keys.lanOnly)
         lockOnSessionEnd = defaults.bool(forKey: Keys.lockOnSessionEnd)
-        storePreviews = defaults.object(forKey: Keys.storePreviews) as? Bool ?? true
+        // ekran önizlemeleri kaldırıldı: eski sürümlerin kaydettiği kareler silinir
+        PreviewStore.removeAll()
         sharingEnabled = defaults.bool(forKey: Keys.sharingEnabled)
         clipboardSync = defaults.object(forKey: Keys.clipboardSync) as? Bool ?? true
         preventSleep = defaults.object(forKey: Keys.preventSleep) as? Bool ?? true
