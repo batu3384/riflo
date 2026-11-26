@@ -1,0 +1,397 @@
+//! Kontrol eden taraf (client): uzak cihazın ekranını pencerede gösterir,
+//! klavye/fare girdisini iletir, panoyu iki yönlü senkronlar.
+//!
+//! v1 kapsamı: `riflo.exe connect <peer-id>` — internet üzerinden (iroh relay+
+//! holepunch). `riflo.exe pair <peer-id> <pin>` ile önce eşleşme gerekir.
+//! Medya zinciri: net frame → MFT decode → mpsc → D3D11 render (UI thread).
+
+#![cfg(windows)]
+
+use std::sync::mpsc as std_mpsc;
+use std::sync::{Arc, Mutex};
+
+use riflo_host_win::{ClipboardSync, D3D11Renderer, MftDecoder};
+#[allow(unused_imports)]
+use riflo_input::windows::{EXTENDED_FLAG, scancode_to_usage};
+use riflo_core::ReassemblerConfig;
+use riflo_net::{ClientMediaPipeline, ClientSession, DatagramDispatcher, DiscoveredPeer, PeerId};
+use riflo_protocol::{ClipboardMessage, InputMessage, KeyAction, MouseButton, MouseMoveMode};
+use tokio::sync::mpsc as tokio_mpsc;
+use windows::Win32::Foundation::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::w;
+
+/// MFT decoder COM işaretçisi Send değil; HEVC/H264 decoder MFT'leri free-threaded
+/// (agile) COM nesneleridir ve frame_callback tek session task'inden seri çağrılır.
+struct SendDecoder(MftDecoder);
+unsafe impl Send for SendDecoder {}
+
+/// UI thread'e taşınan çözülmüş kare — en yeni kare öncelikli (eski düşer).
+struct Decoded {
+    nv12: Vec<u8>,
+    width: u32,
+    height: u32,
+}
+
+/// WndProc'un eriştiği paylaşılan durum — CreateWindowExW lparam üzerinden taşınır.
+struct WindowState {
+    input_tx: tokio_mpsc::UnboundedSender<InputMessage>,
+    clip_tx: tokio_mpsc::UnboundedSender<ClipboardMessage>,
+    frame_rx: std_mpsc::Receiver<Decoded>,
+    remote_clip_rx: std_mpsc::Receiver<ClipboardMessage>,
+    video_size: Mutex<(u32, u32)>,
+    renderer: Mutex<Option<D3D11Renderer>>,
+    clipboard: Mutex<ClipboardSync>,
+}
+
+pub fn connect_and_run(peer_text: &str) -> Result<(), String> {
+    let peer: PeerId = peer_text
+        .parse()
+        .map_err(|_| format!("geçersiz peer id: {peer_text}"))?;
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    let channels = runtime.block_on(setup(peer))?;
+    // runtime drop olmasın: net task'leri pencere ömrünce yaşamalı
+    std::mem::forget(runtime);
+    run_window(channels);
+    Ok(())
+}
+
+/// Eşleşme: host'ta üretilen tek kullanımlık PIN ile güven kaydı oluşturur.
+pub fn pair_and_save(peer_text: &str, pin: &str) -> Result<(), String> {
+    let peer: PeerId = peer_text
+        .parse()
+        .map_err(|_| format!("geçersiz peer id: {peer_text}"))?;
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    runtime.block_on(async {
+        let (endpoint, identity, trusted) = crate::identity::client_endpoint().await?;
+        let discovered = DiscoveredPeer::remote(peer);
+        let connection = endpoint
+            .connect(&discovered)
+            .await
+            .map_err(|e| format!("bağlantı kurulamadı: {e}"))?;
+        let device_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into());
+        let outcome = riflo_net::client_pair(&connection, &identity, pin, &device_name).await
+            .map_err(|e| format!("eşleşme hatası: {e}"))?;
+        if outcome.accepted {
+            let key = riflo_crypto::DevicePublicKey::from_bytes(connection.remote_peer().as_bytes())
+                .map_err(|_| "uzak anahtar çözülemedi".to_string())?;
+            trusted
+                .trust_with_name(key, &outcome.host_name)
+                .map_err(|e| format!("güven kaydı yazılamadı: {e}"))?;
+            Ok(())
+        } else {
+            Err("PIN reddedildi — süresi dolmuş olabilir, host'ta yeni kod üretin".to_string())
+        }
+    })
+}
+
+/// setup'tan UI thread'e geçen kanal demeti.
+struct ClientChannels {
+    input_tx: tokio_mpsc::UnboundedSender<InputMessage>,
+    clip_tx: tokio_mpsc::UnboundedSender<ClipboardMessage>,
+    frame_rx: std_mpsc::Receiver<Decoded>,
+    remote_clip_rx: std_mpsc::Receiver<ClipboardMessage>,
+}
+
+/// Net tarafını kurar; UI thread kanallarını döner.
+async fn setup(peer: PeerId) -> Result<ClientChannels, String> {
+    let (endpoint, _identity, _trusted) = crate::identity::client_endpoint().await?;
+    let discovered = DiscoveredPeer::remote(peer);
+    let connection = endpoint
+        .connect(&discovered)
+        .await
+        .map_err(|e| format!("bağlantı kurulamadı (eşleşme var mı?): {e}"))?;
+
+    let (video_tx, video_rx) = tokio_mpsc::channel(64);
+    let (audio_tx, audio_rx) = tokio_mpsc::channel(64);
+    let dispatcher = Arc::new(DatagramDispatcher::start(connection.clone(), video_tx, audio_tx));
+
+    // decode + render kanalı: kapasite 1, doluysa eski kare düşer (en yeni öncelikli)
+    let (frame_tx, frame_rx) = std_mpsc::sync_channel::<Decoded>(1);
+    let frame_tx = Mutex::new(frame_tx);
+    let frame_cb: riflo_net::FrameCallback = {
+        let mut decoder = MftDecoder::new().ok().map(SendDecoder);
+        let frame_tx = frame_tx;
+        Box::new(move |meta, bytes| {
+            let Some(decoder) = decoder.as_mut().map(|d| &mut d.0) else { return };
+            let Ok(frames) = decoder.decode(bytes, meta.capture_ts_ns as i64) else { return };
+            for frame in frames {
+                if let Ok(guard) = frame_tx.lock() {
+                    // kanal doluysa beklemeden at — gerçek zamanlı akışta yeniden
+                    // yakalamak beklemekten iyidir
+                    let _ = guard.try_send(Decoded {
+                        nv12: frame.nv12,
+                        width: frame.width,
+                        height: frame.height,
+                    });
+                }
+            }
+        })
+    };
+
+    let (input_tx, mut input_rx) = tokio_mpsc::unbounded_channel::<InputMessage>();
+
+    let (remote_clip_tx, remote_clip_rx) = std_mpsc::channel::<ClipboardMessage>();
+    let clipboard_cb: riflo_net::ClipboardCallback = Box::new(move |message| {
+        let _ = remote_clip_tx.send(message);
+    });
+
+    let session = Arc::new(ClientSession::new(
+        connection,
+        Arc::clone(&dispatcher),
+        ClientMediaPipeline {
+            video_rx,
+            audio_rx,
+            frame_callback: frame_cb,
+            cursor_callback: Box::new(|_| {}),
+            clipboard_callback: clipboard_cb,
+            audio_pcm_callback: Box::new(|_| {}),
+            monitor_list_callback: Box::new(|_| {}),
+        },
+        ReassemblerConfig::default(),
+    )
+    .await
+    .map_err(|e| format!("oturum açılamadı: {e}"))?);
+
+    // istemci yetenekleri: HEVC+H264 decode, 120fps tavanı
+    let _ = session
+        .send_control(riflo_protocol::ControlMessage::Capabilities {
+            capabilities: (1 << 0) | (1 << 4) | (1 << 7) | (1 << 8) | (1 << 10) | (1 << 11),
+            max_fps: 120,
+            max_width: 3840,
+            max_height: 2160,
+        })
+        .await;
+
+    // girdi iletimi: unbounded kanal sıralamasını korur, UI thread hiç beklemez
+    let (clip_out_tx, mut clip_out_rx) = tokio_mpsc::unbounded_channel::<ClipboardMessage>();
+    tokio::spawn({
+        let session = Arc::clone(&session);
+        async move {
+            while let Some(message) = clip_out_rx.recv().await {
+                if session.send_clipboard(&message).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let input_session = Arc::clone(&session);
+    tokio::spawn(async move {
+        while let Some(message) = input_rx.recv().await {
+            if input_session.send_input(message).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    Ok(ClientChannels {
+        input_tx,
+        clip_tx: clip_out_tx,
+        frame_rx,
+        remote_clip_rx,
+    })
+}
+
+fn run_window(channels: ClientChannels) {
+    unsafe {
+        let class_name = w!("RifloClientWindow");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            lpszClassName: class_name,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+
+        let state = Box::new(WindowState {
+            input_tx: channels.input_tx,
+            clip_tx: channels.clip_tx,
+            frame_rx: channels.frame_rx,
+            remote_clip_rx: channels.remote_clip_rx,
+            video_size: Mutex::new((0, 0)),
+            renderer: Mutex::new(None),
+            clipboard: Mutex::new(ClipboardSync::new()),
+        });
+        let state_ptr = Box::into_raw(state);
+
+        let hwnd = CreateWindowExW(
+            WINDOW_EX_STYLE::default(),
+            class_name,
+            w!("Riflo"),
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            1280,
+            800,
+            None,
+            None,
+            None,
+            Some(state_ptr as *const _),
+        );
+        if hwnd.as_ref().map(|h| h.0.is_null()).unwrap_or(true) {
+            let _ = Box::from_raw(state_ptr);
+            return;
+        }
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).into() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        let _ = Box::from_raw(state_ptr);
+    }
+}
+
+/// Pencere koordinatını uzak ekran (0-65535) normalize değerine çevirir —
+/// letterbox hesabı render ile aynı oranda.
+fn remote_point(x: i32, y: i32, client: RECT, video: (u32, u32)) -> Option<(i32, i32)> {
+    let (vw, vh) = video;
+    if vw == 0 || vh == 0 {
+        return None;
+    }
+    let cw = (client.right - client.left) as f64;
+    let ch = (client.bottom - client.top) as f64;
+    if cw <= 0.0 || ch <= 0.0 {
+        return None;
+    }
+    let scale = (cw / vw as f64).min(ch / vh as f64);
+    let fit_w = vw as f64 * scale;
+    let fit_h = vh as f64 * scale;
+    let off_x = (cw - fit_w) / 2.0;
+    let off_y = (ch - fit_h) / 2.0;
+    let nx = (x as f64 - off_x) / fit_w;
+    let ny = (y as f64 - off_y) / fit_h;
+    if !(0.0..=1.0).contains(&nx) || !(0.0..=1.0).contains(&ny) {
+        return None;
+    }
+    Some(((nx * 65535.0) as i32, (ny * 65535.0) as i32))
+}
+
+fn key_input(lparam: LPARAM, down: bool) -> Option<InputMessage> {
+    let scancode = ((lparam.0 >> 16) & 0xff) as u16;
+    let extended = (lparam.0 >> 24) & 1 == 1;
+    let full = if extended { scancode | EXTENDED_FLAG } else { scancode };
+    let usage = scancode_to_usage(full)?;
+    Some(InputMessage::Key {
+        usage_id: usage,
+        action: if down { KeyAction::Down } else { KeyAction::Up },
+    })
+}
+
+unsafe extern "system" fn wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe {
+        let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowState;
+        if state_ptr.is_null() {
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        let state = &*state_ptr;
+
+        match msg {
+            WM_NCCREATE => {
+                let create = lparam.0 as *const CREATESTRUCTW;
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, (*create).lpCreateParams as isize);
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            }
+            WM_PAINT | WM_TIMER => {
+                // bekleyen en yeni kareyi çiz — timer yoksa paint'te de dene
+                let mut latest = None;
+                while let Ok(frame) = state.frame_rx.try_recv() {
+                    latest = Some(frame);
+                }
+                if let Some(frame) = latest {
+                    *state.video_size.lock().unwrap() = (frame.width, frame.height);
+                    let mut guard = state.renderer.lock().unwrap();
+                    if guard.is_none() {
+                        if let Ok(renderer) = D3D11Renderer::new(hwnd, frame.width, frame.height) {
+                            guard.replace(renderer);
+                        }
+                    }
+                    if let Some(renderer) = guard.as_ref() {
+                        let _ = renderer.render_nv12(&frame.nv12, frame.width, frame.height);
+                    }
+                }
+                // pano: uzaktan gelenleri uygula, yerel değişimi karşıya gönder
+                while let Ok(message) = state.remote_clip_rx.try_recv() {
+                    let content = match &message {
+                        ClipboardMessage::Text(t) => Some(riflo_host_win::ClipboardContent::Text(t.clone())),
+                        ClipboardMessage::ImagePng(b) => Some(riflo_host_win::ClipboardContent::Png(b.clone())),
+                        _ => None,
+                    };
+                    if let Some(content) = content {
+                        let _ = state.clipboard.lock().unwrap().apply_remote(&content);
+                    }
+                }
+                if let Some(content) = state.clipboard.lock().unwrap().poll_local_change() {
+                    let message = match content {
+                        riflo_host_win::ClipboardContent::Text(t) => ClipboardMessage::Text(t),
+                        riflo_host_win::ClipboardContent::Png(b) => ClipboardMessage::ImagePng(b),
+                    };
+                    let _ = state.clip_tx.send(message);
+                }
+                // sürekli akış için timer kurulu değilse kur
+                let _ = SetTimer(Some(hwnd), 1, 16, None);
+                if msg == WM_PAINT {
+                    return DefWindowProcW(hwnd, msg, wparam, lparam);
+                }
+                return LRESULT(0);
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
+                let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+                if let Some(input) = key_input(lparam, down) {
+                    let _ = state.input_tx.send(input);
+                }
+                return LRESULT(0);
+            }
+            WM_MOUSEMOVE => {
+                let mut client = RECT::default();
+                let _ = GetClientRect(hwnd, &mut client);
+                let x = (lparam.0 & 0xffff) as i16 as i32;
+                let y = ((lparam.0 >> 16) & 0xffff) as i16 as i32;
+                let video = *state.video_size.lock().unwrap();
+                if let Some((nx, ny)) = remote_point(x, y, client, video) {
+                    let _ = state.input_tx.send(InputMessage::MouseMove {
+                        mode: MouseMoveMode::Absolute,
+                        x: nx,
+                        y: ny,
+                    });
+                }
+                return LRESULT(0);
+            }
+            WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONDOWN
+            | WM_MBUTTONUP => {
+                let button = match msg {
+                    WM_LBUTTONDOWN | WM_LBUTTONUP => MouseButton::Left,
+                    WM_RBUTTONDOWN | WM_RBUTTONUP => MouseButton::Right,
+                    _ => MouseButton::Middle,
+                };
+                let down = matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN);
+                if down {
+                    let _ = SetCapture(hwnd);
+                } else {
+                    let _ = ReleaseCapture();
+                }
+                let _ = state.input_tx.send(InputMessage::MouseButton {
+                    button,
+                    action: if down { KeyAction::Down } else { KeyAction::Up },
+                });
+                return LRESULT(0);
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wparam.0 >> 16) as i16 as i32) / 12; // 120 = 1 satır → 1/10 satır birimi
+                let _ = state.input_tx.send(InputMessage::Scroll { dx: 0, dy: delta as i16 });
+                return LRESULT(0);
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                return LRESULT(0);
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}

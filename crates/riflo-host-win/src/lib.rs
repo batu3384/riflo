@@ -32,7 +32,7 @@ pub use audio::{WasapiLoopbackCapture, WasapiRender};
 #[cfg(windows)]
 pub use inject::InputInjector;
 #[cfg(windows)]
-pub use clipboard::ClipboardSync;
+pub use clipboard::{ClipboardContent, ClipboardSync};
 #[cfg(windows)]
 pub use cursor::CursorTracker;
 #[cfg(all(windows, feature = "net-session"))]

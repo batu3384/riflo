@@ -3535,8 +3535,10 @@ name = "riflo-winapp"
 version = "0.1.0"
 dependencies = [
  "png",
+ "riflo-core",
  "riflo-crypto",
  "riflo-host-win",
+ "riflo-input",
  "riflo-net",
  "riflo-protocol",
  "tokio",

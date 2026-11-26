@@ -1,22 +1,60 @@
 #![windows_subsystem = "windows"]
 
-//! Riflo Windows uygulaması — sistem tepsisi host daemon'ı.
-//! Faz 1: kontrol edilen taraf (host). Kimlik, endpoint, eşleştirme, oturum kabulü.
-//! Faz 2 (sonra): kontrol eden taraf (client UI).
-//!
-//! cargo-xwin ile macOS'tan çapraz derlenir:
-//! `cargo xwin build -p riflo-winapp --target x86_64-pc-windows-msvc --release`
+//! Riflo Windows uygulaması.
+//! Argümansız: sistem tepsisi host daemon'ı (kontrol edilen taraf).
+//! `riflo.exe pair <peer-id> <pin>` — uzak cihazla eşleş.
+//! `riflo.exe connect <peer-id>` — uzak cihazı kontrol et (client).
 
+#[cfg(windows)]
+mod autostart;
+#[cfg(windows)]
+mod client;
 #[cfg(windows)]
 mod host;
 #[cfg(windows)]
-mod autostart;
+mod identity;
 #[cfg(windows)]
 mod tray;
 
 #[cfg(windows)]
 fn main() {
-    host::run();
+    let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("connect") => {
+            let Some(peer) = args.get(2) else {
+                fatal("kullanım: riflo.exe connect <peer-id>");
+                return;
+            };
+            if let Err(err) = client::connect_and_run(peer) {
+                fatal(&err);
+            }
+        }
+        Some("pair") => {
+            let (Some(peer), Some(pin)) = (args.get(2), args.get(3)) else {
+                fatal("kullanım: riflo.exe pair <peer-id> <6 haneli kod>");
+                return;
+            };
+            match client::pair_and_save(peer, pin) {
+                Ok(()) => fatal("Eşleşme tamamlandı — artık connect ile bağlanabilirsiniz."),
+                Err(err) => fatal(&err),
+            }
+        }
+        _ => host::run(),
+    }
+}
+
+#[cfg(windows)]
+fn fatal(message: &str) {
+    use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+    use windows::core::HSTRING;
+    unsafe {
+        let _ = MessageBoxW(
+            None,
+            &HSTRING::from(message),
+            &HSTRING::from("Riflo"),
+            MB_OK | MB_ICONERROR,
+        );
+    }
 }
 
 #[cfg(not(windows))]
