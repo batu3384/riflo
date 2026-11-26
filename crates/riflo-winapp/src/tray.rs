@@ -19,9 +19,16 @@ pub fn run(state: Arc<HostState>, device_name: String) -> ! {
     let show_pin = MenuItem::new("Eşleştirme kodu göster", true, None);
     let access = CheckMenuItem::new("Uzaktan erişim", true, true, None);
     let approval = CheckMenuItem::new("Her bağlantıda onay iste", true, false, None);
-    let autostart = CheckMenuItem::new("Windows ile başlat", true, crate::autostart::is_enabled(), None);
+    let autostart = CheckMenuItem::new(
+        "Windows ile başlat",
+        true,
+        crate::autostart::is_enabled(),
+        None,
+    );
     let quit = MenuItem::new("Çıkış", true, None);
-    let _ = menu.append_items(&[&status, &kill_all, &show_pin, &access, &approval, &autostart, &quit]);
+    let _ = menu.append_items(&[
+        &status, &kill_all, &show_pin, &access, &approval, &autostart, &quit,
+    ]);
 
     let icon_idle = app_icon(false);
     // oturum varken yeşil nokta rozeti — kullanıcı bir bakışta kontrol edildiğini görür
@@ -64,6 +71,10 @@ pub fn run(state: Arc<HostState>, device_name: String) -> ! {
         // menü olaylarını işle — channel non-blocking; mesaj pompasıyla dönüşümlü
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             if event.id == pin_id {
+                if state.pairing.pin_status() == riflo_net::PairingPinStatus::Exhausted {
+                    show_pairing_locked();
+                    continue;
+                }
                 // geçerli PIN varken aynısı gösterilir — yenisi eskiyi geçersiz
                 // kılardı; kullanıcı ekrandaki kodu giremeden ezilmesin (U4)
                 let pin = {
@@ -184,6 +195,28 @@ fn pump_messages() {
     std::thread::sleep(std::time::Duration::from_millis(100));
 }
 
+fn show_pairing_locked() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{MB_ICONWARNING, MB_OK, MessageBoxW};
+        use windows::core::w;
+        let text: Vec<u16> = "Çok fazla yanlış deneme. Bu kodun süresi dolunca yeniden üretin.\n"
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            MessageBoxW(
+                None,
+                windows::core::PCWSTR(text.as_ptr()),
+                w!("Riflo — Eşleştirme kilitli"),
+                MB_OK | MB_ICONWARNING,
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    eprintln!("eşleştirme kilitli: çok fazla yanlış deneme");
+}
+
 /// Eşleştirme PIN'ini MessageBox ile gösterir.
 /// İlk bağlantı akışı: kullanıcı tray menüsünde "Eşleştirme kodu göster"e basar,
 /// PIN üretilir ve bu diyalogda görünür.
@@ -215,12 +248,11 @@ pub fn ask_approval_messagebox(peer_label: &str) -> bool {
         IDYES, MB_ICONWARNING, MB_SYSTEMMODAL, MB_TOPMOST, MB_YESNO, MessageBoxW,
     };
     use windows::core::w;
-    let text: Vec<u16> = format!(
-        "\"{peer_label}\" bu bilgisayara uzaktan bağlanmak istiyor.\n\nİzin verilsin mi?"
-    )
-    .encode_utf16()
-    .chain(std::iter::once(0))
-    .collect();
+    let text: Vec<u16> =
+        format!("\"{peer_label}\" bu bilgisayara uzaktan bağlanmak istiyor.\n\nİzin verilsin mi?")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
     unsafe {
         MessageBoxW(
             None,

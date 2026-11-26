@@ -18,6 +18,8 @@ pub enum PairingPinStatus {
     Valid,
     Expired,
     UsedUp,
+    /// Beş yanlış deneme bu PIN'i kapattı; süre dolmadan yeni kod üretilmez.
+    Exhausted,
 }
 
 pub struct PairingState {
@@ -40,6 +42,17 @@ impl PairingState {
     }
 
     pub fn arm(&self, ttl_secs: u64) -> Result<String> {
+        if let Ok(guard) = self.challenge.lock()
+            && let Some(existing) = guard.as_ref()
+            && existing.is_exhausted()
+        {
+            let now = unix_time_secs().unwrap_or(0);
+            if now < existing.expires_at_unix_secs() {
+                return Err(NetError::InvalidConfig(
+                    "pairing locked after failed attempts".to_string(),
+                ));
+            }
+        }
         let challenge = PinChallenge::issue(ttl_secs).map_err(NetError::Crypto)?;
         let digits = std::str::from_utf8(challenge.pin().as_bytes())
             .map_err(|_| NetError::InvalidConfig("pin digits are not utf8".to_string()))?
@@ -84,6 +97,9 @@ impl PairingState {
             return PairingPinStatus::UsedUp;
         }
         let now = riflo_crypto::unix_time_secs().unwrap_or(0);
+        if challenge.is_exhausted() && now < challenge.expires_at_unix_secs() {
+            return PairingPinStatus::Exhausted;
+        }
         if now >= challenge.expires_at_unix_secs() {
             return PairingPinStatus::Expired;
         }
@@ -151,30 +167,49 @@ fn verify_pairing(
     let Ok(client_pub) = DevicePublicKey::from_bytes(connection.remote_peer().as_bytes()) else {
         return false;
     };
-    let message = pairing_message_to_sign(
-        challenge.pin().as_bytes(),
-        host_identity_pub,
-        client_pub.as_bytes(),
-        &request.nonce,
-    );
-    let signature = ed25519_dalek::Signature::from_bytes(&request.signature);
-    if client_pub.verify(&message, &signature).is_err() {
-        return false;
-    }
     let now = match unix_time_secs() {
         Ok(now) => now,
         Err(_) => return false,
     };
+    if !check_pairing_attempt(
+        challenge,
+        &client_pub,
+        host_identity_pub,
+        &request.nonce,
+        &request.signature,
+        now,
+    ) {
+        return false;
+    }
+    trusted.trust(client_pub).is_ok()
+}
+
+pub(crate) fn check_pairing_attempt(
+    challenge: &PinChallenge,
+    client_pub: &DevicePublicKey,
+    host_identity_pub: &[u8; 32],
+    nonce: &[u8; 16],
+    signature_bytes: &[u8; 64],
+    now: u64,
+) -> bool {
+    let message = pairing_message_to_sign(
+        challenge.pin().as_bytes(),
+        host_identity_pub,
+        client_pub.as_bytes(),
+        nonce,
+    );
+    let signature = ed25519_dalek::Signature::from_bytes(signature_bytes);
+    if client_pub.verify(&message, &signature).is_err() {
+        let _ = challenge.note_failure(now);
+        return false;
+    }
     let candidate = match riflo_crypto::PairingPin::from_digits(
-        std::str::from_utf8(challenge.pin().as_bytes()).unwrap_or("000000"),
+        std::str::from_utf8(challenge.pin().as_bytes()).unwrap_or(""),
     ) {
         Ok(pin) => pin,
         Err(_) => return false,
     };
-    if challenge.verify(&candidate, now) != PinVerification::Accepted {
-        return false;
-    }
-    trusted.trust(client_pub).is_ok()
+    challenge.verify(&candidate, now) == PinVerification::Accepted
 }
 
 /// Pairing sonucu — kabul durumu + host'un ilan ettiği cihaz adı (varsa).
@@ -233,5 +268,70 @@ pub async fn client_pair(
             host_name = text.to_owned();
         }
     }
-    Ok(PairingOutcome { accepted, host_name })
+    Ok(PairingOutcome {
+        accepted,
+        host_name,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use riflo_protocol::pairing::pairing_message_to_sign;
+
+    use super::*;
+
+    #[test]
+    fn five_bad_proofs_reject_the_real_pin_and_block_rearm() {
+        let host = DeviceIdentity::generate().expect("host");
+        let client = DeviceIdentity::generate().expect("client");
+        let state = PairingState::new();
+        let pin = state.arm(120).expect("arm");
+        let now = unix_time_secs().expect("now");
+        let nonce = [3_u8; 16];
+        let host_pub = *host.public_key().as_bytes();
+        let wrong: &[u8] = if pin == "000000" {
+            b"000001"
+        } else {
+            b"000000"
+        };
+        let guard = state.challenge.lock().expect("lock");
+        let challenge = guard.as_ref().expect("challenge");
+        for _ in 0..5 {
+            let message =
+                pairing_message_to_sign(wrong, &host_pub, client.public_key().as_bytes(), &nonce);
+            let signature = client.sign(&message).to_bytes();
+            assert!(!check_pairing_attempt(
+                challenge,
+                &client.public_key(),
+                &host_pub,
+                &nonce,
+                &signature,
+                now,
+            ));
+        }
+        let message = pairing_message_to_sign(
+            pin.as_bytes(),
+            &host_pub,
+            client.public_key().as_bytes(),
+            &nonce,
+        );
+        let signature = client.sign(&message).to_bytes();
+        assert!(
+            !check_pairing_attempt(
+                challenge,
+                &client.public_key(),
+                &host_pub,
+                &nonce,
+                &signature,
+                now,
+            ),
+            "real pin must fail once the attempt budget is spent"
+        );
+        drop(guard);
+        assert_eq!(state.pin_status(), PairingPinStatus::Exhausted);
+        assert!(
+            state.arm(120).is_err(),
+            "locked window must not mint a new pin"
+        );
+    }
 }

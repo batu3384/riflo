@@ -1,6 +1,6 @@
 # Riflo Güvenlik Şartnamesi
 
-Durum: Faz 1 taslağı / uygulama referansı
+Durum: hedef şartname. Uygulama notu 2026-11-26: eşleştirme transkripti, deneme kilidi ve güven listesi kodda var. Windows servisi (`RifloService`) yoktur; aşağıdaki servis maddeleri hedef davranıştır.
 
 ## 1. Güvenlik Hedefleri
 
@@ -57,7 +57,7 @@ Bulut hesabı zorunlu değildir. İlk güven kurulumu host üzerinde kullanıcı
 ### 5.1 PIN akışı
 
 - Host 6 haneli, tek kullanımlık ve kısa ömürlü PIN üretir.
-- PIN brute-force'a karşı deneme sayısı ve süre sınırına sahiptir.
+- PIN brute-force'a karşı deneme sayısı ve süre sınırına sahiptir. Beş başarısız imza kanıtı pencereyi kilitler; süre dolmadan yeni PIN üretilmez.
 - PIN doğrudan oturum anahtarı değildir; yalnızca cihaz açık anahtarlarının karşılıklı kaydedilmesini yetkilendiren pairing transcript'inin parçasıdır.
 - Pairing mesajları Ed25519 kimlikleriyle imzalanır.
 - PIN başarıyla kullanıldıktan sonra veya süresi dolduğunda geçersiz olur.
@@ -117,11 +117,11 @@ Uzaktan gelen giriş verisi host için yüksek yetkili kullanıcı eylemidir.
 
 ## 10. Pano ve Dosya Aktarımı
 
-- Pano senkronizasyonu varsayılan olarak metinle sınırlı olabilir; görsel/dosya gibi zengin içerik kullanıcı ayarına bağlıdır.
+- Pano metin ve PNG taşır. Tek çerçeve görsel tavanı yaklaşık 1 MiB'dir. Daha büyük PNG'ler en fazla 16 MiB olana kadar `0x03` parçalarıyla birleşir.
 - Hash tabanlı echo suppression uygulanır; aynı içerik iki taraf arasında sonsuz döngüye girmez.
 - Dosya aktarımında hedef yol traversal (`../`) ve symlink overwrite saldırıları engellenir.
 - Dosya adı ve boyutu kullanıcıya gösterilir; executable içerik için platform uyarıları korunur.
-- Aktarım kotası ve disk alanı kontrolü yazma işleminden önce uygulanır.
+- Aktarım kotası ve disk alanı kontrolü yazma işleminden önce uygulanır. Alıcı, ilan edilen boyutu aşan chunk'ı yazmaz.
 
 ## 11. Protokol Güvenliği
 
@@ -177,18 +177,18 @@ Cihaz kartlarında gösterilen son-oturum önizlemeleri yalnızca istemci cihazd
 ### Windows
 
 - Credential Manager/DPAPI kullanıcı bağlamına bağlanır.
-- `RifloService` Session 0 ile kullanıcı oturumu arasında ayrıcalıklı IPC vardır; bu kanal yalnızca yerel, kimliği doğrulanmış named pipe/ALPC üzerinden açılır.
-- Servis, uzak network peer'ından gelen ham veriyi doğrudan ayrıcalıklı bağlama taşımaz; önce kullanıcı oturumundaki yetkisiz süreçte doğrulanır.
+- `RifloService` henüz yoktur. Kilit ekranı ve UAC girdisi bu yüzden çalışmaz. Hedef: Session 0 servisi, kullanıcı oturumundaki ajan, yalnızca yerel ve kimliği doğrulanmış named pipe. Servis, uzak peer'ın ham verisini doğrudan ayrıcalıklı bağlama taşımaz.
 
-## 15. Faz 1 Güvenlik Kapsamı
+## 15. Uygulanan güvenlik kapsamı
 
-Faz 1 implementasyonunda gerçeklenenler:
+Kodda olanlar:
 
-- Ed25519 kimlik üretimi, imzalama ve doğrulama,
-- OS keyring üzerinden secret saklama arayüzü,
-- testler için yalnızca test amaçlı bellek içi store,
-- QUIC endpoint kimliğinin Ed25519 anahtardan türetilmesi,
-- trusted-peer predicate ile bilinmeyen peer reddi,
+- Ed25519 kimlik, imza ve QUIC uç kimliğiyle eşitlik kontrolü,
+- OS keyring ve testler için bellek içi store,
+- güven listesi, iptal ve açık oturumu kesme,
+- imzalı PIN transkripti, tek kullanımlık TTL, beş denemede kilit,
+- çerçeve, datagram, sohbet, pano ve dosya boyutu sınırları,
+- dosya adının yol parçalarından arındırılması ve symlink'e yazmayı reddetme,
 - WoL MAC format doğrulaması.
 
-PIN/QR pairing transcript'i Faz 4 öncesinde protokol seviyesinde tamamlanacaktır; mevcut PIN üretim ilkelleri tek başına tam eşleştirme protokolü olarak sunulmaz.
+Olmayanlar: Windows servisi, kilit ekranında girdi, 4:4:4 video.

@@ -261,10 +261,12 @@ public final class RifloHostHandle: @unchecked Sendable {
         case valid = 1
         case expired = 2
         case usedUp = 3
+        case exhausted = 4
     }
 
     /// PIN tek kullanımlık ve kısa ömürlü — banner açıkken bayat PIN göstermemek
-    /// için durum sorgusu; valid değilse yeniden arm edilmeli.
+    /// için durum sorgusu. Süresi dolan veya kullanılmış kod yenilenir; kilitli
+    /// pencere süre dolmadan yeni kod üretmez.
     public func pairingPinStatus() -> PairingPinStatus {
         PairingPinStatus(rawValue: riflo_host_pairing_status(handle)) ?? .disarmed
     }

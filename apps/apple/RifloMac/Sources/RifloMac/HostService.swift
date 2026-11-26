@@ -215,6 +215,12 @@ final class HostService {
     /// dolunca yenisi üretilir; ekranda hiçbir zaman geçersiz kod kalmaz.
     func beginPairing() {
         guard running, let controller else { return }
+        if controller.pairingPinStatus() == .exhausted {
+            pairingCode = nil
+            pairingQr = nil
+            error = "Çok fazla yanlış deneme. Bu pencere bitene kadar yeni kod yok."
+            return
+        }
         do {
             let pin = try controller.beginPairing()
             pairingCode = pin
@@ -229,6 +235,12 @@ final class HostService {
                 try? await Task.sleep(for: .seconds(2))
                 guard let self, let controller = self.controller, self.pairingCode != nil else { return }
                 self.refreshClients()
+                if controller.pairingPinStatus() == .exhausted {
+                    self.pairingCode = nil
+                    self.pairingQr = nil
+                    self.error = "Çok fazla yanlış deneme. Bu pencere bitene kadar yeni kod yok."
+                    return
+                }
                 guard controller.pairingPinStatus() != .valid, let fresh = try? controller.beginPairing() else { continue }
                 self.pairingCode = fresh
                 self.pairingQr = controller.pairingQrPayload(pin: fresh)

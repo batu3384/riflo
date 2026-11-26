@@ -993,7 +993,7 @@ pub unsafe extern "C" fn riflo_client_set_device_name(client: *mut RifloClient, 
 #[unsafe(no_mangle)]
 /// # Safety
 /// `riflo_host_pairing_status` requires a valid host handle.
-/// PIN yaşam durumu: 0=disarmed 1=valid 2=expired 3=used-up.
+/// PIN yaşam durumu: 0=disarmed 1=valid 2=expired 3=used-up 4=exhausted.
 /// PIN single-use ve kısa ömürlü — UI bayat PIN göstermemeli.
 pub unsafe extern "C" fn riflo_host_pairing_status(host: *mut RifloHost) -> i32 {
     if host.is_null() {
@@ -1004,6 +1004,7 @@ pub unsafe extern "C" fn riflo_host_pairing_status(host: *mut RifloHost) -> i32 
         riflo_net::PairingPinStatus::Valid => 1,
         riflo_net::PairingPinStatus::Expired => 2,
         riflo_net::PairingPinStatus::UsedUp => 3,
+        riflo_net::PairingPinStatus::Exhausted => 4,
     }
 }
 

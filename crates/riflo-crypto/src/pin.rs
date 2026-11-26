@@ -110,6 +110,25 @@ impl PinChallenge {
         self.expires_at_unix_secs
     }
 
+    /// İmza tutmayan eşleştirme denemesi. Beşinci kayıttan sonraki çağrı kilitler.
+    pub fn note_failure(&self, now_unix_secs: u64) -> PinVerification {
+        if now_unix_secs >= self.expires_at_unix_secs {
+            return PinVerification::Expired;
+        }
+        if self.used.load(Ordering::Acquire) {
+            return PinVerification::AlreadyUsed;
+        }
+        if self.is_exhausted() {
+            return PinVerification::TooManyAttempts;
+        }
+        self.record_failed_attempt();
+        PinVerification::Rejected
+    }
+
+    pub fn is_exhausted(&self) -> bool {
+        self.failed_attempts.load(Ordering::Acquire) >= PIN_MAX_FAILED_ATTEMPTS
+    }
+
     pub fn verify(&self, candidate: &PairingPin, now_unix_secs: u64) -> PinVerification {
         if now_unix_secs >= self.expires_at_unix_secs {
             return PinVerification::Expired;
@@ -221,6 +240,20 @@ mod tests {
             challenge.verify(challenge.pin(), now),
             PinVerification::TooManyAttempts
         );
+    }
+
+    #[test]
+    fn five_external_failures_lock_the_correct_pin() {
+        let challenge = PinChallenge::issue(60).expect("issue challenge");
+        let now = unix_time_secs().expect("unix time");
+        for _ in 0..5 {
+            assert_eq!(challenge.note_failure(now), PinVerification::Rejected);
+        }
+        assert_eq!(
+            challenge.verify(challenge.pin(), now),
+            PinVerification::TooManyAttempts
+        );
+        assert!(challenge.is_exhausted());
     }
 
     #[test]
