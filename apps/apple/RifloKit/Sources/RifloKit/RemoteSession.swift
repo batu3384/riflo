@@ -126,6 +126,7 @@ public final class RemoteSession: Identifiable {
     private var clipboard: ClipboardSync?
     #else
     private var lastClipboardText: String?
+    private var lastClipboardPng: Data?
     private var lastPasteboardChange = 0
     #endif
 
@@ -412,8 +413,13 @@ public final class RemoteSession: Identifiable {
         guard Preferences.shared.clipboardSync else { return }
         #if os(macOS)
         let box = box
-        let sync = ClipboardSync { text in
-            DispatchQueue.global(qos: .utility).async { try? box.session?.sendClipboardText(text) }
+        let sync = ClipboardSync { content in
+            DispatchQueue.global(qos: .utility).async {
+                switch content {
+                case .text(let text): try? box.session?.sendClipboardText(text)
+                case .png(let data): try? box.session?.sendClipboardPng(data)
+                }
+            }
         }
         clipboard = sync
         sync.start()
@@ -422,13 +428,23 @@ public final class RemoteSession: Identifiable {
         #endif
     }
 
-    private func applyRemoteClipboard(_ text: String) {
+    private func applyRemoteClipboard(_ content: ClipboardContent) {
         guard Preferences.shared.clipboardSync else { return }
         #if os(macOS)
-        clipboard?.applyRemote(text)
+        clipboard?.applyRemote(content)
         #else
-        lastClipboardText = text
-        UIPasteboard.general.string = text
+        switch content {
+        case .text(let text):
+            lastClipboardText = text
+            lastClipboardPng = nil
+            UIPasteboard.general.string = text
+        case .png(let data):
+            lastClipboardPng = data
+            lastClipboardText = nil
+            if let image = UIImage(data: data) {
+                UIPasteboard.general.image = image
+            }
+        }
         lastPasteboardChange = UIPasteboard.general.changeCount
         #endif
     }
@@ -441,8 +457,16 @@ public final class RemoteSession: Identifiable {
         let count = UIPasteboard.general.changeCount
         guard count != lastPasteboardChange else { return }
         lastPasteboardChange = count
+        // görsel önce — kullanıcının kopyaladığı görseldir; 12 MB üzeri atlanır
+        if let image = UIPasteboard.general.image, let png = image.pngData(), png.count <= 12 * 1024 * 1024, png != lastClipboardPng {
+            lastClipboardPng = png
+            lastClipboardText = nil
+            post { try? $0.sendClipboardPng(png) }
+            return
+        }
         guard let text = UIPasteboard.general.string, !text.isEmpty, text != lastClipboardText else { return }
         lastClipboardText = text
+        lastClipboardPng = nil
         post { try? $0.sendClipboardText(text) }
     }
     #endif

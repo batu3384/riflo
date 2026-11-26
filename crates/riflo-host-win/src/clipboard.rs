@@ -19,11 +19,33 @@ use windows::Win32::System::DataExchange::{
 #[cfg(windows)]
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 
+/// Pano içeriği — metin ya da PNG görsel baytları.
+#[cfg(windows)]
+pub enum ClipboardContent {
+    Text(String),
+    Png(Vec<u8>),
+}
+
+/// "PNG" kayıtlı pano formatı — Chrome/Office/Firefox'un kullandığı de-facto standart.
+/// Format id process başına bir kez alınır; CF_DIB dönüşümü şimdilik kapsam dışı.
+#[cfg(windows)]
+fn png_format() -> Option<u32> {
+    use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
+    use windows::core::w;
+    static FORMAT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    // 0 hata demektir — geçersiz formatla yazma denemesi yapılmaz
+    match *FORMAT.get_or_init(|| unsafe { RegisterClipboardFormatW(w!("PNG")) }) {
+        0 => None,
+        id => Some(id),
+    }
+}
+
 /// Windows panosu — thread-local kullanım; clipboard zaten serialized system resource.
 #[cfg(windows)]
 pub struct ClipboardSync {
     last_sequence: u32,
     last_applied_remote: Option<String>,
+    last_applied_remote_png: Option<Vec<u8>>,
 }
 
 #[cfg(windows)]
@@ -40,17 +62,23 @@ impl ClipboardSync {
         Self {
             last_sequence: seq,
             last_applied_remote: None,
+            last_applied_remote_png: None,
         }
     }
 
-    /// Pano değiştiyse yeni metni döner — yoksa None.
-    /// Uzak-taraftan-uygulanan metinle aynıysa loop prevention: bildirmez.
-    pub fn poll_local_change(&mut self) -> Option<String> {
+    /// Pano değiştiyse yeni içeriği döner — yoksa None. Görsel metinden önceliklidir
+    /// (kullanıcının kopyaladığı odur). Uzaktan uygulananla aynıysa loop prevention: bildirmez.
+    pub fn poll_local_change(&mut self) -> Option<ClipboardContent> {
         let seq = unsafe { GetClipboardSequenceNumber() };
         if seq == self.last_sequence {
             return None;
         }
         self.last_sequence = seq;
+        if let Some(png) = read_clipboard_png() {
+            if !png.is_empty() && self.last_applied_remote_png.as_deref() != Some(png.as_slice()) {
+                return Some(ClipboardContent::Png(png));
+            }
+        }
         let text = read_clipboard_text().ok()?;
         if text.is_empty() {
             return None;
@@ -58,13 +86,21 @@ impl ClipboardSync {
         if self.last_applied_remote.as_deref() == Some(text.as_str()) {
             return None;
         }
-        Some(text)
+        Some(ClipboardContent::Text(text))
     }
 
-    /// Uzak metni panoya uygular — sonraki poll'da loop prevention için saklar.
-    pub fn apply_remote(&mut self, text: &str) -> Result<(), HostError> {
-        self.last_applied_remote = Some(text.to_string());
-        write_clipboard_text(text)?;
+    /// Uzak içeriği panoya uygular — sonraki poll'da loop prevention için saklar.
+    pub fn apply_remote(&mut self, content: &ClipboardContent) -> Result<(), HostError> {
+        match content {
+            ClipboardContent::Text(text) => {
+                self.last_applied_remote = Some(text.clone());
+                write_clipboard_text(text)?;
+            }
+            ClipboardContent::Png(png) => {
+                self.last_applied_remote_png = Some(png.clone());
+                write_clipboard_png(png)?;
+            }
+        }
         self.last_sequence = unsafe { GetClipboardSequenceNumber() };
         Ok(())
     }
@@ -123,6 +159,65 @@ fn write_clipboard_text(text: &str) -> Result<(), HostError> {
             let _ = GlobalUnlock(mem);
             // SetClipboardData basarili olursa sahiplik sisteme gecer — free etmiyoruz
             SetClipboardData(CF_UNICODETEXT, Some(HANDLE(mem.0)))
+                .map_err(|err| HostError::Clipboard(format!("set data: {err}")))?;
+            Ok(())
+        })();
+        let _ = CloseClipboard();
+        result
+    }
+}
+
+#[cfg(windows)]
+fn read_clipboard_raw(format: u32) -> Option<Vec<u8>> {
+    use windows::Win32::System::Memory::GlobalSize;
+    unsafe {
+        if IsClipboardFormatAvailable(format).is_err() {
+            return None;
+        }
+        OpenClipboard(None).ok()?;
+        let result = (|| {
+            let handle = GetClipboardData(format).ok()?;
+            let hmem = HGLOBAL(handle.0);
+            if hmem.is_invalid() {
+                return None;
+            }
+            let size = GlobalSize(hmem);
+            let ptr = GlobalLock(hmem);
+            if ptr.is_null() || size == 0 {
+                return None;
+            }
+            let bytes = std::slice::from_raw_parts(ptr as *const u8, size).to_vec();
+            let _ = GlobalUnlock(hmem);
+            Some(bytes)
+        })();
+        let _ = CloseClipboard();
+        result
+    }
+}
+
+#[cfg(windows)]
+fn read_clipboard_png() -> Option<Vec<u8>> {
+    read_clipboard_raw(png_format()?)
+}
+
+#[cfg(windows)]
+fn write_clipboard_png(png: &[u8]) -> Result<(), HostError> {
+    let format = png_format().ok_or_else(|| HostError::Clipboard("png format yok".into()))?;
+    unsafe {
+        OpenClipboard(None)
+            .map_err(|err| HostError::Clipboard(format!("open: {err}")))?;
+        let result = (|| {
+            EmptyClipboard().map_err(|err| HostError::Clipboard(format!("empty: {err}")))?;
+            let mem = GlobalAlloc(GMEM_MOVEABLE, png.len())
+                .map_err(|err| HostError::Clipboard(format!("alloc: {err}")))?;
+            let ptr = GlobalLock(mem);
+            if ptr.is_null() {
+                return Err(HostError::Clipboard("lock basarisiz".into()));
+            }
+            std::ptr::copy_nonoverlapping(png.as_ptr(), ptr as *mut u8, png.len());
+            let _ = GlobalUnlock(mem);
+            // SetClipboardData basarili olursa sahiplik sisteme gecer — free etmiyoruz
+            SetClipboardData(format, Some(HANDLE(mem.0)))
                 .map_err(|err| HostError::Clipboard(format!("set data: {err}")))?;
             Ok(())
         })();

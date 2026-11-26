@@ -1811,6 +1811,39 @@ pub unsafe extern "C" fn riflo_session_send_clipboard_text(
     }
 }
 
+/// Sends clipboard PNG image bytes on an established session.
+/// # Safety
+/// Requires a valid session handle; `data` must be readable for `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn riflo_session_send_clipboard_png(
+    session: *mut RifloSession,
+    data: *const u8,
+    len: usize,
+) -> i32 {
+    if session.is_null() || data.is_null() || len == 0 {
+        return -1;
+    }
+    // pano görseli akışı kilitlemesin: 16 MB üzeri reddedilir (8K ekran görüntüsü ~10 MB)
+    if len > 16 * 1024 * 1024 {
+        return -1;
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(data, len) }.to_vec();
+    let message = riflo_protocol::ClipboardMessage::ImagePng(bytes);
+    let guard = match unsafe { (*session).kind.lock() } {
+        Ok(guard) => guard,
+        Err(_) => return -2,
+    };
+    let result = match guard.as_ref() {
+        Some(SessionKind::Host(host)) => runtime().block_on(host.send_clipboard(&message)),
+        Some(SessionKind::Client(client)) => runtime().block_on(client.send_clipboard(&message)),
+        None => return -4,
+    };
+    match result {
+        Ok(()) => 0,
+        Err(_) => -3,
+    }
+}
+
 #[unsafe(no_mangle)]
 /// # Safety
 pub unsafe extern "C" fn riflo_session_announce_capabilities(

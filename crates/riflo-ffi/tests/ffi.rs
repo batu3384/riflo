@@ -38,9 +38,13 @@ extern "C" fn on_fps(_user: *mut core::ffi::c_void, _fps: u16) {}
 
 static CLIPBOARD_LEN: AtomicUsize = AtomicUsize::new(0);
 
+static CLIPBOARD_PNG_LEN: AtomicUsize = AtomicUsize::new(0);
+
 extern "C" fn on_clipboard(_user: *mut core::ffi::c_void, kind: i32, _data: *const u8, len: usize) {
     if kind == 1 {
         CLIPBOARD_LEN.store(len, Ordering::SeqCst);
+    } else if kind == 2 {
+        CLIPBOARD_PNG_LEN.store(len, Ordering::SeqCst);
     }
 }
 
@@ -227,6 +231,30 @@ fn ffi_host_client_video_and_input_roundtrip() {
         CLIPBOARD_LEN.load(Ordering::SeqCst),
         "pano-testi".len(),
         "clipboard text must reach host through ffi"
+    );
+
+    // png pano — baytlar wire'dan birebir geçmeli (içerik doğrulanmaz, taşıma testi)
+    let png: Vec<u8> = vec![137, 80, 78, 71, 13, 10, 26, 10, 42, 42];
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_session_send_clipboard_png(client_session, png.as_ptr(), png.len()) },
+        0
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while CLIPBOARD_PNG_LEN.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(
+        CLIPBOARD_PNG_LEN.load(Ordering::SeqCst),
+        png.len(),
+        "clipboard png bytes must reach host through ffi"
+    );
+
+    // 16 MB üzeri reddedilir — pano akışı kilitlememeli
+    let huge = vec![0u8; 16 * 1024 * 1024 + 1];
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_session_send_clipboard_png(client_session, huge.as_ptr(), huge.len()) },
+        -1,
+        "oversized png rejected"
     );
 
     assert_eq!(

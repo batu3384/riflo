@@ -3,6 +3,11 @@ import Foundation
 
 public typealias RifloMonitorInfo = CRiflo.RifloMonitorInfo
 
+/// Pano içeriği — metin ya da PNG görsel. kind 1=metin, 2=png (çekirdek FFI sabitleri).
+public enum ClipboardContent: Sendable {
+    case text(String)
+    case png(Data)
+}
 public final class RifloSession: @unchecked Sendable {
     var handle: OpaquePointer?
     var retainedContext: UnsafeMutableRawPointer?
@@ -63,6 +68,14 @@ public final class RifloSession: @unchecked Sendable {
     public func sendClipboardText(_ text: String) throws {
         try text.withCString { cstr in
             try require(riflo_session_send_clipboard_text(handle, cstr))
+        }
+    }
+
+    /// PNG pano görseli gönderir — 16 MB üzeri çekirdekte reddedilir.
+    public func sendClipboardPng(_ data: Data) throws {
+        try data.withUnsafeBytes { buf in
+            guard let base = buf.baseAddress else { return }
+            try require(riflo_session_send_clipboard_png(handle, base.assumingMemoryBound(to: UInt8.self), buf.count))
         }
     }
 
@@ -238,7 +251,7 @@ final class HostAcceptContext {
     var onBitrate: (UInt32) -> Void = { _ in }
     var onFps: (UInt16) -> Void = { _ in }
     var onInput: (InputEvent) -> Void = { _ in }
-    var onClipboard: (String) -> Void = { _ in }
+    var onClipboard: (ClipboardContent) -> Void = { _ in }
 }
 
 final class MonitorContext {
@@ -297,11 +310,13 @@ private let hostInputCallback: @convention(c) (UnsafeMutableRawPointer?, Int32, 
 }
 
 private let hostClipboardCallback: @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<UInt8>?, UInt) -> Void = { userData, kind, data, len in
-    guard kind == 1, let userData, let data, len > 0 else { return }
+    guard let userData, let data, len > 0 else { return }
     let context = Unmanaged<HostAcceptContext>.fromOpaque(userData).takeUnretainedValue()
     let bytes = UnsafeBufferPointer(start: data, count: Int(len))
-    if let text = String(bytes: bytes, encoding: .utf8) {
-        context.onClipboard(text)
+    if kind == 1, let text = String(bytes: bytes, encoding: .utf8) {
+        context.onClipboard(.text(text))
+    } else if kind == 2 {
+        context.onClipboard(.png(Data(bytes)))
     }
 }
 
@@ -313,11 +328,13 @@ private let clientAudioCallback: @convention(c) (UnsafeMutableRawPointer?, Unsaf
 }
 
 private let clientClipboardCallback: @convention(c) (UnsafeMutableRawPointer?, Int32, UnsafePointer<UInt8>?, UInt) -> Void = { userData, kind, data, len in
-    guard kind == 1, let userData, let data, len > 0 else { return }
+    guard let userData, let data, len > 0 else { return }
     let context = Unmanaged<ClientConnectContext>.fromOpaque(userData).takeUnretainedValue()
     let bytes = UnsafeBufferPointer(start: data, count: Int(len))
-    if let text = String(bytes: bytes, encoding: .utf8) {
-        context.onClipboard(text)
+    if kind == 1, let text = String(bytes: bytes, encoding: .utf8) {
+        context.onClipboard(.text(text))
+    } else if kind == 2 {
+        context.onClipboard(.png(Data(bytes)))
     }
 }
 
@@ -327,7 +344,7 @@ extension RifloHostHandle {
         onBitrate: @escaping (UInt32) -> Void,
         onFps: @escaping (UInt16) -> Void,
         onInput: @escaping (InputEvent) -> Void,
-        onClipboard: @escaping (String) -> Void = { _ in }
+        onClipboard: @escaping (ClipboardContent) -> Void = { _ in }
     ) throws -> RifloSession {
         let context = HostAcceptContext()
         context.onKeyframeRequest = onKeyframeRequest
@@ -362,7 +379,7 @@ extension RifloHostHandle {
 final class ClientConnectContext {
     var onFrame: (UInt64, UInt8, Bool, UnsafeRawBufferPointer) -> Void = { _, _, _, _ in }
     var onCursor: (InputEvent) -> Void = { _ in }
-    var onClipboard: (String) -> Void = { _ in }
+    var onClipboard: (ClipboardContent) -> Void = { _ in }
     var onAudio: ([Int16]) -> Void = { _ in }
 }
 
@@ -384,7 +401,7 @@ extension RifloClientHandle {
         to device: DiscoveredDevice,
         onFrame: @escaping (UInt64, UInt8, Bool, UnsafeRawBufferPointer) -> Void,
         onCursor: @escaping (InputEvent) -> Void,
-        onClipboard: @escaping (String) -> Void = { _ in },
+        onClipboard: @escaping (ClipboardContent) -> Void = { _ in },
         onAudio: @escaping ([Int16]) -> Void = { _ in }
     ) throws -> RifloSession {
         // WAN placeholder: ip 0.0.0.0 — relay/holepunching yoluna delege et.
@@ -436,7 +453,7 @@ extension RifloClientHandle {
         peerId: String,
         onFrame: @escaping (UInt64, UInt8, Bool, UnsafeRawBufferPointer) -> Void,
         onCursor: @escaping (InputEvent) -> Void,
-        onClipboard: @escaping (String) -> Void = { _ in },
+        onClipboard: @escaping (ClipboardContent) -> Void = { _ in },
         onAudio: @escaping ([Int16]) -> Void = { _ in }
     ) throws -> RifloSession {
         let context = ClientConnectContext()

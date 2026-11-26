@@ -175,8 +175,8 @@ final class HostController: NSObject, @unchecked Sendable {
                     onInput: { [weak self] event in
                         self?.injectInput(event)
                     },
-                    onClipboard: { [weak self] text in
-                        self?.clipboardSync?.applyRemote(text)
+                    onClipboard: { [weak self] content in
+                        self?.clipboardSync?.applyRemote(content)
                     }
                 )
                 cursorTracker?.stop()
@@ -198,10 +198,13 @@ final class HostController: NSObject, @unchecked Sendable {
                 }
                 self.cursorTracker = tracker
                 tracker.start()
-                let sync = ClipboardSync { [weak session] text in
+                let sync = ClipboardSync { [weak session] content in
                     guard let session else { return }
                     Task.detached {
-                        try? session.sendClipboardText(text)
+                        switch content {
+                        case .text(let text): try? session.sendClipboardText(text)
+                        case .png(let data): try? session.sendClipboardPng(data)
+                        }
                     }
                 }
                 self.clipboardSync = sync

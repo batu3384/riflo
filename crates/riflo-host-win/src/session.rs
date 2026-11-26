@@ -170,11 +170,14 @@ pub fn run_capture_loop(
 pub async fn run_clipboard_loop(session: Arc<HostSession>, stop: Arc<AtomicBool>) {
     let mut sync = ClipboardSync::new();
     while !stop.load(Ordering::Relaxed) {
-        if let Some(text) = sync.poll_local_change() {
+        if let Some(content) = sync.poll_local_change() {
+            use crate::clipboard::ClipboardContent;
+            let message = match content {
+                ClipboardContent::Text(text) => riflo_protocol::ClipboardMessage::Text(text),
+                ClipboardContent::Png(png) => riflo_protocol::ClipboardMessage::ImagePng(png),
+            };
             // gönderim hatası döngüyü öldürmemeli — pano best-effort senkron
-            let _ = session
-                .send_clipboard(&riflo_protocol::ClipboardMessage::Text(text))
-                .await;
+            let _ = session.send_clipboard(&message).await;
         }
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
@@ -182,13 +185,14 @@ pub async fn run_clipboard_loop(session: Arc<HostSession>, stop: Arc<AtomicBool>
 
 /// Uzak pano metnini sisteme uygulayan callback adaptörü.
 /// HostSession constructor'ının istediği `FnMut(ClipboardMessage) + Send` imzasına uyar.
-/// image pano shortcut: metin-only — RifloWinUI fazında genişletilecek.
 pub fn clipboard_apply_callback() -> impl FnMut(riflo_protocol::ClipboardMessage) + Send {
     let mut sync = ClipboardSync::new();
     move |message| {
-        let riflo_protocol::ClipboardMessage::Text(text) = message else {
-            return;
+        use crate::clipboard::ClipboardContent;
+        let content = match message {
+            riflo_protocol::ClipboardMessage::Text(text) => ClipboardContent::Text(text),
+            riflo_protocol::ClipboardMessage::ImagePng(png) => ClipboardContent::Png(png),
         };
-        let _ = sync.apply_remote(&text);
+        let _ = sync.apply_remote(&content);
     }
 }

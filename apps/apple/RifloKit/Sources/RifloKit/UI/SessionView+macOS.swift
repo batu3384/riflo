@@ -12,6 +12,7 @@ public struct SessionWindowView: View {
     let onClose: () -> Void
     @State private var chromeVisible = true
     @State private var hideTask: Task<Void, Never>?
+    @State private var dropTargeted = false
     @State private var importing = false
     @State private var typing = false
 
@@ -27,7 +28,22 @@ public struct SessionWindowView: View {
                 pointerMoved(location)
             }
             .accessibilityIdentifier("riflo-session-surface")
-            .onDrop(of: [.fileURL], isTargeted: nil, perform: drop)
+            .onDrop(of: [.fileURL], isTargeted: $dropTargeted, perform: drop)
+            .overlay {
+                if dropTargeted {
+                    RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(Riflo.accent, lineWidth: 3)
+                        .padding(6)
+                        .overlay {
+                            Text("Bırakınca karşıya gönderilir")
+                                .font(.title3.weight(.medium))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 18).padding(.vertical, 10)
+                                .glassEffect(.regular.tint(Riflo.accent.opacity(0.6)), in: .capsule)
+                        }
+                        .allowsHitTesting(false)
+                }
+            }
 
             SessionStatusOverlay(session: session, onClose: onClose)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

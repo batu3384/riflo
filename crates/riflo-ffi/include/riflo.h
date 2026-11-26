@@ -137,6 +137,9 @@ int32_t riflo_host_terminate_all_sessions(RifloHost* host);
 /* Yalnizca verilen cihazin oturumunu kapatir — peer_id hex string.
    Donus: 1 oturum kapatildi, 0 oturumu yoktu, negatif hata. */
 int32_t riflo_host_terminate_peer(RifloHost* host, const char* peer_id);
+
+/* Pano PNG goruntusu gonderir — data len byte okunabilir olmali; 16 MB uzeri reddedilir. */
+int32_t riflo_session_send_clipboard_png(RifloSession* session, const uint8_t* data, size_t len);
 int32_t riflo_host_active_session_count(RifloHost* host);
 
 int32_t riflo_client_revoke_peer(RifloClient* client, const char* peer_id);
