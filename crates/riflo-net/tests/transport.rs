@@ -264,10 +264,19 @@ async fn mdns_advertised_peer_is_discovered_on_loopback_host() {
     let advertiser =
         MdnsAdvertiser::start(peer_id, ports, "Riflo Test Host", None).expect("advertise mDNS");
     let browser = MdnsBrowser::start().expect("browse mDNS");
-    let discovered = browser
-        .discover_one(Duration::from_secs(5))
-        .await
-        .expect("discover advertised peer");
+    // mDNS ortamı paylaşımlı: aynı makinede gerçek Riflo uygulaması da yayın yapıyor
+    // olabilir — ilk bulunanı değil, kendi peer'ımızı bulana kadar dinle
+    let discovered = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match browser.next_event().await {
+                Ok(riflo_net::BrowseEvent::Found(peer)) if peer.peer_id == peer_id => break peer,
+                Ok(_) => continue,
+                Err(err) => panic!("browse error: {err}"),
+            }
+        }
+    })
+    .await
+    .expect("discover advertised peer");
     assert_eq!(discovered.peer_id, peer_id);
     assert_eq!(discovered.device_name.as_deref(), Some("Riflo Test Host"));
     assert!(!discovered.direct_addrs.is_empty());
