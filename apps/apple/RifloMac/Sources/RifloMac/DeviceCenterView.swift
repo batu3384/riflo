@@ -89,6 +89,22 @@ struct DeviceCenterView: View {
                     }
                 }
             }
+            // UI test otomasyonu: -uitest-hostmode host+onay politikası+pairing arm edip
+            // PIN'i dosyaya yazar — harness --connect ile onay akışı uçtan uca doğrulanır
+            if CommandLine.arguments.contains("-uitest-hostmode") {
+                if !appState.hostEnabled { appState.toggleHost() }
+                appState.requireApproval = true
+                if appState.pairingPin == nil { appState.togglePairing() }
+                Task { @MainActor in
+                    for _ in 0..<40 {
+                        if let pin = appState.pairingPin {
+                            try? pin.write(toFile: "/tmp/riflo-app-pin", atomically: true, encoding: .utf8)
+                            return
+                        }
+                        try? await Task.sleep(for: .milliseconds(250))
+                    }
+                }
+            }
             #endif
         }
         .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in

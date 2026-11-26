@@ -161,6 +161,91 @@ func discoveryMain() {
 
 // iOS sim / gerçek cihaz discovery doğrulaması için sürekli advertise eden host.
 // Ayrı process/cihazın keşfini bekler; Ctrl+C ile kapatılır.
+// --connect: macOS uygulama host'una karşı cross-process client doğrulaması.
+// İlk keşfedilen cihazı /tmp/riflo-app-pin ile eşleştirip bağlanır — host tarafı
+// onay/red akışının uçtan uca doğrulaması için kullanılır.
+func connectMain() {
+    setenv("RIFLO_IDENTITY_ACCOUNT", "e2e-connect-client", 1)
+    setenv("RIFLO_IDENTITY_MEMORY", "1", 1)
+    let client: RifloClientHandle
+    do {
+        client = try RifloClientHandle()
+    } catch {
+        fail("connect client oluşturulamadı: \(error)")
+    }
+    final class DiscoState: @unchecked Sendable {
+        var found: DiscoveredDevice?
+        let sem = DispatchSemaphore(value: 0)
+    }
+    let discoState = DiscoState()
+    let discovery = RifloDiscoveryService()
+    do {
+        try discovery.start { device in
+            if discoState.found == nil {
+                discoState.found = device
+                discoState.sem.signal()
+            }
+        }
+    } catch {
+        fail("connect discovery start hatası: \(error)")
+    }
+    if discoState.sem.wait(timeout: .now() + 15) == .timedOut {
+        fail("15s içinde host keşfedilemedi")
+    }
+    guard let device = discoState.found else { fail("discovery state boş") }
+    print("e2e-connect: hedef \(device.name) \(device.ip):\(device.port)")
+    guard let pin = try? String(contentsOfFile: "/tmp/riflo-app-pin", encoding: .utf8)
+        .trimmingCharacters(in: .whitespacesAndNewlines), pin.count == 6 else {
+        fail("/tmp/riflo-app-pin okunamadı — uygulama -uitest-hostmode ile mi başlatıldı?")
+    }
+    do {
+        try client.pair(ip: device.ip, port: device.port, peerId: device.peerId, pin: pin)
+        print("e2e-connect: pair OK")
+    } catch {
+        fail("pair hatası: \(error)")
+    }
+    // bağlantı — host require-approval ise onaylanana kadar bloklar;
+    // red edilirse hata ile düşer
+    final class FrameCount: @unchecked Sendable {
+        var n = 0
+        let lock = NSLock()
+    }
+    let frames = FrameCount()
+    do {
+        let session = try client.connect(
+            to: device,
+            onFrame: { _, _, _, _ in
+                frames.lock.lock()
+                frames.n += 1
+                frames.lock.unlock()
+            },
+            onCursor: { _ in },
+            onClipboard: { _ in },
+            onAudio: { _ in }
+        )
+        print("CONNECT PASS: oturum kuruldu — host onayı kabul edildi")
+        fflush(stdout)
+        // onay/red ayrımı: red veya timeout'da host session'ı kapatır —
+        // isClosed seyri kararın gerçekten uygulandığını kanıtlar
+        for tick in 1...40 {
+            Thread.sleep(forTimeInterval: 1)
+            frames.lock.lock()
+            let n = frames.n
+            frames.lock.unlock()
+            print("e2e-connect: tick \(tick) isClosed=\(session.isClosed) frames=\(n)")
+            fflush(stdout)
+            if session.isClosed { break }
+        }
+        session.close()
+        print("e2e-connect: oturum kapatıldı")
+        exit(0)
+    } catch {
+        print("CONNECT FAIL: \(error.localizedDescription)")
+        fflush(stdout)
+        exit(2)
+    }
+}
+
 func advertiseOnlyMain() {
     setenv("RIFLO_IDENTITY_ACCOUNT", "e2e-adv-host", 1)
     setenv("RIFLO_IDENTITY_MEMORY", "1", 1)
@@ -335,6 +420,10 @@ if CommandLine.arguments.contains("--discovery") {
 }
 if CommandLine.arguments.contains("--advertise") {
     advertiseOnlyMain()
+    return
+}
+if CommandLine.arguments.contains("--connect") {
+    connectMain()
     return
 }
 let codecArg: VideoCodec = CommandLine.arguments.contains("--codec") && CommandLine.arguments.drop(while: { $0 != "--codec" }).dropFirst().first == "h264" ? .h264 : .hevc
