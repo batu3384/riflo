@@ -1,0 +1,50 @@
+import RifloKit
+import SwiftUI
+
+/// Menü çubuğu: uzaktan erişim durumu ve hızlı eylemler. Pencere kapalıyken
+/// bu Mac'in kontrol edildiği her zaman buradan görünür.
+struct MenuBarContent: View {
+    let model: AppModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Text(model.host.statusText)
+        if model.host.activeSessions > 0 {
+            Button("Tüm bağlantıları kes") { model.host.disconnectAll() }
+        }
+        Toggle("Uzaktan erişim", isOn: Binding(get: { model.host.running }, set: { model.host.setEnabled($0) }))
+        Button("Yeni cihaz ekle…") {
+            model.host.setEnabled(true)
+            model.host.beginPairing()
+            showMain(thisMac: true)
+        }
+        .disabled(!model.host.running)
+        Divider()
+        let paired = model.directory.pairedDevices
+        if !paired.isEmpty {
+            Section("Bağlan") {
+                ForEach(paired.prefix(8)) { device in
+                    Button {
+                        if let session = model.directory.connect(device) {
+                            openWindow(id: "session", value: session.id)
+                            NSApp.activate()
+                        }
+                    } label: {
+                        Label(device.displayName, systemImage: device.symbol)
+                    }
+                }
+            }
+            Divider()
+        }
+        Button("Riflo'yu aç") { showMain(thisMac: false) }
+            .keyboardShortcut("o")
+        Button("Çıkış") { NSApp.terminate(nil) }
+            .keyboardShortcut("q")
+    }
+
+    private func showMain(thisMac: Bool) {
+        openWindow(id: "main")
+        NSApp.activate()
+        if thisMac { NotificationCenter.default.post(name: .rifloShowThisMac, object: nil) }
+    }
+}

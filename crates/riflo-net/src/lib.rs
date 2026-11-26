@@ -24,7 +24,7 @@ pub use control_plane::{
     EncoderControl, NoopEncoderControl, recv_control_message, send_control_message,
 };
 pub use discovery::{
-    MDNS_SERVICE_TYPE, MdnsAdvertiser, MdnsBrowser, MdnsPorts, parse_resolved_service,
+    BrowseEvent, MDNS_SERVICE_TYPE, MdnsAdvertiser, MdnsBrowser, MdnsPorts, parse_resolved_service,
 };
 pub use dispatch::{DatagramDispatcher, DispatchStats};
 pub use endpoint::{CONNECTION_CLOSE_AUTH_FAILURE, EndpointConfig, NetworkMode, RifloEndpoint};

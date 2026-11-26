@@ -6,6 +6,8 @@ import RifloMedia
 // Soak enstrümantasyonu — her iki encode akışından (loopback/advertise) erişilebilir.
 nonisolated(unsafe) var gEncodeAttempts = 0
 nonisolated(unsafe) var gSendVideoOk = 0
+/// İstemci anahtar kare istediğinde (decoder ilk kareyi kaçırdıysa) gerçek host gibi yanıt verilir.
+nonisolated(unsafe) var gKeyframeRequested = false
 nonisolated(unsafe) var gSendVideoErr = 0
 let gInstrLock = NSLock()
 
@@ -131,7 +133,8 @@ func discoveryMain() {
     let discoState = DiscoState()
     let discovery = RifloDiscoveryService()
     do {
-        try discovery.start { device in
+        try discovery.start { event in
+            guard case .found(let device) = event else { return }
             if device.name == "riflo-e2e-disco" && discoState.found == nil {
                 discoState.found = device
                 discoState.sem.signal()
@@ -182,7 +185,8 @@ func connectMain() {
     let discoState = DiscoState()
     let discovery = RifloDiscoveryService()
     do {
-        try discovery.start { device in
+        try discovery.start { event in
+            guard case .found(let device) = event else { return }
             if discoState.found == nil {
                 discoState.found = device
                 discoState.sem.signal()
@@ -260,6 +264,7 @@ func advertiseOnlyMain() {
         // test runner okuyup uygulamaya launch argument olarak geçer
         let pin = try host.beginPairing(ttl: 3600)
         try? pin.write(toFile: "/tmp/riflo-test-pin", atomically: true, encoding: .utf8)
+        try? ((try? host.peerId) ?? "").write(toFile: "/tmp/riflo-test-peer", atomically: true, encoding: .utf8)
         print("advertise-only: aktif peerId=\((try? host.peerId) ?? "?") pairing-armed — Ctrl+C ile kapat")
         fflush(stdout)
         // cross-device video doğrulaması: oturum kabul edilince sentetik akış başlar
@@ -271,7 +276,7 @@ func advertiseOnlyMain() {
                 // XCUITest tap gönderip bu dosyayı assert eder
                 try? "".write(toFile: "/tmp/riflo-host-input.log", atomically: true, encoding: .utf8)
                 let session = try host.acceptSession(
-                    onKeyframeRequest: {},
+                    onKeyframeRequest: { gInstrLock.lock(); gKeyframeRequested = true; gInstrLock.unlock() },
                     onBitrate: { _ in },
                     onFps: { _ in },
                     onInput: { event in
@@ -396,6 +401,11 @@ func streamSyntheticVideo(session: RifloSession) {
         gInstrLock.lock()
         gEncodeAttempts += 1
         gInstrLock.unlock()
+        gInstrLock.lock()
+        let wantsKeyframe = gKeyframeRequested
+        gKeyframeRequested = false
+        gInstrLock.unlock()
+        if wantsKeyframe { encoder.requestKeyframe() }
         encoder.encode(frame: CapturedFrame(pixelBuffer: frame, presentationTimeNs: pts))
         index += 1
         usleep(16_000)

@@ -335,6 +335,8 @@ static DISCOVERED_NAME: std::sync::Mutex<String> = std::sync::Mutex::new(String:
 
 static MAC_SEEN: AtomicBool = AtomicBool::new(false);
 
+static PLATFORM_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 extern "C" fn on_discovered(
     _user: *mut core::ffi::c_void,
     _peer_id: *const i8,
@@ -342,7 +344,14 @@ extern "C" fn on_discovered(
     _ip: *const i8,
     port: u16,
     mac: *const i8,
+    platform: *const i8,
 ) {
+    if !platform.is_null() {
+        let text = unsafe { std::ffi::CStr::from_ptr(platform) }.to_string_lossy().into_owned();
+        if text == std::env::consts::OS {
+            PLATFORM_SEEN.store(true, Ordering::SeqCst);
+        }
+    }
     if !mac.is_null() {
         let text = unsafe { std::ffi::CStr::from_ptr(mac) }
             .to_string_lossy()
@@ -408,6 +417,7 @@ fn ffi_discovery_finds_advertised_host() {
     );
     // WoL: advertise edilen MAC discovery TXT parse ile client'a ulaşmalı
     assert!(MAC_SEEN.load(Ordering::SeqCst), "WoL MAC discovery üzerinden öğrenilemedi");
+    assert!(PLATFORM_SEEN.load(Ordering::SeqCst), "platform (os) TXT alanı discovery üzerinden gelmedi");
     assert_eq!(
         DISCOVERED_NAME.lock().expect("name lock").as_str(),
         "riflo-test-host"

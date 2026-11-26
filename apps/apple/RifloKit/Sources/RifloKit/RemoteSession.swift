@@ -1,0 +1,478 @@
+import CoreVideo
+import Foundation
+import Observation
+import RifloCore
+import RifloMedia
+#if os(iOS)
+import UIKit
+#endif
+
+/// Tek bir uzak masaüstü oturumu — iki platformda ortak motor.
+///
+/// Performans sözleşmesi: video kareleri hiçbir zaman ana thread'e uğramaz.
+/// Ağ → decode → Metal yolu FFI/VideoToolbox thread'lerinde kalır; arayüz
+/// istatistikleri saniyede iki kez örnekler. (Eski kontrolcüler kare başına ana
+/// thread'e atlayıp SwiftUI'ı saniyede 60 kez yeniden çizdiriyordu.)
+@Observable
+@MainActor
+public final class RemoteSession: Identifiable {
+    public enum State: Equatable {
+        case connecting
+        case connected
+        case failed(String)
+        case ended
+    }
+
+    public struct Stats: Equatable {
+        public var fps = 0
+        public var rttMs: Double?
+        public var latencyMs: Double?
+        public var codec = "HEVC"
+        public var videoSize: CGSize = .zero
+    }
+
+    public enum Quality: UInt8, CaseIterable, Identifiable {
+        case smooth = 0, balanced = 1, sharp = 2
+        public var id: UInt8 { rawValue }
+        public var label: String {
+            switch self {
+            case .smooth: "Akıcı"
+            case .balanced: "Dengeli"
+            case .sharp: "Keskin"
+            }
+        }
+    }
+
+    public nonisolated let id: String
+    public let device: Device
+    public let renderer: MetalRenderer?
+    public private(set) var state: State = .connecting
+    public private(set) var stats = Stats()
+    public private(set) var hasVideo = false
+    public private(set) var receivingAudio = false
+    public private(set) var monitors: [RifloMonitorInfo] = []
+    public private(set) var activeMonitor: UInt8 = 0
+    public private(set) var cursor: CGPoint?
+    public var incomingOffer: RifloSession.IncomingFileOffer?
+    public private(set) var transferText: String?
+    public private(set) var transferActive = false
+    public var audioMuted = false {
+        didSet { audio.setMuted(audioMuted) }
+    }
+    public var quality: Quality = .balanced {
+        didSet {
+            let value = quality.rawValue
+            post { try? $0.setQuality(value) }
+        }
+    }
+
+    public var isAlive: Bool { state == .connecting || state == .connected }
+    public var path: String { device.isOnline ? "Yerel ağ" : "İnternet" }
+
+    private let client: RifloClientHandle
+    private let onClose: (String) -> Void
+    private let box = SessionBox()
+    private let decoder = DecodeEngine()
+    private let audio = AudioPlaybackEngine()
+    private let sink: FrameSink
+    /// Girdi sırası korunur: olay başına `Task.detached` tuş/tık sırasını karıştırabiliyordu.
+    private let inputQueue = DispatchQueue(label: "riflo.input", qos: .userInteractive)
+    private var loops: [Task<Void, Never>] = []
+    #if os(macOS)
+    private var clipboard: ClipboardSync?
+    #else
+    private var lastClipboardText: String?
+    private var lastPasteboardChange = 0
+    #endif
+
+    init(device: Device, client: RifloClientHandle, onClose: @escaping (String) -> Void) {
+        id = device.id
+        self.device = device
+        self.client = client
+        self.onClose = onClose
+        let renderer = try? MetalRenderer()
+        self.renderer = renderer
+        sink = FrameSink(renderer: renderer, peerId: device.id)
+        sink.session = box
+        decoder.output = sink
+    }
+
+    // MARK: Yaşam döngüsü
+
+    func start() {
+        state = .connecting
+        let target = device.connectTarget
+        let client = client
+        let decoder = decoder
+        let audio = audio
+        let box = box
+        let sink = sink
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let session = try client.connect(
+                    to: target,
+                    onFrame: { pts, codec, keyframe, buffer in
+                        guard let base = buffer.baseAddress, buffer.count > 0 else { return }
+                        let data = Data(bytes: base, count: buffer.count)
+                        if keyframe, let videoCodec = VideoCodec(wireValue: codec),
+                           let sets = HevcWireFormat.extractParameterSets(data: data, codec: videoCodec) {
+                            try? decoder.updateParameterSets(sets)
+                            sink.codec = videoCodec == .hevc ? "HEVC" : "H.264"
+                        }
+                        if decoder.isReady {
+                            decoder.decode(accessUnit: data, presentationTimeNs: pts)
+                        }
+                    },
+                    onCursor: { event in
+                        guard case .cursorPosition(let x, let y) = event else { return }
+                        let point: CGPoint? = x >= 0 && y >= 0 ? CGPoint(x: Double(x) / 65535, y: Double(y) / 65535) : nil
+                        Task { @MainActor [weak self] in self?.cursor = point }
+                    },
+                    onClipboard: { text in
+                        Task { @MainActor [weak self] in self?.applyRemoteClipboard(text) }
+                    },
+                    onAudio: { pcm in
+                        audio.enqueuePcm(pcm)
+                        sink.audioFrames.increment()
+                    }
+                )
+                box.set(session)
+                await self?.didConnect(session)
+            } catch {
+                let message = (error as? RifloError)?.userFacingMessage ?? "Bağlantı kurulamadı."
+                await self?.didFail(message)
+            }
+        }
+    }
+
+    private func didConnect(_ session: RifloSession) {
+        guard state == .connecting else {
+            session.close()
+            return
+        }
+        state = .connected
+        audio.start()
+        audio.setMuted(audioMuted)
+        session.setMonitorListHandler { list in
+            Task { @MainActor [weak self] in self?.monitors = list }
+        }
+        session.setFileOfferHandler { offer in
+            Task { @MainActor [weak self] in self?.incomingOffer = offer }
+        }
+        session.setRecvProgressHandler { _, done, total, status in
+            Task { @MainActor [weak self] in self?.receiveProgress(done: done, total: total, status: status) }
+        }
+        post { try? $0.requestKeyframe() }
+        startClipboard(session)
+        loops.append(Task { [weak self] in await self?.telemetryLoop() })
+    }
+
+    private func didFail(_ message: String) {
+        guard state == .connecting else { return }
+        state = .failed(message)
+        teardown()
+    }
+
+    /// Oturumu kapatır ve dizinden çıkarır.
+    public func disconnect() {
+        guard state != .ended else { return }
+        state = .ended
+        teardown()
+        onClose(id)
+    }
+
+    /// Kopan oturumu aynı cihaza yeniden kurar.
+    public func reconnect() {
+        teardown()
+        stats = Stats()
+        hasVideo = false
+        start()
+    }
+
+    private func teardown() {
+        loops.forEach { $0.cancel() }
+        loops.removeAll()
+        #if os(macOS)
+        clipboard?.stop()
+        clipboard = nil
+        #endif
+        audio.stop()
+        let box = box
+        Task.detached { box.close() }
+    }
+
+    private func telemetryLoop() async {
+        var lastFrames = sink.frames.take()
+        while !Task.isCancelled, state == .connected {
+            try? await Task.sleep(for: .milliseconds(500))
+            let box = box
+            let pts = sink.lastPts
+            let probe = await Task.detached(priority: .utility) { () -> (closed: Bool, rtt: UInt32?, latency: Int64?) in
+                guard let session = box.session else { return (true, nil, nil) }
+                var latency: Int64?
+                let last = pts.get()
+                if let offset = session.hostClockOffsetNs(), last > 0 {
+                    latency = Int64(RifloSession.monotonicTimeNs()) + offset - Int64(last)
+                }
+                return (session.isClosed, session.measureRtt(), latency)
+            }.value
+            guard !Task.isCancelled else { return }
+            if probe.closed {
+                state = .failed("Bağlantı koptu.")
+                teardown()
+                return
+            }
+            let frames = sink.frames.take()
+            lastFrames = frames
+            var next = stats
+            next.fps = frames * 2
+            next.codec = sink.codec
+            next.videoSize = renderer?.videoSize ?? .zero
+            if let rtt = probe.rtt { next.rttMs = Double(rtt) / 1000 }
+            if let latency = probe.latency { next.latencyMs = max(0, Double(latency) / 1_000_000) }
+            if next != stats { stats = next }
+            if frames > 0, !hasVideo { hasVideo = true }
+            let audioActive = sink.audioFrames.take() > 0
+            if audioActive != receivingAudio { receivingAudio = audioActive }
+        }
+        _ = lastFrames
+    }
+
+    // MARK: Girdi
+
+    /// Sıralı, ana thread'i bekletmeyen girdi gönderimi.
+    public nonisolated func send(_ event: InputEvent) {
+        let box = box
+        inputQueue.async { try? box.session?.sendInput(event) }
+    }
+
+    public nonisolated func send(_ events: [InputEvent]) {
+        let box = box
+        inputQueue.async { events.forEach { try? box.session?.sendInput($0) } }
+    }
+
+    private func post(_ work: @escaping @Sendable (RifloSession) -> Void) {
+        let box = box
+        inputQueue.async { if let session = box.session { work(session) } }
+    }
+
+    public func selectMonitor(_ id: UInt8) {
+        activeMonitor = id
+        post { try? $0.selectMonitor(id) }
+    }
+
+    // MARK: Pano
+
+    private func startClipboard(_ session: RifloSession) {
+        guard Preferences.shared.clipboardSync else { return }
+        #if os(macOS)
+        let box = box
+        let sync = ClipboardSync { text in
+            DispatchQueue.global(qos: .utility).async { try? box.session?.sendClipboardText(text) }
+        }
+        clipboard = sync
+        sync.start()
+        #else
+        lastPasteboardChange = UIPasteboard.general.changeCount
+        #endif
+    }
+
+    private func applyRemoteClipboard(_ text: String) {
+        guard Preferences.shared.clipboardSync else { return }
+        #if os(macOS)
+        clipboard?.applyRemote(text)
+        #else
+        lastClipboardText = text
+        UIPasteboard.general.string = text
+        lastPasteboardChange = UIPasteboard.general.changeCount
+        #endif
+    }
+
+    #if os(iOS)
+    /// iOS panoyu sürekli okumaya izin vermez (her okumada uyarı çıkar); uygulamaya
+    /// dönüşte bir kez kontrol edilir.
+    public func syncClipboardToHost() {
+        guard state == .connected, Preferences.shared.clipboardSync else { return }
+        let count = UIPasteboard.general.changeCount
+        guard count != lastPasteboardChange else { return }
+        lastPasteboardChange = count
+        guard let text = UIPasteboard.general.string, !text.isEmpty, text != lastClipboardText else { return }
+        lastClipboardText = text
+        post { try? $0.sendClipboardText(text) }
+    }
+    #endif
+
+    // MARK: Dosya
+
+    public func acceptIncomingOffer() {
+        guard let offer = incomingOffer, let session = box.session else { return }
+        incomingOffer = nil
+        #if os(macOS)
+        let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        #else
+        let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        #endif
+        guard let folder else { return }
+        let dest = Self.uniqueDestination(in: folder, name: offer.name)
+        do {
+            try session.acceptFile(transferId: offer.transferId, destPath: dest.path)
+            transferActive = true
+            transferText = "\(dest.lastPathComponent) alınıyor…"
+        } catch {
+            finishTransfer("Dosya alınamadı")
+        }
+    }
+
+    public func rejectIncomingOffer() {
+        guard let offer = incomingOffer, let session = box.session else { return }
+        incomingOffer = nil
+        try? session.rejectFile(transferId: offer.transferId)
+    }
+
+    public func sendFile(url: URL) {
+        guard let session = box.session else { return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        transferActive = true
+        transferText = "\(url.lastPathComponent) gönderiliyor…"
+        let path = url.path
+        let name = url.lastPathComponent
+        Task.detached { [weak self] in
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                try session.sendFile(path: path) { done, total in
+                    Task { @MainActor [weak self] in self?.progress(name: name, done: done, total: total, verb: "gönderiliyor") }
+                } done: { status in
+                    Task { @MainActor [weak self] in self?.finishTransfer(status == 0 ? "\(name) gönderildi" : "Gönderilemedi: \(name)") }
+                }
+            } catch {
+                await self?.finishTransfer("Gönderilemedi: \(name)")
+            }
+        }
+    }
+
+    private func receiveProgress(done: UInt64, total: UInt64, status: Int32) {
+        switch status {
+        case 0: progress(name: nil, done: done, total: total, verb: "alınıyor")
+        case 1: finishTransfer(downloadsLabel)
+        case -2: finishTransfer("Aktarım iptal edildi")
+        default: finishTransfer("Dosya alınamadı")
+        }
+    }
+
+    private var downloadsLabel: String {
+        #if os(macOS)
+        "İndirilenler klasörüne kaydedildi"
+        #else
+        "Dosyalar › Riflo klasörüne kaydedildi"
+        #endif
+    }
+
+    private func progress(name: String?, done: UInt64, total: UInt64, verb: String) {
+        guard total > 0 else { return }
+        transferActive = true
+        let percent = Int(Double(done) / Double(total) * 100)
+        transferText = "\(name.map { "\($0) " } ?? "Dosya ")\(verb) · %\(percent)"
+    }
+
+    private func finishTransfer(_ text: String) {
+        transferActive = false
+        transferText = text
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            guard let self, !self.transferActive, self.transferText == text else { return }
+            self.transferText = nil
+        }
+    }
+
+    private static func uniqueDestination(in folder: URL, name: String) -> URL {
+        let safe = name.components(separatedBy: "/").last.flatMap { $0.isEmpty ? nil : $0 } ?? "riflo-dosya"
+        var url = folder.appendingPathComponent(safe)
+        let stem = url.deletingPathExtension().lastPathComponent
+        let ext = url.pathExtension
+        var counter = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = folder.appendingPathComponent(ext.isEmpty ? "\(stem) \(counter)" : "\(stem) \(counter).\(ext)")
+            counter += 1
+        }
+        return url
+    }
+}
+
+// MARK: - Thread güvenli yardımcılar
+
+final class SessionBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: RifloSession?
+
+    var session: RifloSession? {
+        lock.lock(); defer { lock.unlock() }
+        return stored
+    }
+
+    func set(_ session: RifloSession?) {
+        lock.lock(); stored = session; lock.unlock()
+    }
+
+    func close() {
+        lock.lock(); let session = stored; stored = nil; lock.unlock()
+        session?.close()
+    }
+}
+
+final class AtomicCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+    func increment() { lock.lock(); value += 1; lock.unlock() }
+    func take() -> Int { lock.lock(); defer { value = 0; lock.unlock() }; return value }
+}
+
+final class AtomicPts: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: UInt64 = 0
+    func set(_ new: UInt64) { lock.lock(); value = new; lock.unlock() }
+    func get() -> UInt64 { lock.lock(); defer { lock.unlock() }; return value }
+}
+
+/// Decode çıktısını doğrudan Metal'e verir; ana thread'e dokunmaz.
+final class FrameSink: DecodeOutput, @unchecked Sendable {
+    let renderer: MetalRenderer?
+    let peerId: String
+    let frames = AtomicCounter()
+    let audioFrames = AtomicCounter()
+    let lastPts = AtomicPts()
+    weak var session: SessionBox?
+    private let lock = NSLock()
+    private var total = 0
+    private var _codec = "HEVC"
+
+    var codec: String {
+        get { lock.lock(); defer { lock.unlock() }; return _codec }
+        set { lock.lock(); _codec = newValue; lock.unlock() }
+    }
+
+    init(renderer: MetalRenderer?, peerId: String) {
+        self.renderer = renderer
+        self.peerId = peerId
+    }
+
+    func decodeEngine(_ engine: DecodeEngine, didDecode pixelBuffer: CVPixelBuffer, presentationTimeNs: UInt64) {
+        lastPts.set(presentationTimeNs)
+        renderer?.render(pixelBuffer: pixelBuffer)
+        frames.increment()
+        lock.lock()
+        total += 1
+        let count = total
+        lock.unlock()
+        // ilk önizleme hızlı, sonra yaklaşık 10 sn'de bir
+        if count == 20 || count % 600 == 0 {
+            let id = peerId
+            nonisolated(unsafe) let buffer = pixelBuffer
+            DispatchQueue.global(qos: .utility).async { PreviewStore.save(pixelBuffer: buffer, peerId: id) }
+        }
+    }
+
+    func decodeEngineDidDropFrame(_ engine: DecodeEngine) {
+        let box = session
+        DispatchQueue.global(qos: .userInitiated).async { try? box?.session?.requestKeyframe() }
+    }
+}

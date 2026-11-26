@@ -74,11 +74,12 @@ final class MediaPipelineTests: XCTestCase {
         XCTAssertTrue(unit.isKeyframe, "first encoded frame must be keyframe")
         XCTAssertNotNil(unit.parameterSets, "keyframe must carry VPS/SPS/PPS")
         XCTAssertGreaterThan(unit.data.count, 100, "HEVC payload must be non-trivial")
-        if let sets = unit.parameterSets {
-            XCTAssertFalse(sets.vps.isEmpty)
-            XCTAssertFalse(sets.sps.isEmpty)
-            XCTAssertFalse(sets.pps.isEmpty)
+        guard case .hevc(let sets)? = unit.parameterSets else {
+            return XCTFail("HEVC keyframe must carry HEVC parameter sets")
         }
+        XCTAssertFalse(sets.vps.isEmpty)
+        XCTAssertFalse(sets.sps.isEmpty)
+        XCTAssertFalse(sets.pps.isEmpty)
     }
 
     func testEncodeDecodeRoundtripRestoresFrame() throws {

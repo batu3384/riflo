@@ -2,11 +2,11 @@ name: RifloIOSApp
 options:
   bundleIdPrefix: dev.riflo
   deploymentTarget:
-    iOS: "17.0"
+    iOS: "26.0"
 
 packages:
-  RifloIOS:
-    path: ../RifloIOS
+  RifloKit:
+    path: ../RifloKit
 
 targets:
   RifloIOSApp:
@@ -17,8 +17,8 @@ targets:
     info:
       path: Support/Info.plist
     dependencies:
-      - package: RifloIOS
-        product: RifloClientUI
+      - package: RifloKit
+        product: RifloKit
     preBuildScripts:
       - name: Build Rust FFI
         script: bash "${PROJECT_DIR}/Support/build-rust.sh"

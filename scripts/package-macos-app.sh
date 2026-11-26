@@ -12,7 +12,7 @@ BINARY_NAME="RifloMac"
 cd "$REPO_ROOT"
 
 # C/asm object'lerin macOS deployment target'i host SDK'ya değil uygulama hedefine sabitlenir.
-export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-26.0}"
 
 # 1) Rust FFI staticlib
 if [ "$PROFILE" = "release" ]; then
@@ -52,7 +52,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleDevelopmentRegion</key><string>tr</string>
+    <key>CFBundleDisplayName</key><string>Riflo</string>
     <key>CFBundleExecutable</key><string>RifloMac</string>
     <key>CFBundleIdentifier</key><string>dev.riflo.mac</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
@@ -60,7 +61,9 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundleVersion</key><string>1</string>
-    <key>LSMinimumSystemVersion</key><string>14.0</string>
+    <key>LSMinimumSystemVersion</key><string>26.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+    <key>NSLocalNetworkUsageDescription</key><string>Riflo, aynı ağdaki cihazlarınızı bulmak ve onlarla bağlantı kurmak için yerel ağı kullanır.</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
     <key>NSBonjourServices</key>

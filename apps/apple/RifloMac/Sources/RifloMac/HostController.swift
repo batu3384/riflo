@@ -5,6 +5,7 @@ import CRiflo
 import Foundation
 import RifloCore
 import RifloMedia
+import RifloKit
 import ScreenCaptureKit
 
 final class HostController: NSObject, @unchecked Sendable {
@@ -22,26 +23,21 @@ final class HostController: NSObject, @unchecked Sendable {
     private var clipboardSync: ClipboardSync?
     private var running = false
     private let lock = NSLock()
-    private weak var appState: AppState?
+    private weak var service: HostService?
 
-    @MainActor func start(appState: AppState) throws {
-        self.appState = appState
+    /// Host trust store yalnızca bu Mac'e bağlanmak için eşleşmiş cihazları içerir.
+    /// Eskiden client store'daki her peer buraya kopyalanıyordu: bu Mac'in bağlandığı
+    /// her cihaz, sorulmadan bu Mac'i kontrol etme yetkisi de kazanıyordu.
+    @MainActor func start(service: HostService) throws {
+        self.service = service
         let handle = try RifloHostHandle()
         self.handle = handle
         peerId = (try? handle.peerId) ?? ""
-
-        for trusted in appState.trustedPeerIds {
-            try? handle.trustPeer(trusted)
-        }
 
         let deviceName = Host.current().localizedName ?? "Riflo Mac"
         // pairing yanıtında karşıya ilan edilir — spec: kullanıcı cihaz adını görebilmeli
         try? handle.setDeviceName(deviceName)
         try handle.advertise(deviceName: deviceName)
-
-        if !InputInjector.accessibilityPermissionGranted() {
-            _ = InputInjector.requestAccessibilityPermission()
-        }
 
         running = true
         let thread = Thread { [weak self] in
@@ -205,22 +201,12 @@ final class HostController: NSObject, @unchecked Sendable {
                 }
                 self.clipboardSync = sync
                 sync.start()
-                // Trusted peer zaten input enjekte edebiliyor; gelen dosyalar
-                // Downloads altına benzersiz isimle otomatik kabul edilir.
-                session.setFileOfferHandler { offer in
-                    let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-                    guard let downloads else { return }
-                    let safeName = offer.name.components(separatedBy: "/").last ?? "riflo-dosya"
-                    var dest = downloads.appendingPathComponent(safeName)
-                    var counter = 1
-                    while FileManager.default.fileExists(atPath: dest.path) {
-                        let stem = dest.deletingPathExtension().lastPathComponent
-                        let ext = dest.pathExtension
-                        let candidate = ext.isEmpty ? "\(stem)-\(counter)" : "\(stem)-\(counter).\(ext)"
-                        dest = downloads.appendingPathComponent(candidate)
-                        counter += 1
+                // Gelen dosya sessizce kabul edilmez: kullanıcı menü çubuğundan onaylar.
+                session.setFileOfferHandler { [weak self, weak session] offer in
+                    guard let session else { return }
+                    Task { @MainActor [weak self] in
+                        self?.service?.receiveFileOffer(offer, session: session)
                     }
-                    try? session.acceptFile(transferId: offer.transferId, destPath: dest.path)
                 }
                 session.setMonitorSelectHandler { [weak self] monitorId in
                     self?.switchDisplay(index: Int(monitorId))
@@ -258,7 +244,7 @@ final class HostController: NSObject, @unchecked Sendable {
                 }
             } catch {
                 await MainActor.run { [weak self] in
-                    self?.appState?.hostError = "Medya hattı başlatılamadı: \(error.localizedDescription)"
+                    self?.service?.reportError("Ekran yakalanamadı. Sistem Ayarları › Gizlilik › Ekran Kaydı iznini kontrol edin.")
                 }
             }
         }
@@ -314,10 +300,12 @@ final class HostController: NSObject, @unchecked Sendable {
                             self.encoder?.stop()
                             self.encoder = nil
                         }
+                        self.injector.releaseAll()
                         self.cursorTracker?.stop()
                         self.cursorTracker = nil
                         self.clipboardSync?.stop()
                         self.clipboardSync = nil
+                        self.service?.sessionEnded()
                     }
                     return
                 }
@@ -376,6 +364,7 @@ final class HostController: NSObject, @unchecked Sendable {
         capture.output = self
         capture.audioOutput = self
         try await capture.start(display: display, configuration: configuration)
+        injector.setTargetDisplay(display.displayID)
         self.capture = capture
         self.encoder = encoder
     }
@@ -410,7 +399,7 @@ final class HostController: NSObject, @unchecked Sendable {
                 self.encoder?.requestKeyframe()
             } catch {
                 await MainActor.run { [weak self] in
-                    self?.appState?.hostError = "Monitör değiştirilemedi: \(error.localizedDescription)"
+                    self?.service?.reportError("Ekran değiştirilemedi: \(error.localizedDescription)")
                 }
             }
         }
@@ -422,12 +411,11 @@ final class HostController: NSObject, @unchecked Sendable {
             case .key(let usageId, let down):
                 try injector.injectKey(hidUsage: usageId, down: down)
             case .mouseMoveAbsolute(let x, let y):
-                let size = screenSize()
-                try injector.injectMouseMoveAbsolute(x: x, y: y, screenWidth: Int32(size.width), screenHeight: Int32(size.height))
+                try injector.injectMouseMoveAbsolute(x: x, y: y)
             case .mouseMoveRelative(let dx, let dy):
                 try injector.injectMouseMoveRelative(dx: dx, dy: dy)
             case .mouseButton(let button, let down):
-                try injector.injectMouseButton(button: button, down: down, at: currentMouseLocation())
+                try injector.injectMouseButton(button: button, down: down)
             case .scroll(let dx, let dy):
                 try injector.injectScroll(dx: dx, dy: dy)
             case .cursorPosition, .cursorShape:
@@ -440,12 +428,6 @@ final class HostController: NSObject, @unchecked Sendable {
         NSScreen.main?.frame.size ?? CGSize(width: 1920, height: 1080)
     }
 
-    private func currentMouseLocation() -> CGPoint {
-        // CGEvent top-left orijinli global koordinat bekler; NSEvent bottom-left döndürür.
-        let ns = NSEvent.mouseLocation
-        let height = NSScreen.screens.first?.frame.height ?? 0
-        return CGPoint(x: ns.x, y: height - ns.y)
-    }
 
     func stop() {
         running = false

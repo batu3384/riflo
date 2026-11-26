@@ -21,18 +21,22 @@ final class RifloIOSAppUITests: XCTestCase {
         app.launch()
 
         // 1) discovery — cihaz listesinde harness hostu görünmeli
-        let deviceButton = app.buttons["riflo-e2e-adv"]
+        // önceki koşulardan kalan çevrimdışı kayıtlar değil, ağdaki eşleşmemiş harness seçilir
+        // önceki koşulardan kalan harness kayıtları değil, şu an çalışan harness seçilir
+        guard let peerId = try? String(contentsOfFile: "/tmp/riflo-test-peer", encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines), !peerId.isEmpty else {
+            throw XCTSkip("harness kimliği yok — /tmp/riflo-test-peer")
+        }
+        let deviceButton = app.buttons["device-\(peerId)"]
         XCTAssertTrue(deviceButton.waitForExistence(timeout: 20), "harness hostu keşfedilemedi")
         deviceButton.tap()
 
-        // 2) PIN alert — 6 haneli alan doldurulup Bağlan'a basılır
-        let alert = app.alerts.firstMatch
-        XCTAssertTrue(alert.waitForExistence(timeout: 5), "PIN alert açılmadı")
-        let pinField = alert.textFields.firstMatch
-        XCTAssertTrue(pinField.waitForExistence(timeout: 3), "PIN alanı bulunamadı")
-        pinField.tap()
-        pinField.typeText(pin)
-        alert.buttons["Bağlan"].tap()
+        // 2) eşleştirme sayfası — 6 hane girilince kendiliğinden eşleşip bağlanır
+        // zaten eşleşmişse kod sorulmaz, doğrudan bağlanır
+        let pinField = app.textFields["riflo-pin-field"]
+        if pinField.waitForExistence(timeout: 4) {
+            pinField.typeText(pin)
+        }
 
         // 3) oturum — connected state'te session ekranı açılmalı
         // pairing + QUIC connect ağ gecikmesiyle birkaç saniye sürebilir
@@ -40,6 +44,7 @@ final class RifloIOSAppUITests: XCTestCase {
         XCTAssertTrue(sessionSurface.waitForExistence(timeout: 20), "oturum ekranı açılmadı — pairing/connect başarısız")
 
         // 4) cross-device video — harness sentetik akışı decode edilip render edilmeli
+        openControls(app)
         let frameIndicator = app.staticTexts["riflo-video-frames"]
         XCTAssertTrue(frameIndicator.waitForExistence(timeout: 20), "video karesi decode edilmedi — cross-device video akışı çalışmıyor")
 
@@ -88,7 +93,8 @@ final class RifloIOSAppUITests: XCTestCase {
         }
 
         // 8) cross-device ses — harness PCM akışı client playback'e ulaşmalı
-        let audioIndicator = app.staticTexts["riflo-audio-active"]
+        openControls(app)
+        let audioIndicator = app.images["riflo-audio-active"]
         XCTAssertTrue(audioIndicator.waitForExistence(timeout: 8), "ses frame'leri client'a ulaşmadı — cross-device ses çalışmıyor")
 
         // 9) cross-device imleç — harness periyodik cursor pozisyonu gönderiyor;
@@ -100,6 +106,7 @@ final class RifloIOSAppUITests: XCTestCase {
         // event'i olarak ulaşmalı ('a' = usage 0x04). EN SONDA: klavye açıkken
         // diğer assertion'lar etkilenmesin
         try? "".write(toFile: "/tmp/riflo-host-input.log", atomically: true, encoding: .utf8)
+        openControls(app)
         app.buttons["riflo-keyboard-toggle"].tap()
         Thread.sleep(forTimeInterval: 1.2)
         app.typeText("a")
@@ -112,5 +119,11 @@ final class RifloIOSAppUITests: XCTestCase {
         }
         XCTAssertTrue(keyLog.contains("key(usageId: 4, down: true"), "yazılım klavyesi host'a ulaşmadı — key event yok: \(keyLog)")
 
+    }
+
+    /// Oturum kontrolleri birkaç saniye sonra tutamağa kapanır; gerekiyorsa açılır.
+    private func openControls(_ app: XCUIApplication) {
+        let handle = app.buttons["riflo-controls-handle"]
+        if handle.waitForExistence(timeout: 1) { handle.tap() }
     }
 }

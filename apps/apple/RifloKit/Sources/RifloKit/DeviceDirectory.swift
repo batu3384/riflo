@@ -1,0 +1,243 @@
+import Foundation
+import Network
+import Observation
+import RifloCore
+
+/// Cihazlarım: mDNS keşfi + eşleşme kayıtları + oturumlar tek yerde.
+/// Arayüz yalnızca `devices` listesini ve bu sınıfın eylemlerini kullanır.
+@Observable
+@MainActor
+public final class DeviceDirectory {
+    public enum Status: Equatable {
+        case starting
+        case ready
+        case failed(String)
+    }
+
+    public private(set) var status: Status = .starting
+    public private(set) var localPeerId = ""
+    public private(set) var devices: [Device] = []
+    public private(set) var sessions: [String: RemoteSession] = [:]
+
+    /// Listeden gizlenecek kimlikler — Mac'te kendi host kimliği.
+    public var hiddenPeerIds: Set<String> = [] {
+        didSet { rebuild() }
+    }
+
+    private var client: RifloClientHandle?
+    #if os(iOS)
+    private let discovery = BonjourDiscovery()
+    #else
+    private let discovery = RifloDiscoveryService()
+    #endif
+    private var online: [String: DiscoveredDevice] = [:]
+    private var trusted: [TrustedPeer] = []
+    private var pathMonitor: NWPathMonitor?
+    private let deviceName: String
+    private var meta: [String: String]
+
+    private static let metaKey = "riflo.deviceMeta"
+
+    public init(deviceName: String) {
+        self.deviceName = deviceName
+        meta = UserDefaults.standard.dictionary(forKey: Self.metaKey) as? [String: String] ?? [:]
+    }
+
+    public var pairedDevices: [Device] { devices.filter(\.isPaired) }
+    public var nearbyDevices: [Device] { devices.filter { !$0.isPaired } }
+
+    public func device(id: String) -> Device? { devices.first { $0.id == id } }
+
+    /// Kimlik keychain'den yüklenir; ilk açılışta sistem izni sorulabildiği için
+    /// ana thread'i bloklamamak adına arka planda yapılır.
+    public func start() {
+        guard client == nil, status == .starting else { return }
+        rifloSetLanOnly(Preferences.shared.lanOnly)
+        let name = deviceName
+        Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let handle = try RifloClientHandle()
+                try? handle.setDeviceName(name)
+                let peerId = (try? handle.peerId) ?? ""
+                await self?.didLoad(handle: handle, peerId: peerId)
+            } catch {
+                let message = (error as? RifloError)?.userFacingMessage ?? error.localizedDescription
+                await self?.didFail(message)
+            }
+        }
+    }
+
+    private func didLoad(handle: RifloClientHandle, peerId: String) {
+        client = handle
+        localPeerId = peerId
+        status = .ready
+        refreshTrusted()
+        #if os(iOS)
+        discovery.start { [weak self] event in
+            Task { @MainActor [weak self] in self?.handle(event) }
+        }
+        #else
+        do {
+            try discovery.start { [weak self] event in
+                Task { @MainActor [weak self] in self?.handle(event) }
+            }
+        } catch {
+            status = .failed("Yerel ağ taranamıyor. Yerel Ağ iznini kontrol edin.")
+        }
+        #endif
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { _ in handle.notifyNetworkChange() }
+        monitor.start(queue: DispatchQueue(label: "riflo.path"))
+        pathMonitor = monitor
+    }
+
+    private func didFail(_ message: String) {
+        status = .failed(message)
+    }
+
+    private func handle(_ event: DiscoveryEvent) {
+        switch event {
+        case .found(let device):
+            online[device.peerId] = device
+            if let platform = device.platform { meta[device.peerId] = platform }
+            UserDefaults.standard.set(meta, forKey: Self.metaKey)
+        case .lost(let peerId):
+            online.removeValue(forKey: peerId)
+        }
+        rebuild()
+    }
+
+    public func refreshTrusted() {
+        trusted = client?.trustedPeers ?? []
+        rebuild()
+    }
+
+    private func rebuild() {
+        var result: [String: Device] = [:]
+        for peer in trusted where !hiddenPeerIds.contains(peer.id) {
+            result[peer.id] = Device(
+                id: peer.id, name: peer.name,
+                platform: DevicePlatform(txt: meta[peer.id], name: peer.name),
+                lanAddress: nil, isPaired: true,
+                pairedAt: peer.pairedAt, lastUsed: peer.lastUsed,
+                canWake: RifloHostHandle.cachedWolMac(peerId: peer.id) != nil
+            )
+        }
+        for (id, found) in online where !hiddenPeerIds.contains(id) && id != localPeerId {
+            let address = found.ip.isEmpty ? nil : Device.LanAddress(ip: found.ip, port: found.port)
+            if var existing = result[id] {
+                existing.lanAddress = address
+                if !found.name.isEmpty { existing.name = found.name }
+                existing.platform = DevicePlatform(txt: found.platform ?? meta[id], name: existing.name)
+                result[id] = existing
+            } else {
+                result[id] = Device(
+                    id: id, name: found.name,
+                    platform: DevicePlatform(txt: found.platform, name: found.name),
+                    lanAddress: address, isPaired: false,
+                    pairedAt: nil, lastUsed: nil, canWake: found.macHex != nil
+                )
+            }
+        }
+        devices = result.values.sorted { lhs, rhs in
+            if lhs.isPaired != rhs.isPaired { return lhs.isPaired }
+            if lhs.isOnline != rhs.isOnline { return lhs.isOnline }
+            if lhs.lastUsed != rhs.lastUsed { return (lhs.lastUsed ?? .distantPast) > (rhs.lastUsed ?? .distantPast) }
+            return lhs.displayName.localizedStandardCompare(rhs.displayName) == .orderedAscending
+        }
+    }
+
+    // MARK: Eylemler
+
+    public enum PairError: LocalizedError {
+        case notReady, rejected(String)
+        public var errorDescription: String? {
+            switch self {
+            case .notReady: "Riflo henüz hazır değil."
+            case .rejected(let message): message
+            }
+        }
+    }
+
+    /// Karşı cihazın ekranındaki 6 haneli kodla eşleşir.
+    public func pair(_ device: Device, pin: String) async throws {
+        guard let client else { throw PairError.notReady }
+        let target = device.connectTarget
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                try client.pair(ip: target.ip, port: target.port, peerId: target.peerId, pin: pin)
+            }.value
+        } catch {
+            throw PairError.rejected(Self.pairMessage(error))
+        }
+        refreshTrusted()
+    }
+
+    /// QR kodu: `riflo://pair?v=1&id=…&pin=…&ip=…&port=…`
+    public func pair(qr text: String) async throws -> Device {
+        guard let components = URLComponents(string: text), components.scheme == "riflo", components.host == "pair" else {
+            throw PairError.rejected("Bu bir Riflo eşleştirme kodu değil.")
+        }
+        let items = Dictionary((components.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { a, _ in a })
+        guard items["v"] == "1", let id = items["id"], !id.isEmpty, let pin = items["pin"], pin.count == 6 else {
+            throw PairError.rejected("Eşleştirme kodu geçersiz veya eski.")
+        }
+        let address = items["ip"].flatMap { ip in items["port"].flatMap(UInt16.init).map { Device.LanAddress(ip: ip, port: $0) } }
+        let device = self.device(id: id) ?? Device(
+            id: id, name: "", platform: .unknown, lanAddress: address,
+            isPaired: false, pairedAt: nil, lastUsed: nil, canWake: false
+        )
+        try await pair(device, pin: pin)
+        return self.device(id: id) ?? device
+    }
+
+    private static func pairMessage(_ error: Error) -> String {
+        let text = "\(error)".lowercased()
+        if text.contains("pin") || text.contains("reject") || text.contains("auth") {
+            return "Kod yanlış veya süresi dolmuş. Karşı cihazdaki güncel kodu girin."
+        }
+        if text.contains("timeout") || text.contains("unreachable") || text.contains("connect") {
+            return "Cihaza ulaşılamadı. Aynı ağda ve Riflo'nun açık olduğundan emin olun."
+        }
+        return (error as? RifloError)?.userFacingMessage ?? "Eşleştirme başarısız oldu."
+    }
+
+    public func forget(_ device: Device) {
+        try? client?.revokePeer(device.id)
+        sessions[device.id]?.disconnect()
+        PreviewStore.remove(peerId: device.id)
+        refreshTrusted()
+    }
+
+    public func wake(_ device: Device) {
+        guard let mac = RifloHostHandle.cachedWolMac(peerId: device.id),
+              let broadcast = RifloHostHandle.lanBroadcastIpv4() else { return }
+        try? RifloHostHandle.sendWakeOnLan(macHex: mac, broadcastIpv4: broadcast)
+    }
+
+    /// Bu cihaz için açık oturumu döndürür ya da yenisini başlatır.
+    @discardableResult
+    public func connect(_ device: Device) -> RemoteSession? {
+        if let existing = sessions[device.id], existing.isAlive { return existing }
+        guard let client else { return nil }
+        let session = RemoteSession(device: device, client: client) { [weak self] id in
+            self?.sessions.removeValue(forKey: id)
+            self?.refreshTrusted()
+        }
+        sessions[device.id] = session
+        session.start()
+        return session
+    }
+
+    /// Kimliği bilinen ama listede olmayan cihaz (ör. internetten kimlikle bağlanma).
+    @discardableResult
+    public func connect(peerId: String) -> RemoteSession? {
+        let trimmed = peerId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return nil }
+        let device = self.device(id: trimmed) ?? Device(
+            id: trimmed, name: "", platform: .unknown, lanAddress: nil,
+            isPaired: false, pairedAt: nil, lastUsed: nil, canWake: false
+        )
+        return connect(device)
+    }
+}

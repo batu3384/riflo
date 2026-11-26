@@ -2,20 +2,32 @@ import CRiflo
 import Foundation
 
 final class DiscoveryContext {
-    var onDevice: (DiscoveredDevice) -> Void = { _ in }
+    var onEvent: (DiscoveryEvent) -> Void = { _ in }
 }
 
-private let discoveredCallback: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UInt16, UnsafePointer<CChar>?) -> Void = { userData, peerId, name, ip, port, mac in
+public enum DiscoveryEvent: Sendable {
+    case found(DiscoveredDevice)
+    case lost(peerId: String)
+}
+
+private let discoveredCallback: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UnsafePointer<CChar>?, UInt16, UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> Void = { userData, peerId, name, ip, port, mac, platform in
     guard let userData, let peerId else { return }
     let context = Unmanaged<DiscoveryContext>.fromOpaque(userData).takeUnretainedValue()
+    let id = String(cString: peerId)
+    let ipString = ip.map { String(cString: $0) } ?? ""
+    if ipString.isEmpty && port == 0 {
+        context.onEvent(.lost(peerId: id))
+        return
+    }
     let device = DiscoveredDevice(
-        peerId: String(cString: peerId),
+        peerId: id,
         name: name.map { String(cString: $0) } ?? "",
-        ip: ip.map { String(cString: $0) } ?? "",
+        ip: ipString,
         port: port,
-        macHex: mac.map { String(cString: $0) }.flatMap { $0.isEmpty ? nil : $0 }
+        macHex: mac.map { String(cString: $0) }.flatMap { $0.isEmpty ? nil : $0 },
+        platform: platform.map { String(cString: $0) }.flatMap { $0.isEmpty ? nil : $0 }
     )
-    context.onDevice(device)
+    context.onEvent(.found(device))
 }
 
 public final class RifloDiscoveryService {
@@ -26,15 +38,15 @@ public final class RifloDiscoveryService {
         _ = RifloRuntime.shared
     }
 
-    public func start(onDevice: @escaping (DiscoveredDevice) -> Void) throws {
+    public func start(onEvent: @escaping (DiscoveryEvent) -> Void) throws {
         stop()
         let context = DiscoveryContext()
-        context.onDevice = { device in
+        context.onEvent = { event in
             // WoL için son bilinen MAC'i önbellekle — cihaz çevrimdışıyken de erişilir
-            if let macHex = device.macHex {
+            if case .found(let device) = event, let macHex = device.macHex {
                 RifloHostHandle.cacheWolMac(peerId: device.peerId, macHex: macHex)
             }
-            onDevice(device)
+            onEvent(event)
         }
         let opaque = Unmanaged.passRetained(context).toOpaque()
         var discovery: OpaquePointer?

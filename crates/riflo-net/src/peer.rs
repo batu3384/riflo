@@ -70,6 +70,8 @@ pub struct DiscoveredPeer {
     pub service_name: Option<String>,
     /// WoL için discovery üzerinden öğrenilen MAC — advertise edilmemişse None.
     pub mac: Option<[u8; 6]>,
+    /// TXT `os` alanı (`macos`, `windows`, `ios`…) — UI cihaz türünü gösterir.
+    pub platform: Option<String>,
 }
 
 impl DiscoveredPeer {
@@ -91,6 +93,7 @@ impl DiscoveredPeer {
             device_name: None,
             service_name: None,
             mac: None,
+            platform: None,
         })
     }
 
@@ -103,6 +106,7 @@ impl DiscoveredPeer {
             mac: None,
             device_name: None,
             service_name: None,
+            platform: None,
         }
     }
 

@@ -75,8 +75,10 @@ typedef void (*RifloDiscoveredCallback)(
     const char* name,
     const char* ip,
     uint16_t port,
-    const char* mac_hex
+    const char* mac_hex,
+    const char* platform
 );
+/* ip boş ve port 0 ise cihaz ağdan kayboldu demektir. platform: "macos", "windows", "ios" veya boş. */
 
 typedef struct RifloTelemetry {
     uint32_t rtt_us;

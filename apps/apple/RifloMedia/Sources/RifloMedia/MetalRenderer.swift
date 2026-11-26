@@ -1,4 +1,6 @@
+import CoreGraphics
 import CoreVideo
+import Foundation
 import Metal
 import QuartzCore
 
@@ -7,6 +9,37 @@ public final class MetalRenderer: @unchecked Sendable {
     private let commandQueue: MTLCommandQueue
     private let pipelineState: MTLRenderPipelineState
     private var textureCache: CVMetalTextureCache?
+    private let sizeLock = NSLock()
+    private var lastVideoSize: CGSize = .zero
+    private var lastPixelBuffer: CVPixelBuffer?
+
+    /// Son çözülen karenin piksel boyutu — girdi koordinatları letterbox'a göre eşlenir.
+    public var videoSize: CGSize {
+        sizeLock.lock(); defer { sizeLock.unlock() }
+        return lastVideoSize
+    }
+
+    /// Video, görünüm içinde en-boy oranı korunarak yerleştirildiği dikdörtgen.
+    public static func fittedRect(video: CGSize, in bounds: CGSize) -> CGRect {
+        guard video.width > 0, video.height > 0, bounds.width > 0, bounds.height > 0 else {
+            return CGRect(origin: .zero, size: bounds)
+        }
+        let scale = min(bounds.width / video.width, bounds.height / video.height)
+        let size = CGSize(width: video.width * scale, height: video.height * scale)
+        return CGRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2,
+                      width: size.width, height: size.height)
+    }
+
+    /// Görünüm boyutu değişince çağrılır; son kare yeni boyutta yeniden çizilir
+    /// (pencere büyütülünce bir sonraki kareye kadar bozuk görüntü kalmaz).
+    public func updateDrawableSize(_ size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return }
+        if targetLayer.drawableSize != size {
+            targetLayer.drawableSize = size
+            sizeLock.lock(); let buffer = lastPixelBuffer; sizeLock.unlock()
+            if let buffer { render(pixelBuffer: buffer) }
+        }
+    }
     /// render hedefi — varsayılan dahili layer; iOS'ta view layer'ı external olarak bağlanır
     private var targetLayer: CAMetalLayer
     public var layer: CAMetalLayer { targetLayer }
@@ -32,6 +65,7 @@ public final class MetalRenderer: @unchecked Sendable {
         layer.device = device
         layer.pixelFormat = .bgra8Unorm
         layer.framebufferOnly = true
+        layer.maximumDrawableCount = 3
         #if os(macOS)
         layer.displaySyncEnabled = true
         #endif
@@ -69,6 +103,10 @@ public final class MetalRenderer: @unchecked Sendable {
               let drawable = targetLayer.nextDrawable() else { return }
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
+        sizeLock.lock()
+        lastVideoSize = CGSize(width: width, height: height)
+        lastPixelBuffer = pixelBuffer
+        sizeLock.unlock()
         guard let yTexture = makeTexture(pixelBuffer: pixelBuffer, plane: 0, width: width, height: height, format: .r8Unorm),
               let uvTexture = makeTexture(pixelBuffer: pixelBuffer, plane: 1, width: width / 2, height: height / 2, format: .rg8Unorm) else {
             return
@@ -81,6 +119,9 @@ public final class MetalRenderer: @unchecked Sendable {
         passDescriptor.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: passDescriptor) else { return }
         encoder.setRenderPipelineState(pipelineState)
+        let target = CGSize(width: drawable.texture.width, height: drawable.texture.height)
+        let fit = Self.fittedRect(video: CGSize(width: width, height: height), in: target)
+        encoder.setViewport(MTLViewport(originX: fit.minX, originY: fit.minY, width: fit.width, height: fit.height, znear: 0, zfar: 1))
         encoder.setFragmentTexture(yTexture, index: 0)
         encoder.setFragmentTexture(uvTexture, index: 1)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)

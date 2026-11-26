@@ -36,49 +36,148 @@ public final class InputInjector: @unchecked Sendable {
         }
     }
 
+    // Enjeksiyon durumu: tek bir host oturumunun event sırasıyla güncellenir.
+    // Basılı tuş ve modifier'lar izlenmezse sürükleme `mouseMoved` olarak gider
+    // (pencere taşınamaz, metin seçilemez) ve Shift/Cmd sonraki event'lere yansımaz.
+    private let stateLock = NSLock()
+    private var pressedButton: UInt8?
+    private var modifierFlags: CGEventFlags = []
+    private var lastClickTime: TimeInterval = 0
+    private var lastClickButton: UInt8 = 255
+    private var lastClickPoint: CGPoint = .zero
+    private var clickCount: Int64 = 1
+    /// Yakalanan ekranın global (top-left orijinli) sınırları — mutlak koordinatlar ve
+    /// göreli hareketin sınırlanması buna göre yapılır; varsayılan ana ekran.
+    private var displayBounds: CGRect = CGDisplayBounds(CGMainDisplayID())
+
+    public func setTargetDisplay(_ displayId: CGDirectDisplayID) {
+        stateLock.lock()
+        displayBounds = CGDisplayBounds(displayId)
+        stateLock.unlock()
+    }
+
+    private static func modifierFlag(forHIDUsage usage: UInt32) -> CGEventFlags? {
+        switch usage {
+        case 0xE0, 0xE4: .maskControl
+        case 0xE1, 0xE5: .maskShift
+        case 0xE2, 0xE6: .maskAlternate
+        case 0xE3, 0xE7: .maskCommand
+        default: nil
+        }
+    }
+
     public func injectKey(hidUsage: UInt32, down: Bool) throws {
         try Self.throwIfLocked()
         guard let macKeyCode = macVirtualKeyCode(forHIDUsage: hidUsage) else { return }
+        stateLock.lock()
+        if let flag = Self.modifierFlag(forHIDUsage: hidUsage) {
+            if down { modifierFlags.insert(flag) } else { modifierFlags.remove(flag) }
+        }
+        let flags = modifierFlags
+        stateLock.unlock()
         guard let event = CGEvent(keyboardEventSource: nil, virtualKey: macKeyCode, keyDown: down) else {
             throw InputInjectionError.eventCreationFailed
         }
+        event.flags = flags
         event.post(tap: .cgSessionEventTap)
     }
 
-    public func injectMouseMoveAbsolute(x: Int32, y: Int32, screenWidth: Int32, screenHeight: Int32) throws {
-        try Self.throwIfLocked()
-        let point = CGPoint(x: CGFloat(x) / 65535.0 * CGFloat(screenWidth),
-                            y: CGFloat(y) / 65535.0 * CGFloat(screenHeight))
-        guard let event = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left) else {
+    private static func currentLocation() -> CGPoint {
+        CGEvent(source: nil)?.location ?? .zero
+    }
+
+    private func postMove(to point: CGPoint) throws {
+        stateLock.lock()
+        let button = pressedButton
+        let flags = modifierFlags
+        stateLock.unlock()
+        let (type, cgButton): (CGEventType, CGMouseButton) = switch button {
+        case 0: (.leftMouseDragged, .left)
+        case 1: (.rightMouseDragged, .right)
+        case .some: (.otherMouseDragged, .center)
+        case nil: (.mouseMoved, .left)
+        }
+        guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: cgButton) else {
             throw InputInjectionError.eventCreationFailed
         }
+        event.flags = flags
         event.post(tap: .cgSessionEventTap)
+    }
+
+    /// x/y 0…65535 — yakalanan ekranın tamamına normalize.
+    public func injectMouseMoveAbsolute(x: Int32, y: Int32) throws {
+        try Self.throwIfLocked()
+        stateLock.lock()
+        let bounds = displayBounds
+        stateLock.unlock()
+        let point = CGPoint(x: bounds.minX + CGFloat(x) / 65535.0 * bounds.width,
+                            y: bounds.minY + CGFloat(y) / 65535.0 * bounds.height)
+        try postMove(to: point)
     }
 
     public func injectMouseMoveRelative(dx: Int32, dy: Int32) throws {
         try Self.throwIfLocked()
-        guard let event = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: .zero, mouseButton: .left) else {
-            throw InputInjectionError.eventCreationFailed
-        }
-        event.setIntegerValueField(.mouseEventDeltaX, value: Int64(dx))
-        event.setIntegerValueField(.mouseEventDeltaY, value: Int64(dy))
-        event.post(tap: .cgSessionEventTap)
+        stateLock.lock()
+        let bounds = displayBounds
+        stateLock.unlock()
+        // `.zero` konumla post edilen event imleci sol üst köşeye ışınlıyordu:
+        // yeni konum mevcut konum + delta olarak hesaplanır ve ekranda tutulur
+        let current = Self.currentLocation()
+        let point = CGPoint(x: min(max(current.x + CGFloat(dx), bounds.minX), bounds.maxX - 1),
+                            y: min(max(current.y + CGFloat(dy), bounds.minY), bounds.maxY - 1))
+        try postMove(to: point)
     }
 
-    public func injectMouseButton(button: UInt8, down: Bool, at point: CGPoint) throws {
+    /// button: 0 sol, 1 sağ, 2 orta (protokol sözleşmesi, Windows host ile aynı).
+    public func injectMouseButton(button: UInt8, down: Bool) throws {
         try Self.throwIfLocked()
+        let point = Self.currentLocation()
         let (cgButton, downType, upType): (CGMouseButton, CGEventType, CGEventType) = switch button {
         case 1: (.right, .rightMouseDown, .rightMouseUp)
         case 2: (.center, .otherMouseDown, .otherMouseUp)
         default: (.left, .leftMouseDown, .leftMouseUp)
         }
+        stateLock.lock()
+        if down {
+            // macOS çift tıkı event'teki tık sayısından tanır; sayılmazsa çift tık hiç oluşmaz
+            let now = ProcessInfo.processInfo.systemUptime
+            let near = hypot(point.x - lastClickPoint.x, point.y - lastClickPoint.y) < 6
+            clickCount = (button == lastClickButton && near && now - lastClickTime < 0.4) ? clickCount + 1 : 1
+            lastClickTime = now
+            lastClickButton = button
+            lastClickPoint = point
+            pressedButton = button
+        } else if pressedButton == button {
+            pressedButton = nil
+        }
+        let count = clickCount
+        let flags = modifierFlags
+        stateLock.unlock()
         guard let event = CGEvent(mouseEventSource: nil, mouseType: down ? downType : upType, mouseCursorPosition: point, mouseButton: cgButton) else {
             throw InputInjectionError.eventCreationFailed
         }
         if button >= 3 {
             event.setIntegerValueField(.mouseEventButtonNumber, value: Int64(button))
         }
+        event.setIntegerValueField(.mouseEventClickState, value: count)
+        event.flags = flags
         event.post(tap: .cgSessionEventTap)
+    }
+
+    /// Oturum bitince basılı kalan tuş/modifier bırakılır — kopan bağlantı host'ta
+    /// "Cmd basılı" ya da "sol tuş basılı" bırakmamalı.
+    public func releaseAll() {
+        stateLock.lock()
+        let button = pressedButton
+        let flags = modifierFlags
+        pressedButton = nil
+        modifierFlags = []
+        stateLock.unlock()
+        if let button { try? injectMouseButton(button: button, down: false) }
+        let modifierUsages: [(CGEventFlags, UInt32)] = [(.maskCommand, 0xE3), (.maskShift, 0xE1), (.maskAlternate, 0xE2), (.maskControl, 0xE0)]
+        for (flag, usage) in modifierUsages where flags.contains(flag) {
+            try? injectKey(hidUsage: usage, down: false)
+        }
     }
 
     public func injectScroll(dx: Int16, dy: Int16) throws {

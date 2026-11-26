@@ -1,44 +1,57 @@
+import RifloKit
 import SwiftUI
-import RifloClientUI
+import UIKit
 
 @main
 struct RifloIOSApp: App {
+    @State private var directory = DeviceDirectory(deviceName: UIDevice.current.name)
+
     var body: some Scene {
         WindowGroup {
-            RootView()
+            RootView(directory: directory)
+                .tint(Riflo.accent)
         }
     }
 }
 
-/// ClientSessionController init throws olduğu için iki aşamalı kurulum —
-/// başarısız olursa (Metal/FFI yok) hata ekranı gösterilir.
 struct RootView: View {
-    @State private var controller: ClientSessionController?
-    @State private var initError: String?
+    let directory: DeviceDirectory
+    @State private var active: RemoteSession?
+    @State private var showSettings = false
 
     var body: some View {
-        Group {
-            if let controller {
-                DeviceListView(controller: controller)
-            } else if let initError {
-                ContentUnavailableView(
-                    "Başlatılamadı",
-                    systemImage: "exclamationmark.triangle",
-                    description: Text(initError)
-                )
-            } else {
-                ProgressView()
+        NavigationStack {
+            LibraryView(directory: directory) { active = $0 }
+                .navigationTitle("Cihazlar")
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Ayarlar", systemImage: "gearshape") { showSettings = true }
+                    }
+                }
+        }
+        .fullScreenCover(item: $active) { session in
+            SessionScreen(session: session) {
+                session.disconnect()
+                active = nil
             }
         }
-        .onAppear {
-            guard controller == nil, initError == nil else { return }
-            do {
-                controller = try ClientSessionController()
-            } catch {
-                // String(describing:) CustomStringConvertible üzerinden case adını verir —
-                // localizedDescription NSError bridge'e düşer ve sadece ordinal gösterir
-                initError = String(describing: error)
+        .sheet(isPresented: $showSettings) {
+            NavigationStack {
+                ClientSettingsForm(directory: directory)
+                    .navigationTitle("Ayarlar")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Bitti") { showSettings = false }
+                        }
+                    }
             }
+        }
+        .task {
+            directory.start()
+            #if DEBUG
+            DebugAutomation.run(directory: directory) { active = $0 }
+            #endif
         }
     }
 }

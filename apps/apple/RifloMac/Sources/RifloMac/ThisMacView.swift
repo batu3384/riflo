@@ -1,0 +1,234 @@
+import CoreImage.CIFilterBuiltins
+import RifloCore
+import RifloKit
+import SwiftUI
+
+/// "Bu Mac" — bu Mac'e uzaktan erişim. Kurulumu yukarıdan aşağı tek akış:
+/// erişimi aç → izinleri ver → yeni cihaz ekle.
+struct ThisMacView: View {
+    @Bindable var host: HostService
+    @Bindable private var preferences = Preferences.shared
+    @State private var copied = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                if host.activeSessions > 0 { activeBanner }
+                hero
+                if host.running && !host.permissionsReady { permissions }
+                if host.running { pairing }
+                if host.running && !host.clients.isEmpty { clients }
+                options
+            }
+            .padding(28)
+            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: .infinity)
+        }
+        .navigationTitle("Bu Mac")
+        .onAppear { host.refreshPermissions(); host.refreshClients() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            host.refreshPermissions()
+        }
+    }
+
+    private var hero: some View {
+        HStack(spacing: 18) {
+            Image(systemName: "macmini")
+                .font(.system(size: 42, weight: .light))
+                .foregroundStyle(host.running ? Riflo.accent : .secondary)
+                .frame(width: 64)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(host.deviceName).font(.title2.weight(.semibold))
+                HStack(spacing: 6) {
+                    Circle().fill(host.running ? (host.activeSessions > 0 ? Riflo.warning : Riflo.online) : .secondary.opacity(0.4))
+                        .frame(width: 8, height: 8)
+                    Text(host.statusText).foregroundStyle(.secondary)
+                }
+                if let error = host.error {
+                    Text(error).font(.callout).foregroundStyle(Riflo.danger)
+                }
+            }
+            Spacer()
+            Toggle("Uzaktan erişim", isOn: Binding(get: { host.running }, set: { host.setEnabled($0) }))
+                .toggleStyle(.switch)
+                .controlSize(.large)
+                .labelsHidden()
+                .accessibilityLabel("Uzaktan erişim")
+                .accessibilityIdentifier("riflo-sharing-toggle")
+        }
+        .padding(20)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    private var activeBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "eye.fill").foregroundStyle(Riflo.warning)
+            Text("Bu Mac şu anda uzaktan kontrol ediliyor").font(.headline)
+            Spacer()
+            Button("Tüm bağlantıları kes", role: .destructive) { host.disconnectAll() }
+                .buttonStyle(.glassProminent)
+                .tint(Riflo.danger)
+                .accessibilityIdentifier("riflo-terminate-all")
+        }
+        .padding(16)
+        .glassEffect(.regular.tint(Riflo.warning.opacity(0.22)), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var permissions: some View {
+        card("İzinler", subtitle: "macOS, ekranın paylaşılması ve uzaktan kontrol için iki izin ister.") {
+            PermissionRow(title: "Ekran Kaydı", detail: "Ekran görüntüsünü karşı cihaza göndermek için",
+                          granted: host.screenRecordingGranted, action: host.requestScreenRecording)
+            Divider()
+            PermissionRow(title: "Erişilebilirlik", detail: "Karşı cihazın fare ve klavyesini bu Mac'e uygulamak için",
+                          granted: host.accessibilityGranted, action: host.requestAccessibility)
+        }
+    }
+
+    private var pairing: some View {
+        card("Yeni cihaz ekle", subtitle: "iPhone, iPad veya başka bir Mac'te Riflo'yu açın, bu Mac'e dokunun ve kodu girin. Her cihaz bir kez eşleşir.") {
+            if let code = host.pairingCode {
+                HStack(alignment: .center, spacing: 26) {
+                    if let qr = host.pairingQr, let image = QRCode.image(qr) {
+                        Image(nsImage: image)
+                            .interpolation(.none)
+                            .resizable()
+                            .frame(width: 150, height: 150)
+                            .padding(10)
+                            .background(.white, in: RoundedRectangle(cornerRadius: 14))
+                    }
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(code.map(String.init).joined(separator: " "))
+                            .font(.system(size: 40, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("riflo-pairing-code")
+                        Text("Kod tek kullanımlık; kullanılınca ya da 2 dakikada yenilenir.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        Button("Bitti") { host.endPairing() }
+                            .buttonStyle(.glass)
+                    }
+                }
+            } else {
+                Button("Eşleştirme kodu göster", systemImage: "plus.circle.fill") { host.beginPairing() }
+                    .buttonStyle(.glassProminent)
+                    .controlSize(.large)
+                    .accessibilityIdentifier("riflo-pairing-start")
+            }
+        }
+    }
+
+    private var clients: some View {
+        card("Bu Mac'e bağlanabilen cihazlar", subtitle: nil) {
+            ForEach(host.clients) { peer in
+                HStack {
+                    Image(systemName: "iphone.and.arrow.forward").foregroundStyle(.secondary).frame(width: 24)
+                    VStack(alignment: .leading) {
+                        Text(peer.name.isEmpty ? "Adsız cihaz" : peer.name)
+                        if let used = peer.lastUsed ?? peer.pairedAt {
+                            Text(Riflo.relativeString(used)).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    Button("Erişimi kaldır", role: .destructive) { host.revoke(peer) }
+                        .buttonStyle(.borderless)
+                }
+                if peer.id != host.clients.last?.id { Divider() }
+            }
+        }
+    }
+
+    private var options: some View {
+        card("Seçenekler", subtitle: nil) {
+            SwitchRow(title: "Mac açılınca Riflo'yu başlat", detail: "Mac yeniden başlasa da uzaktan erişim kendiliğinden açılır.",
+                      isOn: Binding(get: { host.launchAtLogin }, set: { host.setLaunchAtLogin($0) }))
+            Divider()
+            SwitchRow(title: "Her bağlantıda onay iste", detail: "Eşleşmiş cihazlar bile bağlanmadan önce burada onay bekler.",
+                      isOn: $preferences.requireApproval)
+                .onChange(of: preferences.requireApproval) { host.applyApprovalPolicy() }
+            Divider()
+            SwitchRow(title: "Bağlantı bitince ekranı kilitle", detail: nil, isOn: $preferences.lockOnSessionEnd)
+            Divider()
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Cihaz kimliği")
+                    Text(host.peerId.isEmpty ? "Uzaktan erişim açılınca oluşur" : host.peerId)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1).truncationMode(.middle)
+                        .textSelection(.enabled)
+                }
+                Spacer()
+                Button(copied ? "Kopyalandı" : "Kopyala") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(host.peerId, forType: .string)
+                    copied = true
+                }
+                .disabled(host.peerId.isEmpty)
+            }
+        }
+    }
+
+    private func card<Content: View>(_ title: String, subtitle: String?, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.headline)
+                if let subtitle { Text(subtitle).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            }
+            content()
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+}
+
+private struct SwitchRow: View {
+    let title: String
+    let detail: String?
+    @Binding var isOn: Bool
+
+    var body: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                if let detail { Text(detail).font(.caption).foregroundStyle(.secondary) }
+            }
+            Spacer()
+            Toggle(title, isOn: $isOn).toggleStyle(.switch).labelsHidden()
+        }
+    }
+}
+
+private struct PermissionRow: View {
+    let title: String
+    let detail: String
+    let granted: Bool
+    let action: () -> Void
+
+    var body: some View {
+        HStack {
+            Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                .foregroundStyle(granted ? Riflo.online : Riflo.warning)
+                .font(.title3)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if !granted {
+                Button("İzin ver", action: action).buttonStyle(.glassProminent)
+            }
+        }
+    }
+}
+
+enum QRCode {
+    static func image(_ text: String) -> NSImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(text.utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)),
+              let cgImage = CIContext().createCGImage(output, from: output.extent) else { return nil }
+        return NSImage(cgImage: cgImage, size: NSSize(width: output.extent.width, height: output.extent.height))
+    }
+}

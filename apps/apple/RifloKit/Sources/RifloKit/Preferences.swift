@@ -1,0 +1,56 @@
+import Foundation
+import Observation
+
+/// Kalıcı kullanıcı tercihleri — tek kaynak, iki platformda aynı anahtarlar.
+@Observable
+@MainActor
+public final class Preferences {
+    public static let shared = Preferences()
+    private let defaults = UserDefaults.standard
+
+    /// Bu cihaza (host) her bağlantıda kullanıcı onayı istenir.
+    public var requireApproval: Bool {
+        didSet { defaults.set(requireApproval, forKey: Keys.requireApproval) }
+    }
+    /// Yalnızca yerel ağ — relay/internet kapalı. Çekirdek yeniden başlatılınca uygulanır.
+    public var lanOnly: Bool {
+        didSet { defaults.set(lanOnly, forKey: Keys.lanOnly) }
+    }
+    /// Uzak oturum bitince host ekranı kilitlenir.
+    public var lockOnSessionEnd: Bool {
+        didSet { defaults.set(lockOnSessionEnd, forKey: Keys.lockOnSessionEnd) }
+    }
+    /// Cihaz kartlarında son oturum önizlemesi.
+    public var storePreviews: Bool {
+        didSet {
+            defaults.set(storePreviews, forKey: Keys.storePreviews)
+            if !storePreviews { PreviewStore.removeAll() }
+        }
+    }
+    /// Bu Mac'e uzaktan erişim — uygulama açılınca host otomatik başlar.
+    public var sharingEnabled: Bool {
+        didSet { defaults.set(sharingEnabled, forKey: Keys.sharingEnabled) }
+    }
+    /// Pano senkronu (iki yönlü metin).
+    public var clipboardSync: Bool {
+        didSet { defaults.set(clipboardSync, forKey: Keys.clipboardSync) }
+    }
+
+    private enum Keys {
+        static let requireApproval = "riflo.requireApproval"
+        static let lanOnly = "riflo.lanOnly"
+        static let lockOnSessionEnd = "riflo.lockOnSessionEnd"
+        static let storePreviews = "riflo.storeSessionPreviews"
+        static let sharingEnabled = "riflo.sharingEnabled"
+        static let clipboardSync = "riflo.clipboardSync"
+    }
+
+    private init() {
+        requireApproval = defaults.bool(forKey: Keys.requireApproval)
+        lanOnly = defaults.bool(forKey: Keys.lanOnly)
+        lockOnSessionEnd = defaults.bool(forKey: Keys.lockOnSessionEnd)
+        storePreviews = defaults.object(forKey: Keys.storePreviews) as? Bool ?? true
+        sharingEnabled = defaults.bool(forKey: Keys.sharingEnabled)
+        clipboardSync = defaults.object(forKey: Keys.clipboardSync) as? Bool ?? true
+    }
+}

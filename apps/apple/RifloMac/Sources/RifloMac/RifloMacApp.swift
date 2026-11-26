@@ -1,40 +1,98 @@
+import AppKit
+import RifloKit
 import SwiftUI
 
 @main
 struct RifloMacApp: App {
-    @State private var appState = AppState()
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @State private var model = AppModel()
 
     var body: some Scene {
-        WindowGroup("Riflo", id: "main") {
-            DeviceCenterView()
-                .environment(appState)
-
+        Window("Riflo", id: "main") {
+            MainWindow(model: model)
+                .frame(minWidth: 760, minHeight: 500)
+                .tint(Riflo.accent)
         }
-        .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 980, height: 620)
+        .defaultSize(width: 1080, height: 700)
+        .commands {
+            CommandGroup(replacing: .newItem) {}
+        }
 
-        WindowGroup(id: "session", for: String.self) { $peerId in
-            if let peerId,
-               let controller = appState.sessionControllers[peerId] {
-                SessionView(controller: controller)
-                    .environment(appState)
-            } else {
-                InvalidSessionWindowCloser()
-            }
+        WindowGroup("Oturum", id: "session", for: String.self) { $peerId in
+            SessionWindowHost(model: model, peerId: peerId)
+                .tint(Riflo.accent)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1440, height: 900)
+        .restorationBehavior(.disabled)
+
+        MenuBarExtra {
+            MenuBarContent(model: model)
+        } label: {
+            // menü çubuğu etiketi açılışta her zaman çizilir: pencere açılmasa da
+            // (ör. oturum açılışında arka planda başlatma) servisler buradan başlar
+            Image(systemName: model.host.menuBarSymbol)
+                .task { model.start() }
+        }
+
+        Settings {
+            ClientSettingsForm(directory: model.directory)
+                .frame(width: 480, height: 520)
+        }
     }
 }
 
-/// Ölü oturum state'iyle restore edilen pencereleri kapatır; uzak masaüstü oturumu
-/// uygulama yeniden başlatıldığında sessizce açık kalmamalı.
-private struct InvalidSessionWindowCloser: View {
-    @Environment(\.dismiss) private var dismiss
+/// Uygulama durumu: cihaz dizini (bağlanan taraf) + bu Mac'in host servisi.
+@Observable
+@MainActor
+final class AppModel {
+    let directory = DeviceDirectory(deviceName: Host.current().localizedName ?? "Mac")
+    let host = HostService()
+    let prompts = HostPrompts()
+    private var started = false
+
+    func start() {
+        guard !started else { return }
+        started = true
+        directory.start()
+        host.onPrompt = { [weak self] in
+            guard let self else { return }
+            self.prompts.show(host: self.host)
+        }
+        host.bootstrap()
+        Task {
+            // kendi host kimliğimizi "Yakındaki cihazlar"da göstermeyelim
+            while host.peerId.isEmpty && host.running { try? await Task.sleep(for: .milliseconds(200)) }
+            directory.hiddenPeerIds = host.peerId.isEmpty ? [] : [host.peerId]
+        }
+        #if DEBUG
+        DebugAutomation.run(model: self)
+        #endif
+    }
+}
+
+/// Pencere kapansa da uygulama menü çubuğunda yaşamaya devam eder — uzaktan erişim
+/// bunun sayesinde kesintisizdir.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+}
+
+private struct SessionWindowHost: View {
+    let model: AppModel
+    let peerId: String?
+    @Environment(\.dismissWindow) private var dismissWindow
 
     var body: some View {
-        Color.clear
-            .frame(width: 1, height: 1)
-            .onAppear { dismiss() }
+        if let peerId, let session = model.directory.sessions[peerId] {
+            SessionWindowView(session: session) {
+                session.disconnect()
+                dismissWindow(id: "session", value: peerId)
+            }
+            .onDisappear { session.disconnect() }
+        } else {
+            Color.clear.onAppear {
+                if let peerId { dismissWindow(id: "session", value: peerId) }
+            }
+        }
     }
 }

@@ -57,14 +57,17 @@ public struct DiscoveredDevice: Sendable, Identifiable, Equatable {
     public let port: UInt16
     /// WoL için mDNS TXT'den öğrenilen MAC — ilan edilmediyse nil.
     public let macHex: String?
+    /// mDNS TXT `os` alanı: "macos", "windows", "ios" — eski host'larda nil.
+    public let platform: String?
     public var id: String { peerId }
 
-    public init(peerId: String, name: String, ip: String, port: UInt16, macHex: String? = nil) {
+    public init(peerId: String, name: String, ip: String, port: UInt16, macHex: String? = nil, platform: String? = nil) {
         self.peerId = peerId
         self.name = name
         self.ip = ip
         self.port = port
         self.macHex = macHex
+        self.platform = platform
     }
 }
 

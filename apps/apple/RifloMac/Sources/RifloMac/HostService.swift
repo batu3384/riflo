@@ -1,0 +1,268 @@
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import Foundation
+import Observation
+import RifloCore
+import RifloKit
+import RifloMedia
+import ServiceManagement
+
+/// "Bu Mac": uzaktan erişim (host) durumu. Pencere kapalıyken de yaşar —
+/// menü çubuğu ve açılışta otomatik başlatma bu nesne üzerinden çalışır.
+@Observable
+@MainActor
+final class HostService {
+    struct Approval: Identifiable {
+        let id: UInt32
+        let deviceName: String
+    }
+
+    struct FileOffer: Identifiable {
+        let id: UInt32
+        let name: String
+        let size: UInt64
+        let session: RifloSession
+    }
+
+    private(set) var running = false
+    private(set) var peerId = ""
+    private(set) var error: String?
+    private(set) var pairingCode: String?
+    private(set) var pairingQr: String?
+    private(set) var activeSessions = 0
+    private(set) var pendingApproval: Approval?
+    private(set) var pendingFile: FileOffer?
+    private(set) var clients: [TrustedPeer] = []
+    private(set) var screenRecordingGranted = CGPreflightScreenCaptureAccess()
+    private(set) var accessibilityGranted = AXIsProcessTrusted()
+    private(set) var launchAtLogin = SMAppService.mainApp.status == .enabled
+
+    let deviceName = Host.current().localizedName ?? "Mac"
+    private var controller: HostController?
+    private var pollTask: Task<Void, Never>?
+    private var pairingTask: Task<Void, Never>?
+    private let preferences = Preferences.shared
+    var onPrompt: () -> Void = {}
+
+    var permissionsReady: Bool { screenRecordingGranted && accessibilityGranted }
+
+    var statusText: String {
+        if !running { return "Uzaktan erişim kapalı" }
+        if activeSessions > 0 { return activeSessions == 1 ? "Bir cihaz bu Mac'i kontrol ediyor" : "\(activeSessions) cihaz bağlı" }
+        if !permissionsReady { return "İzin bekleniyor" }
+        return "Bağlantılara hazır"
+    }
+
+    var menuBarSymbol: String {
+        activeSessions > 0 ? "display.trianglebadge.exclamationmark" : (running ? "display.2" : "display")
+    }
+
+    /// Açılışta: tercih açıksa host kendiliğinden başlar (Mac mini senaryosu).
+    func bootstrap() {
+        refreshPermissions()
+        if preferences.sharingEnabled { start() }
+        startPolling()
+    }
+
+    func setEnabled(_ enabled: Bool) {
+        preferences.sharingEnabled = enabled
+        enabled ? start() : stop()
+    }
+
+    private func start() {
+        guard controller == nil else { return }
+        let host = HostController()
+        do {
+            try host.start(service: self)
+            controller = host
+            peerId = host.peerId
+            running = true
+            error = nil
+            applyApprovalPolicy()
+            refreshClients()
+        } catch {
+            self.error = "Uzaktan erişim başlatılamadı: \(error.localizedDescription)"
+            running = false
+        }
+    }
+
+    private func stop() {
+        endPairing()
+        controller?.stop()
+        controller = nil
+        running = false
+        activeSessions = 0
+        pendingApproval = nil
+    }
+
+    // MARK: Onay
+
+    func applyApprovalPolicy() {
+        controller?.setupApprovalPolicy(require: preferences.requireApproval) { [weak self] peerHex, requestId in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let name = self.controller?.handleTrustedPeers.first { $0.id == peerHex }?.name
+                self.pendingApproval = Approval(id: requestId, deviceName: name.flatMap { $0.isEmpty ? nil : $0 } ?? "Bilinmeyen cihaz")
+                self.onPrompt()
+                // çekirdek 30 sn sonra isteği reddeder; panel ölü soruyla açık kalmasın
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(30))
+                    if self?.pendingApproval?.id == requestId { self?.pendingApproval = nil }
+                }
+            }
+        }
+    }
+
+    func resolveApproval(_ allow: Bool) {
+        guard let pending = pendingApproval else { return }
+        controller?.resolveApproval(pending.id, approved: allow)
+        pendingApproval = nil
+    }
+
+    // MARK: Dosya
+
+    func receiveFileOffer(_ offer: RifloSession.IncomingFileOffer, session: RifloSession) {
+        pendingFile = FileOffer(id: offer.transferId, name: offer.name, size: offer.size, session: session)
+        onPrompt()
+    }
+
+    func resolveFile(_ accept: Bool) {
+        guard let offer = pendingFile else { return }
+        pendingFile = nil
+        guard accept, let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else {
+            try? offer.session.rejectFile(transferId: offer.id)
+            return
+        }
+        let safe = offer.name.components(separatedBy: "/").last.flatMap { $0.isEmpty ? nil : $0 } ?? "riflo-dosya"
+        var dest = downloads.appendingPathComponent(safe)
+        var counter = 2
+        while FileManager.default.fileExists(atPath: dest.path) {
+            let base = (safe as NSString).deletingPathExtension
+            let ext = (safe as NSString).pathExtension
+            dest = downloads.appendingPathComponent(ext.isEmpty ? "\(base) \(counter)" : "\(base) \(counter).\(ext)")
+            counter += 1
+        }
+        try? offer.session.acceptFile(transferId: offer.id, destPath: dest.path)
+    }
+
+    // MARK: Eşleştirme
+
+    /// Yeni cihaz eklemek için tek kullanımlık kod. Kod kullanılınca ya da süresi
+    /// dolunca yenisi üretilir; ekranda hiçbir zaman geçersiz kod kalmaz.
+    func beginPairing() {
+        guard running, let controller else { return }
+        do {
+            let pin = try controller.beginPairing()
+            pairingCode = pin
+            pairingQr = controller.pairingQrPayload(pin: pin)
+        } catch {
+            self.error = "Eşleştirme kodu üretilemedi."
+            return
+        }
+        pairingTask?.cancel()
+        pairingTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                guard let self, let controller = self.controller, self.pairingCode != nil else { return }
+                self.refreshClients()
+                guard controller.pairingPinStatus() != .valid, let fresh = try? controller.beginPairing() else { continue }
+                self.pairingCode = fresh
+                self.pairingQr = controller.pairingQrPayload(pin: fresh)
+            }
+        }
+    }
+
+    func endPairing() {
+        pairingTask?.cancel()
+        pairingTask = nil
+        controller?.endPairing()
+        pairingCode = nil
+        pairingQr = nil
+    }
+
+    // MARK: Erişebilen cihazlar
+
+    func refreshClients() {
+        clients = controller?.handleTrustedPeers ?? []
+    }
+
+    func revoke(_ peer: TrustedPeer) {
+        try? controller?.revokePeer(peer.id)
+        refreshClients()
+    }
+
+    func disconnectAll() {
+        _ = controller?.terminateAllSessions()
+        activeSessions = 0
+    }
+
+    // MARK: Oturum olayları (HostController'dan)
+
+    func reportError(_ message: String) {
+        error = message
+    }
+
+    func sessionEnded() {
+        refreshActive()
+    }
+
+    private func startPolling() {
+        pollTask?.cancel()
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                self?.refreshActive()
+            }
+        }
+    }
+
+    private func refreshActive() {
+        let previous = activeSessions
+        activeSessions = controller?.activeSessionCount ?? 0
+        if previous > 0, activeSessions == 0, preferences.lockOnSessionEnd {
+            Self.lockScreen()
+        }
+    }
+
+    private static func lockScreen() {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession")
+        task.arguments = ["-suspend"]
+        try? task.run()
+    }
+
+    // MARK: İzinler
+
+    func refreshPermissions() {
+        screenRecordingGranted = CGPreflightScreenCaptureAccess()
+        accessibilityGranted = AXIsProcessTrusted()
+        launchAtLogin = SMAppService.mainApp.status == .enabled
+    }
+
+    func requestScreenRecording() {
+        if !CGRequestScreenCaptureAccess() {
+            open("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+        }
+        refreshPermissions()
+    }
+
+    func requestAccessibility() {
+        let prompted = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        if !prompted { open("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") }
+        refreshPermissions()
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            self.error = "Oturum açılışı ayarlanamadı. Uygulamayı Uygulamalar klasörüne taşıyıp tekrar deneyin."
+        }
+        refreshPermissions()
+    }
+
+    private func open(_ url: String) {
+        if let url = URL(string: url) { NSWorkspace.shared.open(url) }
+    }
+}

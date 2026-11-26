@@ -1,0 +1,152 @@
+import SwiftUI
+import RifloCore
+import RifloMedia
+
+/// Bağlanırken / koptuğunda ekranın ortasındaki durum kartı.
+struct SessionStatusOverlay: View {
+    let session: RemoteSession
+    let onClose: () -> Void
+
+    var body: some View {
+        switch session.state {
+        case .connecting:
+            card {
+                ProgressView().controlSize(.large)
+                Text("\(session.device.displayName) bağlanıyor…").font(.headline)
+                Text(session.device.isOnline ? "Yerel ağ" : "İnternet üzerinden — biraz sürebilir")
+                    .font(.callout).foregroundStyle(.secondary)
+                if session.device.isPaired {
+                    Text("Karşı cihaz onay istiyorsa orada \"İzin Ver\"e basın.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Button("Vazgeç", action: onClose).buttonStyle(.glass)
+            }
+        case .failed(let message):
+            card {
+                Image(systemName: "wifi.exclamationmark")
+                    .font(.system(size: 34, weight: .light))
+                    .foregroundStyle(Riflo.warning)
+                Text("Bağlantı kurulamadı").font(.headline)
+                Text(message).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                HStack {
+                    Button("Kapat", action: onClose).buttonStyle(.glass)
+                    Button("Tekrar dene") { session.reconnect() }
+                        .buttonStyle(.glassProminent)
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+        case .connected where !session.hasVideo:
+            card {
+                ProgressView()
+                Text("Görüntü bekleniyor…").font(.callout).foregroundStyle(.secondary)
+            }
+        default:
+            EmptyView()
+        }
+    }
+
+    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(spacing: 12, content: content)
+            .padding(26)
+            .frame(maxWidth: 360)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("riflo-session-status")
+    }
+}
+
+/// Canlı ölçüm etiketi: "60 fps · 12 ms". Renk gecikmeye göre değişir.
+struct SessionStatsLabel: View {
+    let session: RemoteSession
+
+    private var color: Color {
+        guard let rtt = session.stats.rttMs else { return .secondary }
+        return rtt < 40 ? Riflo.online : (rtt < 100 ? Riflo.warning : Riflo.danger)
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(text)
+                .font(.caption.monospacedDigit())
+                .accessibilityIdentifier(session.hasVideo ? "riflo-video-frames" : "riflo-stats")
+        }
+        .help(detail)
+    }
+
+    private var text: String {
+        var parts = ["\(session.stats.fps) fps"]
+        if let latency = session.stats.latencyMs ?? session.stats.rttMs { parts.append(String(format: "%.0f ms", latency)) }
+        return parts.joined(separator: " · ")
+    }
+
+    private var detail: String {
+        let stats = session.stats
+        var lines = ["\(session.path) · \(stats.codec)"]
+        if stats.videoSize.width > 0 { lines.append("\(Int(stats.videoSize.width))×\(Int(stats.videoSize.height))") }
+        if let rtt = stats.rttMs { lines.append(String(format: "Ağ gecikmesi %.1f ms", rtt)) }
+        if let latency = stats.latencyMs { lines.append(String(format: "Ekran gecikmesi %.1f ms", latency)) }
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// Dosya aktarımı bildirimi — alttan kayan cam şerit.
+struct TransferToast: View {
+    let session: RemoteSession
+    var body: some View {
+        if let text = session.transferText {
+            HStack(spacing: 10) {
+                if session.transferActive { ProgressView().controlSize(.small) }
+                else { Image(systemName: "checkmark.circle.fill").foregroundStyle(Riflo.online) }
+                Text(text).font(.callout).lineLimit(1)
+                    .accessibilityIdentifier("riflo-transfer-progress")
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .glassEffect(.regular, in: .capsule)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+}
+
+/// Kalite ve ekran seçimi menüsü — iki platformda aynı içerik.
+struct SessionOptionsMenu: View {
+    @Bindable var session: RemoteSession
+
+    var body: some View {
+        Menu {
+            Picker("Görüntü kalitesi", selection: $session.quality) {
+                ForEach(RemoteSession.Quality.allCases) { Text($0.label).tag($0) }
+            }
+            if session.monitors.count > 1 {
+                Picker("Ekran", selection: Binding(get: { session.activeMonitor }, set: { session.selectMonitor($0) })) {
+                    ForEach(session.monitors, id: \.monitor_id) { monitor in
+                        Text("Ekran \(monitor.monitor_id + 1) · \(monitor.width)×\(monitor.height)").tag(monitor.monitor_id)
+                    }
+                }
+            }
+            Toggle("Sesi kapat", isOn: $session.audioMuted)
+        } label: {
+            Image(systemName: "slider.horizontal.3")
+        }
+        .accessibilityLabel("Oturum seçenekleri")
+        .accessibilityIdentifier("riflo-quality-menu")
+    }
+}
+
+extension View {
+    /// Gelen dosya teklifi — kullanıcı açıkça kabul etmeden hiçbir şey yazılmaz.
+    func fileOfferAlert(_ session: RemoteSession) -> some View {
+        alert("Dosya alınsın mı?", isPresented: Binding(
+            get: { session.incomingOffer != nil },
+            // butonlar kararı kendisi verir; kapanış sırası kabulü reddetmesin
+            set: { _ in }
+        )) {
+            Button("Kabul") { session.acceptIncomingOffer() }
+            Button("Reddet", role: .cancel) { session.rejectIncomingOffer() }
+        } message: {
+            if let offer = session.incomingOffer {
+                Text("\(session.device.displayName) \"\(offer.name)\" dosyasını gönderiyor (\(ByteCountFormatter.string(fromByteCount: Int64(offer.size), countStyle: .file))).")
+            }
+        }
+    }
+}

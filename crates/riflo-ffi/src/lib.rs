@@ -1821,6 +1821,7 @@ type DiscoveryCallbackFfi = extern "C" fn(
     *const c_char,
     u16,
     *const c_char,
+    *const c_char,
 );
 
 pub struct RifloDiscovery {
@@ -1889,6 +1890,7 @@ pub unsafe extern "C" fn riflo_host_advertise(
 /// # Safety
 /// `riflo_discovery_start` invokes the callback on a runtime worker thread; string pointers
 /// are valid only for the duration of the callback and must be copied if retained.
+/// A callback with an empty `ip` and port 0 means the peer disappeared from the network.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn riflo_discovery_start(
     callback: Option<DiscoveryCallbackFfi>,
@@ -1903,32 +1905,80 @@ pub unsafe extern "C" fn riflo_discovery_start(
     }
     let user_data = UserData(user_data);
     let started = runtime().block_on(async {
-        let browser = MdnsBrowser::start().ok()?;
+        let browser = std::sync::Arc::new(MdnsBrowser::start().ok()?);
         let task = tokio::spawn(async move {
-            while let Ok(peer) = browser.next_peer().await {
-                let id = std::ffi::CString::new(peer.peer_id.to_string()).unwrap_or_default();
-                let name = std::ffi::CString::new(peer.device_name.clone().unwrap_or_default())
-                    .unwrap_or_default();
-                let (ip, port) = peer
-                    .direct_addrs
-                    .first()
-                    .map(|addr| (addr.ip().to_string(), addr.port()))
-                    .unwrap_or_else(|| (String::new(), 0));
-                let ip_c = std::ffi::CString::new(ip).unwrap_or_default();
-                let mac_hex = peer
-                    .mac
-                    .map(|mac| mac.iter().map(|byte| format!("{byte:02x}")).collect::<String>())
-                    .unwrap_or_default();
-                let mac_c = std::ffi::CString::new(mac_hex).unwrap_or_default();
-                callback(
-                    user_data.ptr(),
-                    id.as_ptr(),
-                    name.as_ptr(),
-                    ip_c.as_ptr(),
-                    port,
-                    mac_c.as_ptr(),
-                );
+            // fullname → peer: Lost olayı yalnızca servis adını taşır
+            let known: std::sync::Arc<Mutex<std::collections::HashMap<String, String>>> =
+                Default::default();
+            let verifier = {
+                let browser = std::sync::Arc::clone(&browser);
+                let known = std::sync::Arc::clone(&known);
+                tokio::spawn(async move {
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+                        let names: Vec<String> = known
+                            .lock()
+                            .map(|map| map.keys().cloned().collect())
+                            .unwrap_or_default();
+                        for name in names {
+                            browser.verify(&name, std::time::Duration::from_secs(5));
+                        }
+                    }
+                })
+            };
+            let empty = std::ffi::CString::default();
+            while let Ok(event) = browser.next_event().await {
+                match event {
+                    riflo_net::BrowseEvent::Found(peer) => {
+                        let peer_text = peer.peer_id.to_string();
+                        if let (Some(service), Ok(mut map)) = (peer.service_name.clone(), known.lock()) {
+                            map.insert(service, peer_text.clone());
+                        }
+                        let id = std::ffi::CString::new(peer_text).unwrap_or_default();
+                        let name = std::ffi::CString::new(peer.device_name.clone().unwrap_or_default())
+                            .unwrap_or_default();
+                        let (ip, port) = peer
+                            .direct_addrs
+                            .first()
+                            .map(|addr| (addr.ip().to_string(), addr.port()))
+                            .unwrap_or_else(|| (String::new(), 0));
+                        let ip_c = std::ffi::CString::new(ip).unwrap_or_default();
+                        let mac_hex = peer
+                            .mac
+                            .map(|mac| mac.iter().map(|byte| format!("{byte:02x}")).collect::<String>())
+                            .unwrap_or_default();
+                        let mac_c = std::ffi::CString::new(mac_hex).unwrap_or_default();
+                        let os_c = std::ffi::CString::new(peer.platform.clone().unwrap_or_default())
+                            .unwrap_or_default();
+                        callback(
+                            user_data.ptr(),
+                            id.as_ptr(),
+                            name.as_ptr(),
+                            ip_c.as_ptr(),
+                            port,
+                            mac_c.as_ptr(),
+                            os_c.as_ptr(),
+                        );
+                    }
+                    riflo_net::BrowseEvent::Lost(fullname) => {
+                        let removed = known.lock().ok().and_then(|mut map| map.remove(&fullname));
+                        if let Some(peer_text) = removed {
+                            // kayıp sinyali: boş ip + port 0
+                            let id = std::ffi::CString::new(peer_text).unwrap_or_default();
+                            callback(
+                                user_data.ptr(),
+                                id.as_ptr(),
+                                empty.as_ptr(),
+                                empty.as_ptr(),
+                                0,
+                                empty.as_ptr(),
+                                empty.as_ptr(),
+                            );
+                        }
+                    }
+                }
             }
+            verifier.abort();
         });
         Some(task)
     });
@@ -2001,7 +2051,6 @@ pub unsafe extern "C" fn riflo_session_set_file_offer_callback(
     0
 }
 
-#[unsafe(no_mangle)]
 #[unsafe(no_mangle)]
 /// # Safety
 /// `riflo_session_set_file_recv_progress_callback` requires a valid session handle.

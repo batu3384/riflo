@@ -64,6 +64,7 @@ impl MdnsAdvertiser {
         properties.insert("v".to_owned(), "1".to_owned());
         properties.insert("id".to_owned(), peer_text);
         properties.insert("name".to_owned(), device_name.to_owned());
+        properties.insert("os".to_owned(), std::env::consts::OS.to_owned());
         if let Some(port) = ports.ipv4 {
             properties.insert("p4".to_owned(), port.to_string());
         }
@@ -103,6 +104,11 @@ impl Drop for MdnsAdvertiser {
     }
 }
 
+pub enum BrowseEvent {
+    Found(DiscoveredPeer),
+    Lost(String),
+}
+
 pub struct MdnsBrowser {
     daemon: ServiceDaemon,
     receiver: mdns_sd::Receiver<ServiceEvent>,
@@ -115,6 +121,34 @@ impl MdnsBrowser {
             .browse(MDNS_SERVICE_TYPE)
             .map_err(|err| NetError::Mdns(err.to_string()))?;
         Ok(Self { daemon, receiver })
+    }
+
+    /// Bulunan ve kaybolan servisler — kaybolma, servis `goodbye` yolladığında veya
+    /// `verify` sorgusu yanıtsız kaldığında gelir.
+    pub async fn next_event(&self) -> Result<BrowseEvent> {
+        loop {
+            let event = self
+                .receiver
+                .recv_async()
+                .await
+                .map_err(|err| NetError::Mdns(err.to_string()))?;
+            match event {
+                ServiceEvent::ServiceResolved(resolved) => match parse_resolved_service(&resolved) {
+                    Ok(peer) => return Ok(BrowseEvent::Found(peer)),
+                    Err(NetError::InvalidDiscoveredPeer(_)) => continue,
+                    Err(err) => return Err(err),
+                },
+                ServiceEvent::ServiceRemoved(_, fullname) => return Ok(BrowseEvent::Lost(fullname)),
+                _ => continue,
+            }
+        }
+    }
+
+    /// Bilinen servisi yeniden sorgular; yanıt gelmezse kayıt silinir ve `Lost` üretilir.
+    /// Uykuya geçen cihaz goodbye göndermez; PTR TTL'i 75 dk olduğundan bu olmadan
+    /// liste saatlerce bayat "çevrimiçi" gösterirdi.
+    pub fn verify(&self, fullname: &str, timeout: Duration) {
+        let _ = self.daemon.verify(fullname.to_owned(), timeout);
     }
 
     pub async fn next_peer(&self) -> Result<DiscoveredPeer> {
@@ -223,6 +257,10 @@ pub fn parse_resolved_service(resolved: &ResolvedService) -> Result<DiscoveredPe
         device_name,
         mac,
         service_name: Some(resolved.fullname.clone()),
+        platform: resolved
+            .txt_properties
+            .get_property_val_str("os")
+            .map(str::to_owned),
     })
 }
 

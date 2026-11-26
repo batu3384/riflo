@@ -1,0 +1,298 @@
+#if os(macOS)
+import AppKit
+import RifloCore
+import RifloMedia
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// macOS oturum penceresi: görüntü pencerenin tamamında; araç çubuğu üst kenara
+/// yaklaşınca belirir, birkaç saniye hareketsizlikte kaybolur.
+public struct SessionWindowView: View {
+    @Bindable var session: RemoteSession
+    let onClose: () -> Void
+    @State private var chromeVisible = true
+    @State private var hideTask: Task<Void, Never>?
+    @State private var importing = false
+
+    public init(session: RemoteSession, onClose: @escaping () -> Void) {
+        self.session = session
+        self.onClose = onClose
+    }
+
+    public var body: some View {
+        ZStack(alignment: .top) {
+            Color.black
+            RemoteCanvasMac(session: session) { location in
+                pointerMoved(location)
+            }
+            .accessibilityIdentifier("riflo-session-surface")
+            .onDrop(of: [.fileURL], isTargeted: nil, perform: drop)
+
+            SessionStatusOverlay(session: session, onClose: onClose)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if chromeVisible && session.state == .connected {
+                toolbar
+                    .padding(.top, 10)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+
+            VStack {
+                Spacer()
+                TransferToast(session: session).padding(.bottom, 18)
+            }
+        }
+        .animation(.snappy(duration: 0.22), value: chromeVisible)
+        .animation(.snappy, value: session.transferText)
+        .ignoresSafeArea()
+        .navigationTitle(session.device.displayName)
+        .fileOfferAlert(session)
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result { urls.forEach(session.sendFile) }
+        }
+        .onAppear { scheduleHide() }
+        .onDisappear { hideTask?.cancel() }
+    }
+
+    private var toolbar: some View {
+        GlassEffectContainer {
+            HStack(spacing: 14) {
+                Image(systemName: session.device.symbol).foregroundStyle(.secondary)
+                Text(session.device.displayName).font(.callout.weight(.semibold))
+                SessionStatsLabel(session: session)
+                if session.receivingAudio && !session.audioMuted {
+                    Image(systemName: "speaker.wave.2.fill")
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("riflo-audio-active")
+                }
+                Divider().frame(height: 16)
+                Button { importing = true } label: { Image(systemName: "arrow.up.doc") }
+                    .help("Dosya gönder (ya da dosyayı görüntünün üstüne bırakın)")
+                SessionOptionsMenu(session: session)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                Button(role: .destructive, action: onClose) {
+                    Image(systemName: "xmark")
+                }
+                .help("Bağlantıyı kes")
+                .accessibilityIdentifier("riflo-disconnect-button")
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 9)
+            .glassEffect(.regular, in: .capsule)
+            .onHover { inside in
+                if inside { hideTask?.cancel() } else { scheduleHide() }
+            }
+        }
+    }
+
+    private func pointerMoved(_ location: CGPoint) {
+        if location.y < 64 {
+            if !chromeVisible { chromeVisible = true }
+            hideTask?.cancel()
+        } else if chromeVisible {
+            scheduleHide()
+        }
+    }
+
+    private func scheduleHide() {
+        hideTask?.cancel()
+        hideTask = Task {
+            try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled else { return }
+            chromeVisible = false
+        }
+    }
+
+    private func drop(_ providers: [NSItemProvider]) -> Bool {
+        for provider in providers {
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                guard let url else { return }
+                Task { @MainActor in session.sendFile(url: url) }
+            }
+        }
+        return true
+    }
+}
+
+/// AppKit girdi yüzeyi: fare/klavye olaylarını doğrudan protokole çevirir.
+struct RemoteCanvasMac: NSViewRepresentable {
+    let session: RemoteSession
+    let onPointer: (CGPoint) -> Void
+
+    func makeNSView(context: Context) -> RemoteInputView {
+        let view = RemoteInputView()
+        view.session = session
+        view.onPointer = onPointer
+        view.attach(renderer: session.renderer)
+        return view
+    }
+
+    func updateNSView(_ view: RemoteInputView, context: Context) {
+        view.onPointer = onPointer
+        view.window?.isRestorable = false
+    }
+}
+
+final class RemoteInputView: NSView {
+    weak var session: RemoteSession?
+    var onPointer: (CGPoint) -> Void = { _ in }
+    private weak var renderer: MetalRenderer?
+    private var trackingArea: NSTrackingArea?
+    private var scrollRemainder = CGPoint.zero
+    private var pressedModifiers: Set<UInt16> = []
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.cgColor
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func attach(renderer: MetalRenderer?) {
+        guard let renderer else { return }
+        self.renderer = renderer
+        let metal = renderer.layer
+        metal.frame = bounds
+        metal.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        layer?.addSublayer(metal)
+    }
+
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        window?.makeFirstResponder(self)
+        window?.acceptsMouseMovedEvents = true
+        updateDrawable()
+    }
+
+    override func layout() {
+        super.layout()
+        updateDrawable()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        updateDrawable()
+    }
+
+    private func updateDrawable() {
+        guard let renderer else { return }
+        let scale = window?.backingScaleFactor ?? 2
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        renderer.layer.frame = bounds
+        renderer.layer.contentsScale = scale
+        CATransaction.commit()
+        renderer.updateDrawableSize(CGSize(width: bounds.width * scale, height: bounds.height * scale))
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(rect: bounds, options: [.activeInKeyWindow, .mouseMoved, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    // MARK: Fare
+
+    /// Görünüm noktasını, letterbox'ı hesaba katarak uzak ekranın 0…65535 alanına eşler.
+    private func sendPosition(_ event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        onPointer(CGPoint(x: point.x, y: bounds.height - point.y))
+        let video = renderer?.videoSize ?? .zero
+        let fit = MetalRenderer.fittedRect(video: video, in: bounds.size)
+        guard fit.width > 0, fit.height > 0 else { return }
+        let nx = min(max((point.x - fit.minX) / fit.width, 0), 1)
+        let ny = min(max(1 - (point.y - fit.minY) / fit.height, 0), 1)
+        session?.send(.mouseMoveAbsolute(x: Int32(nx * 65535), y: Int32(ny * 65535)))
+    }
+
+    override func mouseMoved(with event: NSEvent) { sendPosition(event) }
+    override func mouseDragged(with event: NSEvent) { sendPosition(event) }
+    override func rightMouseDragged(with event: NSEvent) { sendPosition(event) }
+    override func otherMouseDragged(with event: NSEvent) { sendPosition(event) }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        sendPosition(event)
+        session?.send(.mouseButton(button: 0, down: true))
+    }
+    override func mouseUp(with event: NSEvent) { session?.send(.mouseButton(button: 0, down: false)) }
+    override func rightMouseDown(with event: NSEvent) {
+        sendPosition(event)
+        session?.send(.mouseButton(button: 1, down: true))
+    }
+    override func rightMouseUp(with event: NSEvent) { session?.send(.mouseButton(button: 1, down: false)) }
+    override func otherMouseDown(with event: NSEvent) { session?.send(.mouseButton(button: 2, down: true)) }
+    override func otherMouseUp(with event: NSEvent) { session?.send(.mouseButton(button: 2, down: false)) }
+
+    override func scrollWheel(with event: NSEvent) {
+        // Trackpad piksel deltası üretir; protokol satır bekler. Eskiden her piksel
+        // bir satır sayıldığı için uzak tarafta sayfa uçup gidiyordu.
+        let divisor: CGFloat = event.hasPreciseScrollingDeltas ? 10 : 1
+        scrollRemainder.x += event.scrollingDeltaX / divisor
+        scrollRemainder.y += event.scrollingDeltaY / divisor
+        let dx = Int(scrollRemainder.x.rounded(.towardZero))
+        let dy = Int(scrollRemainder.y.rounded(.towardZero))
+        guard dx != 0 || dy != 0 else { return }
+        scrollRemainder.x -= CGFloat(dx)
+        scrollRemainder.y -= CGFloat(dy)
+        session?.send(.scroll(dx: Int16(clamping: dx), dy: Int16(clamping: dy)))
+    }
+
+    // MARK: Klavye
+
+    override func keyDown(with event: NSEvent) { sendKey(event.keyCode, down: true) }
+    override func keyUp(with event: NSEvent) { sendKey(event.keyCode, down: false) }
+
+    /// Cmd+Q / Cmd+W gibi yerel kısayollar dışında her şey uzağa gider.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
+        let local: Set<String> = ["q", "w", "m", "h"]
+        if event.modifierFlags.contains(.command), let key = event.charactersIgnoringModifiers?.lowercased(), local.contains(key) {
+            return super.performKeyEquivalent(with: event)
+        }
+        if event.type == .keyDown {
+            sendKey(event.keyCode, down: true)
+            sendKey(event.keyCode, down: false)
+        }
+        return true
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        let code = event.keyCode
+        let flag: NSEvent.ModifierFlags? = switch code {
+        case 0x37, 0x36: .command
+        case 0x3B, 0x3E: .control
+        case 0x3A, 0x3D: .option
+        case 0x38, 0x3C: .shift
+        case 0x39: .capsLock
+        default: nil
+        }
+        guard let flag else { return }
+        let down = event.modifierFlags.contains(flag) && !pressedModifiers.contains(code)
+        if down { pressedModifiers.insert(code) } else { pressedModifiers.remove(code) }
+        sendKey(code, down: down)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        // pencere odağı kaybolunca uzakta basılı modifier kalmasın
+        for code in pressedModifiers { sendKey(code, down: false) }
+        pressedModifiers.removeAll()
+        return super.resignFirstResponder()
+    }
+
+    private func sendKey(_ keyCode: UInt16, down: Bool) {
+        let usage = InputMapping.usageId(forMacKeyCode: keyCode)
+        guard usage != 0 else { return }
+        session?.send(.key(usageId: usage, down: down))
+    }
+}
+#endif

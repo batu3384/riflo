@@ -1,8 +1,10 @@
+#if os(macOS)
 import AppKit
 import Foundation
-import RifloCore
 
-final class ClipboardSync: @unchecked Sendable {
+/// macOS pano senkronu: 0,5 sn'de bir değişiklik kontrolü; uzaktan gelen metin geri yankılanmaz.
+
+public final class ClipboardSync: @unchecked Sendable {
     private let pasteboard = NSPasteboard.general
     private var timer: Timer?
     private var lastChangeCount: Int = 0
@@ -10,11 +12,11 @@ final class ClipboardSync: @unchecked Sendable {
     private let lock = NSLock()
     private let send: @Sendable (String) -> Void
 
-    init(send: @escaping @Sendable (String) -> Void) {
+    public init(send: @escaping @Sendable (String) -> Void) {
         self.send = send
     }
 
-    func start() {
+    public func start() {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.lastChangeCount = self.pasteboard.changeCount
@@ -40,7 +42,7 @@ final class ClipboardSync: @unchecked Sendable {
         send(text)
     }
 
-    func applyRemote(_ text: String) {
+    public func applyRemote(_ text: String) {
         lock.lock()
         lastAppliedRemoteText = text
         lock.unlock()
@@ -54,10 +56,11 @@ final class ClipboardSync: @unchecked Sendable {
         }
     }
 
-    func stop() {
+    public func stop() {
         DispatchQueue.main.async { [weak self] in
             self?.timer?.invalidate()
             self?.timer = nil
         }
     }
 }
+#endif
