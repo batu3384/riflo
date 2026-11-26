@@ -15,6 +15,7 @@ public struct ClientSettingsForm: View {
         Form {
             Section("Oturum") {
                 Toggle("Panoyu paylaş", isOn: $preferences.clipboardSync)
+                Toggle("Dokunmatik mod", isOn: $preferences.directTouch)
             }
             Section {
                 Toggle("Yalnızca yerel ağ", isOn: $preferences.lanOnly)
