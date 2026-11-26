@@ -121,6 +121,9 @@ public final class RemoteSession: Identifiable {
                         }
                         if decoder.isReady {
                             decoder.decode(accessUnit: data, presentationTimeNs: pts)
+                        } else {
+                            // ilk anahtar kare kaçtıysa decoder hiç hazır olmaz: yenisini iste
+                            sink.requestKeyframeThrottled()
                         }
                     },
                     onCursor: { event in
@@ -472,6 +475,18 @@ final class FrameSink: DecodeOutput, @unchecked Sendable {
     }
 
     func decodeEngineDidDropFrame(_ engine: DecodeEngine) {
+        requestKeyframeThrottled()
+    }
+
+    private var lastKeyframeRequest: TimeInterval = 0
+
+    /// Bozuk/eksik akışta saniyede en fazla iki anahtar kare isteği.
+    func requestKeyframeThrottled() {
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.lock()
+        guard now - lastKeyframeRequest > 0.5 else { lock.unlock(); return }
+        lastKeyframeRequest = now
+        lock.unlock()
         let box = session
         DispatchQueue.global(qos: .userInitiated).async { try? box?.session?.requestKeyframe() }
     }

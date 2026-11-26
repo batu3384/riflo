@@ -55,6 +55,9 @@ public struct ClientSettingsForm: View {
             }
         }
         .formStyle(.grouped)
+        .scrollContentBackground(.hidden)
+        .background(AmbientBackground())
+        .preferredColorScheme(.dark)
     }
 
     private func copy(_ text: String) {

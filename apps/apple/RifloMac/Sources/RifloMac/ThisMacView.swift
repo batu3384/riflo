@@ -24,6 +24,7 @@ struct ThisMacView: View {
             .frame(maxWidth: 760, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+        .background(AmbientBackground())
         .navigationTitle("Bu Mac")
         .onAppear { host.refreshPermissions(); host.refreshClients() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -56,8 +57,12 @@ struct ThisMacView: View {
                 .accessibilityLabel("Uzaktan erişim")
                 .accessibilityIdentifier("riflo-sharing-toggle")
         }
-        .padding(20)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .padding(22)
+        .background {
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(LinearGradient(colors: [Riflo.accent.opacity(host.running ? 0.22 : 0.06), .white.opacity(0.03)], startPoint: .topLeading, endPoint: .bottomTrailing))
+        }
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(.white.opacity(0.09)))
     }
 
     private var activeBanner: some View {
@@ -178,7 +183,8 @@ struct ThisMacView: View {
         }
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.white.opacity(0.08)))
     }
 }
 

@@ -7,12 +7,13 @@ import RifloKit
 enum DebugAutomation {
     static func run(directory: DeviceDirectory, open: @escaping (RemoteSession) -> Void) {
         let arguments = CommandLine.arguments
+        if arguments.contains("-uitest-demo") { directory.loadDemoDevices() }
         if arguments.contains("-uitest-autoconnect") {
             Task {
                 for _ in 0..<80 {
-                    if let device = directory.nearbyDevices.first(where: \.isOnline),
+                    if let device = directory.nearbyDevices.first ?? directory.pairedDevices.first(where: \.isOnline),
                        let pin = try? String(contentsOfFile: "/tmp/riflo-test-pin", encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) {
-                        try? await directory.pair(device, pin: pin)
+                        if !device.isPaired { try? await directory.pair(device, pin: pin) }
                         if let d = directory.device(id: device.id), let session = directory.connect(d) { open(session) }
                         return
                     }

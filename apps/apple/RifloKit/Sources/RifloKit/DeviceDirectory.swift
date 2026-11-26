@@ -139,6 +139,9 @@ public final class DeviceDirectory {
                 )
             }
         }
+        #if DEBUG
+        for device in demo { result[device.id] = device }
+        #endif
         devices = result.values.sorted { lhs, rhs in
             if lhs.isPaired != rhs.isPaired { return lhs.isPaired }
             if lhs.isOnline != rhs.isOnline { return lhs.isOnline }
@@ -146,6 +149,26 @@ public final class DeviceDirectory {
             return lhs.displayName.localizedStandardCompare(rhs.displayName) == .orderedAscending
         }
     }
+
+    #if DEBUG
+    private var demo: [Device] = []
+
+    /// Yalnızca DEBUG: ekran görüntüsü ve tasarım incelemesi için örnek cihazlar.
+    public func loadDemoDevices() {
+        func device(_ id: String, _ name: String, _ platform: DevicePlatform, online: Bool, minutes: Double) -> Device {
+            Device(id: String(repeating: id, count: 64), name: name, platform: platform,
+                   lanAddress: online ? .init(ip: "192.168.1.20", port: 1) : nil, isPaired: true,
+                   pairedAt: .now.addingTimeInterval(-86_400 * 7), lastUsed: .now.addingTimeInterval(-minutes * 60), canWake: !online)
+        }
+        demo = [
+            device("a", "Stüdyo Mac mini", .mac, online: true, minutes: 12),
+            device("b", "MacBook Pro", .mac, online: true, minutes: 90),
+            device("c", "Oyun PC'si", .windows, online: false, minutes: 60 * 26),
+            device("d", "Ofis iMac", .mac, online: false, minutes: 60 * 24 * 4)
+        ]
+        rebuild()
+    }
+    #endif
 
     // MARK: Eylemler
 

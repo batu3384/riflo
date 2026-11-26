@@ -5,6 +5,7 @@ import SwiftUI
 struct MainWindow: View {
     let model: AppModel
     @State private var section: Section? = .devices
+    @State private var query = ""
     @Environment(\.openWindow) private var openWindow
 
     enum Section: Hashable {
@@ -14,6 +15,16 @@ struct MainWindow: View {
     var body: some View {
         NavigationSplitView {
             List(selection: $section) {
+                HStack(spacing: 10) {
+                    BrandMark(size: 30)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("Riflo").font(.system(.headline, design: .rounded).weight(.bold))
+                        Text(model.host.running ? "Bu Mac paylaşımda" : "Uzaktan masaüstü")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 8)
+                .selectionDisabled()
                 Label("Cihazlar", systemImage: "rectangle.on.rectangle").tag(Section.devices)
                 Label {
                     HStack {
@@ -33,10 +44,11 @@ struct MainWindow: View {
         } detail: {
             switch section ?? .devices {
             case .devices:
-                LibraryView(directory: model.directory) { session in
+                LibraryView(directory: model.directory, query: $query) { session in
                     openWindow(id: "session", value: session.id)
                 }
-                .navigationTitle("Cihazlar")
+                .searchable(text: $query, placement: .toolbar, prompt: "Cihaz ara")
+                .navigationTitle("")
             case .thisMac:
                 ThisMacView(host: model.host)
             case .settings:
@@ -44,6 +56,7 @@ struct MainWindow: View {
                     .navigationTitle("Ayarlar")
             }
         }
+        .preferredColorScheme(.dark)
         .onAppear { model.start() }
         .onReceive(NotificationCenter.default.publisher(for: .rifloShowThisMac)) { _ in section = .thisMac }
         .onReceive(NotificationCenter.default.publisher(for: .rifloOpenSession)) { note in

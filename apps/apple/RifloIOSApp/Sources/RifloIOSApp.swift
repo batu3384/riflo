@@ -10,6 +10,7 @@ struct RifloIOSApp: App {
         WindowGroup {
             RootView(directory: directory)
                 .tint(Riflo.accent)
+                .preferredColorScheme(.dark)
         }
     }
 }
@@ -17,34 +18,32 @@ struct RifloIOSApp: App {
 struct RootView: View {
     let directory: DeviceDirectory
     @State private var active: RemoteSession?
-    @State private var showSettings = false
+    @State private var query = ""
 
     var body: some View {
-        NavigationStack {
-            LibraryView(directory: directory) { active = $0 }
-                .navigationTitle("Cihazlar")
-                .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button("Ayarlar", systemImage: "gearshape") { showSettings = true }
-                    }
+        TabView {
+            Tab("Cihazlar", systemImage: "rectangle.on.rectangle") {
+                NavigationStack {
+                    library
                 }
+            }
+            Tab("Ayarlar", systemImage: "gearshape") {
+                NavigationStack {
+                    ClientSettingsForm(directory: directory)
+                        .navigationTitle("Ayarlar")
+                }
+            }
+            Tab(role: .search) {
+                NavigationStack {
+                    library.searchable(text: $query, prompt: "Cihaz ara")
+                }
+            }
         }
+        .tabBarMinimizeBehavior(.onScrollDown)
         .fullScreenCover(item: $active) { session in
             SessionScreen(session: session) {
                 session.disconnect()
                 active = nil
-            }
-        }
-        .sheet(isPresented: $showSettings) {
-            NavigationStack {
-                ClientSettingsForm(directory: directory)
-                    .navigationTitle("Ayarlar")
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Bitti") { showSettings = false }
-                        }
-                    }
             }
         }
         .task {
@@ -53,5 +52,10 @@ struct RootView: View {
             DebugAutomation.run(directory: directory) { active = $0 }
             #endif
         }
+    }
+
+    private var library: some View {
+        LibraryView(directory: directory, query: $query) { active = $0 }
+            .toolbarTitleDisplayMode(.inline)
     }
 }

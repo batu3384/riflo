@@ -1,64 +1,86 @@
 import SwiftUI
 
-/// Ana ekran: cihazlarım ve yakındakiler. Tek dokunuşla bağlan; eşleşmemiş
-/// cihaz için kod sorulur, ardından oturum hemen açılır.
+/// Ana ekran: cihazlarınız. Tek dokunuşla bağlan; eşleşmemiş cihaz için kod
+/// sorulur, ardından oturum hemen açılır.
 public struct LibraryView: View {
     @Bindable var directory: DeviceDirectory
+    @Binding var query: String
     let onOpen: (RemoteSession) -> Void
-    @State private var query = ""
+    @State private var filter: Filter = .all
     @State private var pairing: Device?
     @State private var connectById = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
-    public init(directory: DeviceDirectory, onOpen: @escaping (RemoteSession) -> Void) {
+    enum Filter: String, CaseIterable, Identifiable {
+        case all = "Tümü", online = "Çevrimiçi", mac = "Mac", windows = "Windows"
+        var id: String { rawValue }
+        var symbol: String {
+            switch self {
+            case .all: "square.grid.2x2"
+            case .online: "dot.radiowaves.left.and.right"
+            case .mac: "apple.logo"
+            case .windows: "pc"
+            }
+        }
+    }
+
+    public init(directory: DeviceDirectory, query: Binding<String>, onOpen: @escaping (RemoteSession) -> Void) {
         self.directory = directory
+        self._query = query
         self.onOpen = onOpen
     }
 
-    private var filtered: [Device] {
+    private var paired: [Device] {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty else { return directory.devices }
-        return directory.devices.filter { $0.displayName.localizedCaseInsensitiveContains(trimmed) }
+        return directory.pairedDevices.filter { device in
+            (trimmed.isEmpty || device.displayName.localizedCaseInsensitiveContains(trimmed)) && {
+                switch filter {
+                case .all: true
+                case .online: device.isOnline
+                case .mac: device.platform == .mac
+                case .windows: device.platform == .windows
+                }
+            }()
+        }
     }
 
+    private var compact: Bool { sizeClass == .compact }
+
     private var columns: [GridItem] {
-        #if os(macOS)
-        [GridItem(.adaptive(minimum: 230, maximum: 320), spacing: 20)]
-        #else
-        [GridItem(.adaptive(minimum: 158, maximum: 260), spacing: 14)]
-        #endif
+        compact
+            ? [GridItem(.flexible(), spacing: 16)]
+            : [GridItem(.adaptive(minimum: 270, maximum: 380), spacing: 22)]
     }
 
     public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                switch directory.status {
-                case .starting:
-                    StartingView()
-                case .failed(let message):
-                    ContentUnavailableView("Riflo başlatılamadı", systemImage: "exclamationmark.triangle", description: Text(message))
-                case .ready:
-                    if directory.devices.isEmpty {
-                        EmptyLibrary()
-                    } else {
-                        let paired = filtered.filter(\.isPaired)
-                        let nearby = filtered.filter { !$0.isPaired }
-                        // yakında bulunan yeni cihazlar az sayıdadır ve hemen eylem ister: üstte
-                        if !nearby.isEmpty {
-                            section("Yakındaki cihazlar", detail: "Eşleşmek için dokunun", devices: nearby)
-                        }
-                        if !paired.isEmpty {
-                            section("Cihazlarım", detail: "\(paired.count)", devices: paired)
-                        }
-                        if paired.isEmpty && nearby.isEmpty {
-                            ContentUnavailableView.search(text: query)
+        ZStack {
+            AmbientBackground()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 26) {
+                    header
+                    switch directory.status {
+                    case .starting:
+                        StartingView()
+                    case .failed(let message):
+                        ContentUnavailableView("Riflo başlatılamadı", systemImage: "exclamationmark.triangle", description: Text(message))
+                    case .ready:
+                        if directory.devices.isEmpty {
+                            EmptyLibrary()
+                        } else {
+                            if !directory.nearbyDevices.isEmpty { nearby }
+                            if !directory.pairedDevices.isEmpty { library }
                         }
                     }
                 }
+                .padding(.horizontal, compact ? 18 : 34)
+                .padding(.top, compact ? 8 : 26)
+                .padding(.bottom, 40)
+                .frame(maxWidth: 1400)
+                .frame(maxWidth: .infinity)
             }
-            .padding(.horizontal, horizontalPadding)
-            .padding(.vertical, 20)
+            .scrollIndicators(.hidden)
         }
-        .searchable(text: $query, prompt: "Cihaz ara")
+        .preferredColorScheme(.dark)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -83,23 +105,98 @@ public struct LibraryView: View {
         }
     }
 
-    private var horizontalPadding: CGFloat {
-        #if os(macOS)
-        28
-        #else
-        16
-        #endif
+    // MARK: Bölümler
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Cihazlarınız")
+                .font(.system(size: compact ? 34 : 40, weight: .bold, design: .rounded))
+            let online = directory.devices.filter(\.isOnline).count
+            HStack(spacing: 8) {
+                if directory.status == .ready {
+                    StatusDot(online: online > 0)
+                    Text(summary(online: online))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func section(_ title: String, detail: String?, devices: [Device]) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            SectionHeader(title: title, detail: detail)
-            LazyVGrid(columns: columns, alignment: .leading, spacing: 20) {
-                ForEach(devices) { device in
-                    DeviceCard(device: device, session: directory.sessions[device.id]) {
-                        open(device)
+    private func summary(online: Int) -> String {
+        let total = directory.pairedDevices.count
+        if total == 0 { return online > 0 ? "Yakında \(online) cihaz bulundu" : "Ağ taranıyor" }
+        return "\(total) cihaz · \(online) çevrimiçi"
+    }
+
+    private var nearby: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                RadarIcon().frame(width: 18, height: 18)
+                SectionHeader(title: "Yakında bulundu", detail: "Eşleşmek için dokunun")
+            }
+            ScrollView(.horizontal) {
+                HStack(spacing: 12) {
+                    ForEach(directory.nearbyDevices) { device in
+                        NearbyPill(device: device) { pairing = device }
                     }
-                    .contextMenu { menu(for: device) }
+                }
+                .padding(.vertical, 4)
+            }
+            .scrollIndicators(.hidden)
+            .scrollClipDisabled()
+        }
+    }
+
+    private var library: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    SectionHeader(title: "Kayıtlı cihazlar")
+                    filterBar
+                }
+                VStack(alignment: .leading, spacing: 12) {
+                    SectionHeader(title: "Kayıtlı cihazlar")
+                    ScrollView(.horizontal) { filterBar.padding(.vertical, 2) }
+                        .scrollIndicators(.hidden)
+                        .scrollClipDisabled()
+                }
+            }
+            if paired.isEmpty {
+                Text(query.isEmpty ? "Bu filtrede cihaz yok." : "\"\(query)\" ile eşleşen cihaz yok.")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 160)
+            } else {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
+                    ForEach(paired) { device in
+                        DeviceCard(device: device, session: directory.sessions[device.id], compact: compact) {
+                            open(device)
+                        }
+                        .contextMenu { menu(for: device) }
+                    }
+                }
+            }
+        }
+    }
+
+    private var filterBar: some View {
+        GlassEffectContainer(spacing: 6) {
+            HStack(spacing: 6) {
+                ForEach(Filter.allCases) { item in
+                    Button {
+                        withAnimation(.snappy) { filter = item }
+                    } label: {
+                        Label(item.rawValue, systemImage: item.symbol)
+                            .labelStyle(.titleOnly)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize()
+                            .padding(.horizontal, 11).padding(.vertical, 6)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(filter == item ? .white : .secondary)
+                    .glassEffect(filter == item ? .regular.tint(Riflo.accent.opacity(0.55)).interactive() : .regular.interactive(), in: .capsule)
                 }
             }
         }
@@ -107,16 +204,12 @@ public struct LibraryView: View {
 
     @ViewBuilder
     private func menu(for device: Device) -> some View {
-        if device.isPaired {
-            Button("Bağlan", systemImage: "play.display") { open(device) }
-            if device.canWake && !device.isOnline {
-                Button("Uyandır", systemImage: "power") { directory.wake(device) }
-            }
-            Divider()
-            Button("Cihazı unut", systemImage: "trash", role: .destructive) { directory.forget(device) }
-        } else {
-            Button("Eşleş", systemImage: "link.badge.plus") { pairing = device }
+        Button("Bağlan", systemImage: "play.fill") { open(device) }
+        if device.canWake && !device.isOnline {
+            Button("Uyandır", systemImage: "power") { directory.wake(device) }
         }
+        Divider()
+        Button("Cihazı unut", systemImage: "trash", role: .destructive) { directory.forget(device) }
     }
 
     private func open(_ device: Device) {
@@ -128,81 +221,148 @@ public struct LibraryView: View {
     }
 }
 
+// MARK: - Kart
+
 struct DeviceCard: View {
     let device: Device
     let session: RemoteSession?
+    var compact = false
     let action: () -> Void
     @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 0) {
+            ZStack(alignment: .bottomLeading) {
+                // çevrimdışı cihaz soluk: durum ilk bakışta okunur
                 DevicePreview(device: device)
-                    .overlay(alignment: .topTrailing) {
+                    .saturation(device.isOnline ? 1 : 0.25)
+                    .brightness(device.isOnline ? 0 : -0.08)
+                LinearGradient(
+                    colors: [.clear, .black.opacity(0.15), .black.opacity(0.78)],
+                    startPoint: .center, endPoint: .bottom
+                )
+                VStack(alignment: .leading) {
+                    HStack {
+                        Image(systemName: device.symbol)
+                            .font(.callout.weight(.semibold))
+                            .frame(width: 32, height: 32)
+                            .foregroundStyle(.white)
+                            .glassEffect(.regular, in: .circle)
+                        Spacer()
                         if session?.isAlive == true {
-                            Label("Açık", systemImage: "dot.radiowaves.left.and.right")
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 8).padding(.vertical, 4)
-                                .glassEffect(.regular.tint(Riflo.accent.opacity(0.5)), in: .capsule)
-                                .padding(8)
+                            GlassChip(text: "Açık", symbol: "play.fill", tint: Riflo.accent)
+                        } else if device.isOnline {
+                            GlassChip(text: "Çevrimiçi", symbol: "circle.fill", tint: Riflo.online)
                         }
-                    }
-                    .overlay(alignment: .bottomTrailing) {
-                        if hovering {
-                            Text(device.isPaired ? "Bağlan" : "Eşleş")
-                                .font(.callout.weight(.semibold))
-                                .padding(.horizontal, 14).padding(.vertical, 7)
-                                .glassEffect(.regular.tint(Riflo.accent).interactive(), in: .capsule)
-                                .foregroundStyle(.white)
-                                .padding(10)
-                                .transition(.opacity.combined(with: .scale(scale: 0.9)))
-                        }
-                    }
-                HStack(spacing: 10) {
-                    Image(systemName: device.symbol)
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
-                        .frame(width: 26)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(device.displayName)
-                                .font(.headline)
-                                .lineLimit(1)
-                            StatusDot(online: device.isOnline)
-                        }
-                        Text(device.statusText)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
                     }
                     Spacer(minLength: 0)
-                    if !device.isPaired {
-                        Image(systemName: "link.badge.plus")
-                            .foregroundStyle(Riflo.accent)
+                    HStack(alignment: .bottom, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(device.displayName)
+                                .font(.system(compact ? .title3 : .headline, design: .rounded).weight(.bold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            Text(device.statusText)
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.72))
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "play.fill")
+                            .font(.callout.weight(.bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 40, height: 40)
+                            .glassEffect(.regular.tint(Riflo.accent.opacity(0.75)).interactive(), in: .circle)
+                            .opacity(hovering || compact ? 1 : 0)
+                            .scaleEffect(hovering || compact ? 1 : 0.7)
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 11)
+                .padding(14)
             }
-            .background(.background.secondary)
             .clipShape(RoundedRectangle(cornerRadius: Riflo.cardRadius, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: Riflo.cardRadius, style: .continuous)
-                    .strokeBorder(.primary.opacity(hovering ? 0.18 : 0.07), lineWidth: 1)
+                    .strokeBorder(
+                        hovering ? AnyShapeStyle(Riflo.brand) : AnyShapeStyle(Color.white.opacity(0.09)),
+                        lineWidth: hovering ? 1.5 : 1
+                    )
             }
-            .shadow(color: .black.opacity(hovering ? 0.16 : 0.06), radius: hovering ? 14 : 6, y: hovering ? 6 : 2)
-            .scaleEffect(hovering ? 1.015 : 1)
+            .shadow(color: hovering ? Riflo.accent.opacity(0.35) : .black.opacity(0.35), radius: hovering ? 24 : 12, y: hovering ? 10 : 6)
+            .scaleEffect(hovering ? 1.02 : 1)
             .contentShape(RoundedRectangle(cornerRadius: Riflo.cardRadius))
         }
-        .buttonStyle(.plain)
-        .onHover { value in withAnimation(.snappy(duration: 0.18)) { hovering = value } }
+        .buttonStyle(PressableStyle())
+        .onHover { value in withAnimation(.spring(duration: 0.28, bounce: 0.25)) { hovering = value } }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(device.displayName)
         .accessibilityValue(device.statusText)
-        .accessibilityHint(device.isPaired ? "Bağlanır" : "Eşleştirme kodu sorar")
+        .accessibilityHint("Bağlanır")
         .accessibilityIdentifier("device-\(device.id)")
     }
 }
+
+/// Yakında bulunan, eşleşmemiş cihaz — kompakt cam kapsül.
+private struct NearbyPill: View {
+    let device: Device
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: device.symbol)
+                    .font(.title3)
+                    .frame(width: 42, height: 42)
+                    .background(Riflo.brand.opacity(0.25), in: Circle())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(device.displayName).font(.headline).lineLimit(1)
+                    Text(device.platform.label + " · yerel ağ").font(.caption).foregroundStyle(.secondary)
+                }
+                Text("Eşleş")
+                    .font(.callout.weight(.semibold))
+                    .padding(.horizontal, 14).padding(.vertical, 7)
+                    .foregroundStyle(.white)
+                    .background(Riflo.brand, in: Capsule())
+            }
+            .padding(.leading, 8).padding(.trailing, 10).padding(.vertical, 8)
+            .glassEffect(.regular.interactive(), in: .capsule)
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(device.displayName)
+        .accessibilityValue(device.statusText)
+        .accessibilityHint("Eşleştirme kodu sorar")
+        .accessibilityIdentifier("device-\(device.id)")
+    }
+}
+
+/// Basınca hafifçe küçülen, yaylı geri dönen buton davranışı.
+struct PressableStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .animation(.spring(duration: 0.22, bounce: 0.3), value: configuration.isPressed)
+    }
+}
+
+/// Yayılan halkalarla tarama simgesi.
+struct RadarIcon: View {
+    @State private var phase = false
+    var body: some View {
+        ZStack {
+            ForEach(0..<2) { index in
+                Circle()
+                    .stroke(Riflo.cyan.opacity(0.7), lineWidth: 1.2)
+                    .scaleEffect(phase ? 1.6 : 0.4)
+                    .opacity(phase ? 0 : 1)
+                    .animation(.easeOut(duration: 2).repeatForever(autoreverses: false).delay(Double(index)), value: phase)
+            }
+            Circle().fill(Riflo.cyan).frame(width: 6, height: 6)
+        }
+        .onAppear { phase = true }
+    }
+}
+
+// MARK: - Durum ekranları
 
 /// Kimlik anahtar zincirinden yüklenirken. macOS izin penceresi başka bir pencerenin
 /// arkasında kalabildiği için bekleme uzarsa ne yapılacağı söylenir.
@@ -210,7 +370,7 @@ private struct StartingView: View {
     @State private var slow = false
     var body: some View {
         VStack(spacing: 14) {
-            ProgressView()
+            ProgressView().controlSize(.large)
             Text("Riflo hazırlanıyor…").foregroundStyle(.secondary)
             if slow {
                 Text("Cihaz kimliği anahtar zincirinden okunuyor. Bir izin penceresi açıldıysa \"Her Zaman İzin Ver\"i seçin.")
@@ -220,7 +380,7 @@ private struct StartingView: View {
                     .transition(.opacity)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 280)
+        .frame(maxWidth: .infinity, minHeight: 320)
         .task {
             try? await Task.sleep(for: .seconds(4))
             withAnimation { slow = true }
@@ -229,42 +389,72 @@ private struct StartingView: View {
 }
 
 private struct EmptyLibrary: View {
+    @State private var spin = false
+
     var body: some View {
-        VStack(spacing: 22) {
-            Image(systemName: "dot.radiowaves.left.and.right")
-                .font(.system(size: 46, weight: .light))
-                .foregroundStyle(Riflo.accent)
-                .symbolEffect(.variableColor.iterative, options: .repeating)
-            VStack(spacing: 6) {
-                Text("Cihaz aranıyor").font(.title2.weight(.semibold))
-                Text("Kontrol etmek istediğiniz bilgisayarda Riflo'yu açın ve uzaktan erişimi etkinleştirin. Aynı ağdaysa burada kendiliğinden görünür.")
+        VStack(spacing: 28) {
+            ZStack {
+                ForEach(0..<3) { index in
+                    Circle()
+                        .stroke(Riflo.brand, lineWidth: 1.5)
+                        .frame(width: 90 + CGFloat(index) * 55, height: 90 + CGFloat(index) * 55)
+                        .opacity(0.5 - Double(index) * 0.14)
+                }
+                Circle()
+                    .trim(from: 0, to: 0.22)
+                    .stroke(AngularGradient(colors: [.clear, Riflo.cyan], center: .center), style: StrokeStyle(lineWidth: 60))
+                    .frame(width: 140, height: 140)
+                    .rotationEffect(.degrees(spin ? 360 : 0))
+                    .blur(radius: 6)
+                    .opacity(0.5)
+                Image(systemName: "dot.radiowaves.left.and.right")
+                    .font(.system(size: 34, weight: .semibold))
+                    .foregroundStyle(Riflo.brand)
+                    .frame(width: 78, height: 78)
+                    .glassEffect(.regular, in: .circle)
+            }
+            .frame(height: 210)
+            .onAppear {
+                withAnimation(.linear(duration: 3.5).repeatForever(autoreverses: false)) { spin = true }
+            }
+            VStack(spacing: 8) {
+                Text("Cihazlar aranıyor").font(.system(.title2, design: .rounded).weight(.bold))
+                Text("Kontrol etmek istediğiniz Mac'te Riflo'yu açıp uzaktan erişimi etkinleştirin. Aynı ağdaysa burada kendiliğinden belirir.")
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: 420)
+                    .frame(maxWidth: 440)
             }
-            VStack(alignment: .leading, spacing: 10) {
-                Step(number: 1, text: "Kontrol edilecek Mac'te: Riflo › Bu Mac › Uzaktan erişim")
-                Step(number: 2, text: "Orada \"Yeni cihaz ekle\" ile kodu gösterin")
-                Step(number: 3, text: "Burada cihaza dokunup kodu girin")
+            ViewThatFits {
+                HStack(spacing: 12) { steps }
+                VStack(spacing: 10) { steps }
             }
-            .padding(18)
-            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .frame(maxWidth: 720)
         }
-        .frame(maxWidth: .infinity, minHeight: 360)
+        .frame(maxWidth: .infinity, minHeight: 420)
+    }
+
+    @ViewBuilder private var steps: some View {
+        Step(number: 1, symbol: "macmini", text: "Mac'te Riflo › Bu Mac › Uzaktan erişim")
+        Step(number: 2, symbol: "qrcode", text: "\"Yeni cihaz ekle\" ile kodu gösterin")
+        Step(number: 3, symbol: "hand.tap", text: "Burada cihaza dokunup kodu girin")
     }
 
     private struct Step: View {
         let number: Int
+        let symbol: String
         let text: String
         var body: some View {
-            HStack(spacing: 12) {
-                Text("\(number)")
-                    .font(.callout.weight(.bold))
-                    .frame(width: 26, height: 26)
-                    .background(Riflo.accent.opacity(0.15), in: Circle())
-                    .foregroundStyle(Riflo.accent)
-                Text(text).font(.callout)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Image(systemName: symbol).font(.title3).foregroundStyle(Riflo.brand)
+                    Spacer()
+                    Text("\(number)").font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                }
+                Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
+            .padding(16)
+            .frame(minWidth: 200, maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
     }
 }

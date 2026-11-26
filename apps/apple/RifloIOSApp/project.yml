@@ -14,6 +14,7 @@ targets:
     platform: iOS
     sources:
       - path: Sources
+      - path: Support/Assets.xcassets
     info:
       path: Support/Info.plist
     dependencies:
@@ -25,7 +26,11 @@ targets:
         basedOnDependencyAnalysis: false
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.riflo.ios
+        PRODUCT_BUNDLE_IDENTIFIER: com.batuhanyuksel.riflo
+        DEVELOPMENT_TEAM: 7YVWLQPCG4
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_CFBundleDisplayName: Riflo
         CODE_SIGN_ENTITLEMENTS: Support/RifloIOSApp.entitlements
         LIBRARY_SEARCH_PATHS: "$(DERIVED_FILE_DIR)/rustlibs"
         OTHER_LDFLAGS: "-lriflo_ffi -framework SystemConfiguration"
@@ -47,3 +52,5 @@ targets:
         SWIFT_VERSION: "6.0"
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
+        DEVELOPMENT_TEAM: 7YVWLQPCG4
+        CODE_SIGN_STYLE: Automatic

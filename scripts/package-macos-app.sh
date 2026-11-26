@@ -1,7 +1,7 @@
 #!/bin/bash
 # RifloMac.app bundle üretimi — SwiftPM executable, Rust FFI statik linkli.
 # Kullanım: scripts/package-macos-app.sh [release|debug]  (varsayılan release)
-# Çıktı: dist/RifloMac.app — ad-hoc imzalı (yerel kullanım; dağıtım için Developer ID + notarization gerekir)
+# Çıktı: dist/RifloMac.app — Developer ID varsa onunla, yoksa ad-hoc imzalı (dağıtım için ayrıca notarization gerekir)
 set -euo pipefail
 
 PROFILE="${1:-release}"
@@ -46,6 +46,17 @@ if otool -L "$APP_DIR/Contents/MacOS/$BINARY_NAME" | grep -q riflo_ffi; then
     exit 1
 fi
 
+# 4b) uygulama ikonu — depo kökündeki icon.jpeg'den .icns
+if [ -f "$REPO_ROOT/icon.jpeg" ]; then
+    ICONSET="$(mktemp -d)/Riflo.iconset"
+    mkdir -p "$ICONSET"
+    for size in 16 32 128 256 512; do
+        sips -s format png -z $size $size "$REPO_ROOT/icon.jpeg" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
+        sips -s format png -z $((size * 2)) $((size * 2)) "$REPO_ROOT/icon.jpeg" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
+    done
+    iconutil -c icns "$ICONSET" -o "$APP_DIR/Contents/Resources/Riflo.icns"
+fi
+
 # 5) Info.plist
 cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -55,7 +66,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
     <key>CFBundleDevelopmentRegion</key><string>tr</string>
     <key>CFBundleDisplayName</key><string>Riflo</string>
     <key>CFBundleExecutable</key><string>RifloMac</string>
-    <key>CFBundleIdentifier</key><string>dev.riflo.mac</string>
+    <key>CFBundleIdentifier</key><string>com.batuhanyuksel.riflo.mac</string>
+    <key>CFBundleIconFile</key><string>Riflo</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>Riflo</string>
     <key>CFBundlePackageType</key><string>APPL</string>
@@ -74,8 +86,17 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-# 6) ad-hoc imza — Apple Silicon'da zorunlu; dağıtım için Developer ID gerekir
-codesign --force --deep --sign - "$APP_DIR"
+# 6) imza — Developer ID varsa onunla: kimlik sabit kalır, anahtar zinciri ve
+# Ekran Kaydı / Erişilebilirlik izinleri her build'de yeniden sorulmaz.
+# Yoksa ad-hoc (Apple Silicon'da zorunlu en düşük imza).
+SIGN_IDENTITY="${RIFLO_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)}"
+if [ -n "$SIGN_IDENTITY" ]; then
+    codesign --force --deep --options runtime --timestamp=none --sign "$SIGN_IDENTITY" "$APP_DIR"
+    echo "imza: $SIGN_IDENTITY"
+else
+    codesign --force --deep --sign - "$APP_DIR"
+    echo "imza: ad-hoc"
+fi
 
 echo "OK: $APP_DIR"
 echo "riflo_ffi statik linkli"

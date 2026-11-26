@@ -11,6 +11,7 @@ enum DebugAutomation {
         let host = model.host
         let directory = model.directory
 
+        if arguments.contains("-uitest-demo") { directory.loadDemoDevices() }
         // -uitest-hostmode: host + onay politikası + eşleştirme; kod /tmp/riflo-app-pin'e yazılır
         if arguments.contains("-uitest-hostmode") {
             Preferences.shared.requireApproval = !arguments.contains("-uitest-noapproval")
