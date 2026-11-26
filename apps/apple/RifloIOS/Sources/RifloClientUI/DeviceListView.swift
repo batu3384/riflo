@@ -32,6 +32,41 @@ public struct DeviceListView: View {
                         VStack(alignment: .leading, spacing: 18) {
                             heroSection
 
+                            // bağlantı durumu — errorMessage daha önce hiç render edilmiyordu;
+                            // başarısız connect'te kullanıcı hiçbir geri bildirim almıyordu
+                            if controller.state == .connecting {
+                                HStack(spacing: 10) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                    Text("Bağlanılıyor…")
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(RifloTheme.textPrimary)
+                                    Spacer()
+                                    Button("İptal") { controller.disconnect() }
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(RifloTheme.accent)
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 12)
+                                .rifloCard()
+                            } else if case .failed(let message) = controller.state {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "exclamationmark.triangle")
+                                        .foregroundStyle(.orange)
+                                    Text(message)
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(RifloTheme.textPrimary)
+                                        .lineLimit(3)
+                                    Spacer()
+                                    Button("Kapat") { controller.disconnect() }
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(RifloTheme.accent)
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 12)
+                                .rifloCard()
+                            }
+
                             VStack(alignment: .leading, spacing: 10) {
                                 Text("AĞDAKİ CİHAZLAR")
                                     .font(.system(size: 11, weight: .semibold))
@@ -138,6 +173,17 @@ public struct DeviceListView: View {
             // ana liste güvenilen bölümü ve rozetleri bu veriye dayanır —
             // yalnızca sheet açılışında tazelenirse ilk açılışta hep boş kalırdı
             controller.refreshTrustedPeers()
+            #if DEBUG
+            // UI test otomasyonu: -uitest-badconnect var olmayan peer'a WAN bağlantısı
+            // dener — erişilemeyen cihaz hata banner'ının doğrulaması
+            if CommandLine.arguments.contains("-uitest-badconnect") {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(2))
+                    let deadPeer = String(repeating: "ab", count: 32)
+                    controller.connect(to: DiscoveredDevice(peerId: deadPeer, name: "Uzak cihaz", ip: "0.0.0.0", port: 0))
+                }
+            }
+            #endif
         }
     }
 

@@ -211,7 +211,7 @@ public final class ClientSessionController: ObservableObject {
             }
             discovery = service
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = (error as? RifloError)?.userFacingMessage ?? error.localizedDescription
         }
     }
 
@@ -297,8 +297,9 @@ public final class ClientSessionController: ObservableObject {
                 }
             } catch {
                 await MainActor.run {
-                    self?.state = .failed(error.localizedDescription)
-                    self?.errorMessage = error.localizedDescription
+                    let message = (error as? RifloError)?.userFacingMessage ?? error.localizedDescription
+                    self?.state = .failed(message)
+                    self?.errorMessage = message
                 }
             }
         }
