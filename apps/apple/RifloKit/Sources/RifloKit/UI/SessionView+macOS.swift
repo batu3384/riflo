@@ -13,6 +13,7 @@ public struct SessionWindowView: View {
     @State private var chromeVisible = true
     @State private var hideTask: Task<Void, Never>?
     @State private var dropTargeted = false
+    @State private var chatOpen = false
     @State private var importing = false
     @State private var typing = false
 
@@ -92,6 +93,15 @@ public struct SessionWindowView: View {
                 Divider().frame(height: 16)
                 Button { importing = true } label: { Image(systemName: "arrow.up.doc") }
                     .help("Dosya gönder (ya da dosyayı görüntünün üstüne bırakın)")
+                Button { chatOpen = true } label: {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                        .overlay(alignment: .topTrailing) { ChatBadge(count: session.unreadChat).offset(x: 8, y: -6) }
+                }
+                .help("Sohbet")
+                .accessibilityIdentifier("riflo-chat-button")
+                .popover(isPresented: $chatOpen, arrowEdge: .bottom) {
+                    ChatPanel(messages: session.chatMessages.map { ChatMessageItem(text: $0.text, fromMe: $0.fromMe) }, onSend: { session.sendChat($0) }, onAppearAction: { session.markChatRead() })
+                }
                 ShortcutsMenu(session: session) { typing = true }
                     .menuIndicator(.hidden)
                     .fixedSize()

@@ -12,6 +12,12 @@ struct MenuBarContent: View {
         if model.host.activeSessions > 0 {
             Button("Tüm bağlantıları kes") { model.host.disconnectAll() }
         }
+        if model.host.activeSessions > 0 {
+            let unread = model.host.chat.unread
+            Button(unread > 0 ? "Sohbet… (\(unread) yeni)" : "Sohbet…") {
+                HostChatWindow.shared.show(store: model.host.chat)
+            }
+        }
         Toggle("Uzaktan erişim", isOn: Binding(get: { model.host.running }, set: { model.host.setEnabled($0) }))
         Button("Yeni cihaz ekle…") {
             model.host.setEnabled(true)

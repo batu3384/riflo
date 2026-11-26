@@ -153,6 +153,36 @@ final class HostService {
         pendingApproval = approvalQueue.isEmpty ? nil : approvalQueue.removeFirst()
     }
 
+    // MARK: Sohbet
+
+    /// Oturumdaki cihazla yazışma — menü çubuğundaki panel besler.
+    @Observable
+    final class ChatStore {
+        private(set) var messages: [ChatMessageItem] = []
+        private(set) var unread = 0
+        var send: ((String) -> Void)?
+
+        func receive(_ text: String) {
+            messages.append(ChatMessageItem(text: text, fromMe: false))
+            unread += 1
+            if messages.count > 200 { messages.removeFirst(messages.count - 200) }
+        }
+
+        func appendSent(_ text: String) {
+            messages.append(ChatMessageItem(text: text, fromMe: true))
+        }
+
+        func markRead() { unread = 0 }
+        func reset() { messages = []; unread = 0; send = nil }
+    }
+
+    let chat = ChatStore()
+
+    func receiveChat(_ text: String) {
+        chat.receive(text)
+        onPrompt()
+    }
+
     // MARK: Dosya
 
     func receiveFileOffer(_ offer: RifloSession.IncomingFileOffer, session: RifloSession) {

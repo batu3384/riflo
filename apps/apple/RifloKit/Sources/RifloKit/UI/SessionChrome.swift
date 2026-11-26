@@ -295,3 +295,110 @@ struct ConnectionDetailPanel: View {
         .frame(minWidth: 240)
     }
 }
+
+/// Oturum içi sohbet paneli — iki platformda aynı.
+public struct ChatMessageItem: Identifiable {
+    public let id = UUID()
+    public let text: String
+    public let fromMe: Bool
+    public init(text: String, fromMe: Bool) {
+        self.text = text
+        self.fromMe = fromMe
+    }
+}
+
+/// Sohbet paneli — veri kaynağından bağımsız; client RemoteSession'a, host kendi store'una bağlar.
+public struct ChatPanel: View {
+    let messages: [ChatMessageItem]
+    let onSend: (String) -> Void
+    var onAppearAction: () -> Void = {}
+    @State private var draft = ""
+    @FocusState private var focused: Bool
+
+    public init(messages: [ChatMessageItem], onSend: @escaping (String) -> Void, onAppearAction: @escaping () -> Void = {}) {
+        self.messages = messages
+        self.onSend = onSend
+        self.onAppearAction = onAppearAction
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        if messages.isEmpty {
+                            Text("Karşı tarafla yazışın — mesajlar uçtan uca şifreli gider.")
+                                .font(.callout).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .center)
+                                .padding(.top, 30)
+                        }
+                        ForEach(messages) { message in
+                            HStack {
+                                if message.fromMe { Spacer(minLength: 40) }
+                                Text(message.text)
+                                    .font(.callout)
+                                    .padding(.horizontal, 12).padding(.vertical, 8)
+                                    .background(message.fromMe ? Riflo.accent.opacity(0.85) : Color.secondary.opacity(0.18),
+                                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .foregroundStyle(message.fromMe ? .white : .primary)
+                                    .textSelection(.enabled)
+                                if !message.fromMe { Spacer(minLength: 40) }
+                            }
+                            .id(message.id)
+                        }
+                    }
+                    .padding(12)
+                }
+                .onChange(of: messages.count) {
+                    // panel açıkken gelen mesajlar okunmuş sayılır — rozet şişmez
+                    onAppearAction()
+                    if let last = messages.last {
+                        withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                    }
+                }
+            }
+            Divider()
+            HStack(spacing: 8) {
+                TextField("Mesaj", text: $draft)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($focused)
+                    #if os(iOS)
+                    .textInputAutocapitalization(.sentences)
+                    #endif
+                    .onSubmit(send)
+                    .accessibilityIdentifier("riflo-chat-input")
+                Button(action: send) {
+                    Image(systemName: "arrow.up.circle.fill").font(.title2)
+                }
+                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityLabel("Gönder")
+                .accessibilityIdentifier("riflo-chat-send")
+            }
+            .padding(10)
+        }
+        .frame(minWidth: 300, minHeight: 320)
+        .onAppear {
+            onAppearAction()
+            focused = true
+        }
+    }
+
+    private func send() {
+        onSend(draft)
+        draft = ""
+    }
+}
+
+/// Sohbet düğmesi — okunmamış rozetiyle. Sunum platformda (sheet/popover).
+struct ChatBadge: View {
+    let count: Int
+    var body: some View {
+        if count > 0 {
+            Text(count > 9 ? "9+" : "\(count)")
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(.white)
+                .padding(4)
+                .background(Riflo.danger, in: .circle)
+        }
+    }
+}

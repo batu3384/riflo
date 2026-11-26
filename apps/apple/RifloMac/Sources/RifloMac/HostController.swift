@@ -220,6 +220,20 @@ final class HostController: NSObject, @unchecked Sendable {
                 session.setMonitorSelectHandler { [weak self] monitorId in
                     self?.switchDisplay(index: Int(monitorId))
                 }
+                session.setChatHandler { [weak self] text in
+                    Task { @MainActor [weak self] in
+                        self?.service?.receiveChat(text)
+                    }
+                }
+                // gönderme yolu: store panelden çağırır; oturum bitince sıfırlanır
+                Task { @MainActor [weak self, weak session] in
+                    self?.service?.chat.send = { text in
+                        guard let session else { return }
+                        Task.detached { try? session.sendChat(text) }
+                        Task { @MainActor [weak self] in self?.service?.chat.appendSent(text) }
+                    }
+                    self?.service?.chat.markRead()
+                }
                 if let displays = self.availableDisplays, !displays.isEmpty {
                     let list = self.monitorInfoList(displays)
                     Task.detached { try? session.sendMonitors(list) }
@@ -321,6 +335,7 @@ final class HostController: NSObject, @unchecked Sendable {
                         Task {
                             await self.capture?.updateExclusions([])
                         }
+                        Task { @MainActor in self.service?.chat.reset() }
                         self.service?.sessionEnded()
                     }
                     return

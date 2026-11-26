@@ -49,6 +49,13 @@ public final class RemoteSession: Identifiable {
     public let device: Device
     public let renderer: MetalRenderer?
     private var videoPause: VideoPause?
+    public struct ChatMessage: Equatable, Identifiable {
+        public let id = UUID()
+        public let text: String
+        public let fromMe: Bool
+        public static func == (a: ChatMessage, b: ChatMessage) -> Bool { a.id == b.id }
+    }
+
     public private(set) var state: State = .connecting
     public private(set) var stats = Stats()
     public private(set) var hasVideo = false
@@ -56,6 +63,9 @@ public final class RemoteSession: Identifiable {
     public private(set) var monitors: [RifloMonitorInfo] = []
     public private(set) var activeMonitor: UInt8 = 0
     public private(set) var cursor: CGPoint?
+    public private(set) var chatMessages: [ChatMessage] = []
+    /// panel kapalıyken gelen mesaj sayısı — rozet
+    public private(set) var unreadChat = 0
     public var incomingOffer: RifloSession.IncomingFileOffer?
     public private(set) var transferText: String?
     public private(set) var transferActive = false
@@ -233,12 +243,32 @@ public final class RemoteSession: Identifiable {
         session.setFileOfferHandler { offer in
             Task { @MainActor [weak self] in self?.incomingOffer = offer }
         }
+        session.setChatHandler { text in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.chatMessages.append(ChatMessage(text: text, fromMe: false))
+                self.unreadChat += 1
+                if self.chatMessages.count > 200 { self.chatMessages.removeFirst(self.chatMessages.count - 200) }
+            }
+        }
         session.setRecvProgressHandler { _, done, total, status in
             Task { @MainActor [weak self] in self?.receiveProgress(done: done, total: total, status: status) }
         }
         post { try? $0.requestKeyframe() }
         startClipboard(session)
         loops.append(Task { [weak self] in await self?.telemetryLoop() })
+    }
+
+    /// Sohbet mesajı gönderir ve yerel listeye ekler.
+    public func sendChat(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        chatMessages.append(ChatMessage(text: trimmed, fromMe: true))
+        post { try? $0.sendChat(trimmed) }
+    }
+
+    public func markChatRead() {
+        unreadChat = 0
     }
 
     private func didFail(_ message: String) {

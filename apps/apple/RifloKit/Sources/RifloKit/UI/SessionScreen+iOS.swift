@@ -13,6 +13,7 @@ public struct SessionScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var controlsOpen = true
     @AppStorage("riflo.controlsHintShown") private var controlsHintShown = false
+    @State private var chatOpen = false
     @State private var keyboard = false
     @State private var keyboardHeight: CGFloat = 0
     @State private var importing = false
@@ -66,6 +67,16 @@ public struct SessionScreen: View {
         .statusBarHidden()
         .fileOfferAlert(session)
         .sheet(isPresented: $typing) { TypeTextSheet(session: session) }
+        .sheet(isPresented: $chatOpen) {
+            NavigationStack {
+                ChatPanel(messages: session.chatMessages.map { ChatMessageItem(text: $0.text, fromMe: $0.fromMe) }, onSend: { session.sendChat($0) }, onAppearAction: { session.markChatRead() })
+                    .navigationTitle("Sohbet")
+                    #if os(iOS)
+                    .navigationBarTitleDisplayMode(.inline)
+                    #endif
+            }
+            .presentationDetents([.medium, .large])
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
             let screen = UIScreen.main.bounds
@@ -122,6 +133,9 @@ public struct SessionScreen: View {
                             .accessibilityIdentifier("riflo-keyboard-toggle")
                         round("arrow.up.doc", label: "Dosya gönder") { importing = true }
                             .accessibilityIdentifier("riflo-send-file-button")
+                        round("bubble.left.and.bubble.right", label: "Sohbet") { chatOpen = true }
+                            .overlay(alignment: .topTrailing) { ChatBadge(count: session.unreadChat).offset(x: 6, y: -6) }
+                            .accessibilityIdentifier("riflo-chat-button")
                         ShortcutsMenu(session: session) { typing = true }
                             .font(.body)
                             .frame(width: 44, height: 44)
