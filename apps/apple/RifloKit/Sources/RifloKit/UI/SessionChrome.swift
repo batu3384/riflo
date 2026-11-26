@@ -73,17 +73,26 @@ struct SessionStatsLabel: View {
         return rtt < 40 ? Riflo.online : (rtt < 100 ? Riflo.warning : Riflo.danger)
     }
 
+    @State private var showDetail = false
+
     var body: some View {
-        HStack(spacing: 6) {
-            if session.viewOnly {
-                Image(systemName: "eye").font(.caption2.weight(.bold)).foregroundStyle(Riflo.warning)
+        Button { showDetail.toggle() } label: {
+            HStack(spacing: 6) {
+                if session.viewOnly {
+                    Image(systemName: "eye").font(.caption2.weight(.bold)).foregroundStyle(Riflo.warning)
+                }
+                Circle().fill(color).frame(width: 7, height: 7)
+                Text(text)
+                    .font(.caption.monospacedDigit())
+                    .accessibilityIdentifier(session.hasVideo ? "riflo-video-frames" : "riflo-stats")
             }
-            Circle().fill(color).frame(width: 7, height: 7)
-            Text(text)
-                .font(.caption.monospacedDigit())
-                .accessibilityIdentifier(session.hasVideo ? "riflo-video-frames" : "riflo-stats")
         }
-        .help(detail)
+        .buttonStyle(.plain)
+        .help("Bağlantı detayları")
+        .popover(isPresented: $showDetail, arrowEdge: .top) {
+            ConnectionDetailPanel(session: session)
+                .padding(16)
+        }
     }
 
     private var text: String {
@@ -227,5 +236,62 @@ extension View {
                 Text("\(session.device.displayName) \"\(offer.name)\" dosyasını gönderiyor (\(ByteCountFormatter.string(fromByteCount: Int64(offer.size), countStyle: .file))).")
             }
         }
+    }
+}
+
+/// Bağlantı kalitesi detay paneli — telemetri ızgarası.
+struct ConnectionDetailPanel: View {
+    let session: RemoteSession
+
+    var body: some View {
+        let stats = session.stats
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Bağlantı")
+                .font(.headline)
+            Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 7) {
+                GridRow {
+                    Text("Yol").foregroundStyle(.secondary)
+                    Text(session.path).font(.system(.body, design: .monospaced))
+                }
+                GridRow {
+                    Text("Codec").foregroundStyle(.secondary)
+                    Text(stats.codec).font(.system(.body, design: .monospaced))
+                }
+                if stats.videoSize.width > 0 {
+                    GridRow {
+                        Text("Çözünürlük").foregroundStyle(.secondary)
+                        Text("\(Int(stats.videoSize.width))×\(Int(stats.videoSize.height))")
+                            .font(.system(.body, design: .monospaced))
+                    }
+                }
+                GridRow {
+                    Text("Kare hızı").foregroundStyle(.secondary)
+                    Text("\(stats.fps) fps").font(.system(.body, design: .monospaced))
+                }
+                if let rtt = stats.rttMs {
+                    GridRow {
+                        Text("Ağ gecikmesi").foregroundStyle(.secondary)
+                        Text(String(format: "%.1f ms", rtt)).font(.system(.body, design: .monospaced))
+                    }
+                }
+                if let latency = stats.latencyMs {
+                    GridRow {
+                        Text("Ekran gecikmesi").foregroundStyle(.secondary)
+                        Text(String(format: "%.1f ms", latency)).font(.system(.body, design: .monospaced))
+                    }
+                }
+                GridRow {
+                    Text("Kalite").foregroundStyle(.secondary)
+                    Text(session.quality.label).font(.system(.body, design: .monospaced))
+                }
+                if session.receivingAudio {
+                    GridRow {
+                        Text("Ses").foregroundStyle(.secondary)
+                        Text("Açık").font(.system(.body, design: .monospaced))
+                    }
+                }
+            }
+        }
+        .frame(minWidth: 240)
     }
 }
