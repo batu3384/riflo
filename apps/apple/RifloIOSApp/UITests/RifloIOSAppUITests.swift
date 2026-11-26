@@ -55,7 +55,7 @@ final class RifloIOSAppUITests: XCTestCase {
 
         // 4) cross-device video — harness sentetik akışı decode edilip render edilmeli
         // gösterge kontrollerin içinde; kontroller 5 sn'de kapanır — açarak bekle
-        let frameIndicator = app.staticTexts["riflo-video-frames"]
+        let frameIndicator = app.descendants(matching: .any)["riflo-video-frames"]
         var videoSeen = false
         for _ in 0..<10 where !videoSeen {
             openControls(app)

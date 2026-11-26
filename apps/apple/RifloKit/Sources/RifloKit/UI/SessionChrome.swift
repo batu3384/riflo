@@ -84,10 +84,10 @@ struct SessionStatsLabel: View {
                 Circle().fill(color).frame(width: 7, height: 7)
                 Text(text)
                     .font(.caption.monospacedDigit())
-                    .accessibilityIdentifier(session.hasVideo ? "riflo-video-frames" : "riflo-stats")
             }
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier(session.hasVideo ? "riflo-video-frames" : "riflo-stats")
         .help("Bağlantı detayları")
         .popover(isPresented: $showDetail, arrowEdge: .top) {
             ConnectionDetailPanel(session: session)
