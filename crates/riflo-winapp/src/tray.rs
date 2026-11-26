@@ -23,10 +23,9 @@ pub fn run(state: Arc<HostState>, device_name: String) -> ! {
     let quit = MenuItem::new("Çıkış", true, None);
     let _ = menu.append_items(&[&status, &kill_all, &show_pin, &access, &approval, &autostart, &quit]);
 
-    // v1 simgesi: düz vurgu renginde 32x32 kare — gerçek .ico varlığı faz 2'de
-    let icon_idle = solid_icon([80, 120, 255, 255]);
-    // oturum varken: turuncu — kullanıcı bir bakışta kontrol edildiğini görür
-    let icon_active = solid_icon([255, 150, 40, 255]);
+    let icon_idle = app_icon(false);
+    // oturum varken yeşil nokta rozeti — kullanıcı bir bakışta kontrol edildiğini görür
+    let icon_active = app_icon(true);
 
     let tooltip = format!("Riflo — {device_name}");
     let tray = TrayIconBuilder::new()
@@ -92,15 +91,55 @@ pub fn run(state: Arc<HostState>, device_name: String) -> ! {
     }
 }
 
-fn solid_icon(color: [u8; 4]) -> tray_icon::Icon {
-    let mut rgba = Vec::with_capacity(32 * 32 * 4);
-    for y in 0..32u32 {
-        for x in 0..32u32 {
-            let edge = x < 2 || y < 2 || x >= 30 || y >= 30;
-            rgba.extend_from_slice(if edge { &[0, 0, 0, 0] } else { &color });
+/// Uygulama simgesi — PNG gömülü, ilk kullanımda çözülür. Aktif oturumda
+/// sağ alt köşeye yeşil nokta eklenir: bir cihaz bağlıyken fiziksel olarak görünür.
+fn app_icon(active_session: bool) -> tray_icon::Icon {
+    let png_bytes = include_bytes!("../assets/riflo.png");
+    let decoder = png::Decoder::new(&png_bytes[..]);
+    let mut reader = decoder.read_info().expect("png decode");
+    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).expect("png frame");
+    let (w, h) = (info.width, info.height);
+    // RGBA olmayan çıktıyı RGBA'ya genişlet — asset RGB/RGBA olabilir
+    let raw = &buf[..info.buffer_size()];
+    let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+    match info.color_type {
+        png::ColorType::Rgba => rgba.extend_from_slice(raw),
+        png::ColorType::Rgb => {
+            for px in raw.chunks_exact(3) {
+                rgba.extend_from_slice(px);
+                rgba.push(0xff);
+            }
+        }
+        other => panic!("unsupported png color type: {other:?}"),
+    }
+    if active_session {
+        let dot_radius = w / 6;
+        let cx = w - dot_radius - 2;
+        let cy = h - dot_radius - 2;
+        for y in 0..h {
+            for x in 0..w {
+                let dx = x as i64 - cx as i64;
+                let dy = y as i64 - cy as i64;
+                let r = dot_radius as i64;
+                if dx * dx + dy * dy <= r * r {
+                    let i = ((y * w + x) * 4) as usize;
+                    // beyaz halka + yeşil iç — koyu/açık tray zemininde okunur
+                    if dx * dx + dy * dy <= (r - 3) * (r - 3) {
+                        rgba[i] = 0x2e;
+                        rgba[i + 1] = 0xc9;
+                        rgba[i + 2] = 0x5a;
+                    } else {
+                        rgba[i] = 0xff;
+                        rgba[i + 1] = 0xff;
+                        rgba[i + 2] = 0xff;
+                    }
+                    rgba[i + 3] = 0xff;
+                }
+            }
         }
     }
-    tray_icon::Icon::from_rgba(rgba, 32, 32).expect("tray icon")
+    tray_icon::Icon::from_rgba(rgba, w, h).expect("tray icon")
 }
 
 /// Bir tur Win32 mesaj pompası — tray simgesi tıklamaları ancak mesajlar

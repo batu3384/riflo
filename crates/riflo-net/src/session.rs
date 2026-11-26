@@ -366,6 +366,13 @@ impl ClientSession {
                     }) => {
                         store_capabilities(&capabilities_slot, capabilities, max_fps, max_width, max_height);
                     }
+                    Ok(ControlMessage::Chat { text }) => {
+                        if let Ok(mut guard) = chat_slot_task.lock() {
+                            if let Some(callback) = guard.as_mut() {
+                                callback(text);
+                            }
+                        }
+                    }
                     Ok(ControlMessage::Disconnect { .. }) => break,
                     Ok(_) => {}
                     Err(_) => break,

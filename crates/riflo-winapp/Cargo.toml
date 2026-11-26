@@ -17,6 +17,7 @@ riflo-protocol = { path = "../riflo-protocol" }
 riflo-host-win = { path = "../riflo-host-win", features = ["net-session"] }
 tokio = { workspace = true, features = ["full"] }
 tray-icon = "0.21"
+png = "0.17"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [

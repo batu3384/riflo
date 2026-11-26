@@ -40,6 +40,14 @@ static CLIPBOARD_LEN: AtomicUsize = AtomicUsize::new(0);
 
 static CLIPBOARD_PNG_LEN: AtomicUsize = AtomicUsize::new(0);
 static CHAT_LEN: AtomicUsize = AtomicUsize::new(0);
+static CHAT_CLIENT_LEN: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "C" fn chat_client_callback(_user_data: *mut std::ffi::c_void, text: *const std::ffi::c_char) {
+    if !text.is_null() {
+        let len = unsafe { std::ffi::CStr::from_ptr(text) }.to_bytes().len();
+        CHAT_CLIENT_LEN.store(len, Ordering::SeqCst);
+    }
+}
 
 unsafe extern "C" fn chat_callback(_user_data: *mut std::ffi::c_void, text: *const std::ffi::c_char) {
     if !text.is_null() {
@@ -280,6 +288,22 @@ fn ffi_host_client_video_and_input_roundtrip() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert_eq!(CHAT_LEN.load(Ordering::SeqCst), "merhaba".len(), "chat must reach host through ffi");
+
+    // ters yön: host → client da akmalı (control loop dispatch'i iki tarafta da var)
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_session_set_chat_callback(client_session, Some(chat_client_callback), std::ptr::null_mut()) },
+        0
+    );
+    let reply = std::ffi::CString::new("selam").expect("cstring");
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_session_send_chat(host_session, reply.as_ptr()) },
+        0
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while CHAT_CLIENT_LEN.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(CHAT_CLIENT_LEN.load(Ordering::SeqCst), "selam".len(), "chat must reach client through ffi");
 
     assert_eq!(
         unsafe { riflo_ffi::riflo_session_send_cursor_position(host_session, 1000, 2000) },
