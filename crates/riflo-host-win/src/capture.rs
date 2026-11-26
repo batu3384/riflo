@@ -38,6 +38,7 @@ pub struct DxgiCapture {
 impl DxgiCapture {
     pub fn new(output_index: u32) -> Result<Self> {
         unsafe {
+        crate::audio::com_init()?;
             let mut device = None;
             let mut context = None;
             let feature_levels = [D3D_FEATURE_LEVEL_11_0];

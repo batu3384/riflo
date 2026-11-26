@@ -40,6 +40,7 @@ pub struct MftEncoder {
 impl MftEncoder {
     pub fn new(config: EncoderConfig) -> Result<Self> {
         unsafe {
+            crate::audio::com_init()?;
             MFStartup(MF_VERSION, 0).map_err(|err| HostError::DeviceCreation(err.message()))?;
             let input_info = MFT_REGISTER_TYPE_INFO {
                 guidMajorType: MFMediaType_Video,

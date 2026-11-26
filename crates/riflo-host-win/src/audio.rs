@@ -30,7 +30,7 @@ pub struct WasapiRender {
     channels: u16,
 }
 
-fn com_init() -> Result<()> {
+pub(crate) fn com_init() -> Result<()> {
     unsafe {
         // zaten initialize edilmişse S_FALSE döner — hata değil
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);

@@ -53,6 +53,7 @@ impl MftDecoder {
 
     pub fn with_codec(codec: DecodeCodec) -> Result<Self> {
         unsafe {
+            crate::audio::com_init()?;
             MFStartup(MF_VERSION, 0).map_err(|err| HostError::DeviceCreation(err.message()))?;
             let input_subtype = match codec {
                 DecodeCodec::Hevc => MFVideoFormat_HEVC,
