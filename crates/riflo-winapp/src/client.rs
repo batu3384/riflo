@@ -49,10 +49,11 @@ struct WindowState {
     clipboard: Mutex<ClipboardSync>,
 }
 
-pub fn connect_and_run(peer_text: &str) -> Result<(), String> {
-    let peer: PeerId = peer_text
-        .parse()
-        .map_err(|_| format!("geçersiz peer id: {peer_text}"))?;
+pub fn connect_and_run(peer_text: Option<&str>) -> Result<(), String> {
+    let peer = match peer_text {
+        Some(text) => Some(text.parse::<PeerId>().map_err(|_| format!("geçersiz peer id: {text}"))?),
+        None => None,
+    };
     let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     let channels = runtime.block_on(setup(peer))?;
     // runtime drop olmasın: net task'leri pencere ömrünce yaşamalı
@@ -62,14 +63,18 @@ pub fn connect_and_run(peer_text: &str) -> Result<(), String> {
 }
 
 /// Eşleşme: host'ta üretilen tek kullanımlık PIN ile güven kaydı oluşturur.
-pub fn pair_and_save(peer_text: &str, pin: &str) -> Result<(), String> {
-    let peer: PeerId = peer_text
-        .parse()
-        .map_err(|_| format!("geçersiz peer id: {peer_text}"))?;
+pub fn pair_and_save(peer_text: Option<&str>, pin: &str) -> Result<(), String> {
+    let peer = match peer_text {
+        Some(text) => Some(text.parse::<PeerId>().map_err(|_| format!("geçersiz peer id: {text}"))?),
+        None => None,
+    };
     let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     runtime.block_on(async {
         let (endpoint, identity, trusted) = crate::identity::client_endpoint().await?;
-        let discovered = DiscoveredPeer::remote(peer);
+        let discovered = match peer {
+            Some(peer) => DiscoveredPeer::remote(peer),
+            None => discover_host(8).await?,
+        };
         let connection = endpoint
             .connect(&discovered)
             .await
@@ -98,10 +103,34 @@ struct ClientChannels {
     remote_clip_rx: std_mpsc::Receiver<ClipboardMessage>,
 }
 
+/// LAN'da tek host bulana kadar mDNS dinler (timeout'lu). Kullanıcı peer id
+/// vermediyse sıfır-yapılandırma akışı: ağda tek Riflo host'u varsa ona bağlanılır.
+/// Birden fazla bulunursa ilki kullanılır — tek kullanıcılı ev ağı senaryosu.
+async fn discover_host(timeout_secs: u64) -> Result<DiscoveredPeer, String> {
+    let browser = riflo_net::MdnsBrowser::start()
+        .map_err(|e| format!("ağ keşfi başlatılamadı: {e}"))?;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err("ağda Riflo host'u bulunamadı — host cihaz açık ve aynı ağda mı?".to_string());
+        }
+        match tokio::time::timeout(remaining, browser.next_event()).await {
+            Ok(Ok(riflo_net::BrowseEvent::Found(peer))) => return Ok(peer),
+            Ok(Ok(_)) => continue,
+            Ok(Err(e)) => return Err(format!("keşif hatası: {e}")),
+            Err(_) => return Err("ağda Riflo host'u bulunamadı — host cihaz açık ve aynı ağda mı?".to_string()),
+        }
+    }
+}
+
 /// Net tarafını kurar; UI thread kanallarını döner.
-async fn setup(peer: PeerId) -> Result<ClientChannels, String> {
+async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
     let (endpoint, _identity, _trusted) = crate::identity::client_endpoint().await?;
-    let discovered = DiscoveredPeer::remote(peer);
+    let discovered = match peer {
+        Some(peer) => DiscoveredPeer::remote(peer),
+        None => discover_host(8).await?,
+    };
     let connection = endpoint
         .connect(&discovered)
         .await

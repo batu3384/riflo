@@ -23,20 +23,21 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("connect") => {
-            let Some(peer) = args.get(2) else {
-                fatal("kullanım: riflo.exe connect <peer-id>");
-                return;
-            };
-            if let Err(err) = client::connect_and_run(peer) {
+            // peer id opsiyonel: verilmezse LAN'da mDNS ile host keşfedilir
+            if let Err(err) = client::connect_and_run(args.get(2).map(String::as_str)) {
                 fatal(&err);
             }
         }
         Some("pair") => {
-            let (Some(peer), Some(pin)) = (args.get(2), args.get(3)) else {
-                fatal("kullanım: riflo.exe pair <peer-id> <6 haneli kod>");
-                return;
+            // kullanım: riflo.exe pair <pin> [peer-id] — LAN'da tek host varsa peer id gerekmez
+            let (pin, peer) = match (args.get(2), args.get(3)) {
+                (Some(pin), peer) => (pin.clone(), peer.cloned()),
+                _ => {
+                    fatal("kullanım: riflo.exe pair <6 haneli kod> [peer-id]");
+                    return;
+                }
             };
-            match client::pair_and_save(peer, pin) {
+            match client::pair_and_save(peer.as_deref(), &pin) {
                 Ok(()) => fatal("Eşleşme tamamlandı — artık connect ile bağlanabilirsiniz."),
                 Err(err) => fatal(&err),
             }
