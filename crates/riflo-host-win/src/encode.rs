@@ -34,6 +34,7 @@ pub struct MftEncoder {
     output_sample: IMFSample,
     width: u32,
     height: u32,
+    codec_api: Option<ICodecAPI>,
 }
 
 impl MftEncoder {
@@ -92,7 +93,8 @@ impl MftEncoder {
             // düşük gecikme: B-kare yok + low-latency mode — remote desktop için gecikme kritik;
             // ICodecAPI tüm MFT'lerde yok (yazılım encoder'larda var, donanım vendor'a bağlı) —
             // başarısız olursa sessizce devam: varsayılan profil de çalışır
-            if let Ok(codec_api) = transform.cast::<ICodecAPI>() {
+            let codec_api = transform.cast::<ICodecAPI>().ok();
+            if let Some(codec_api) = &codec_api {
                 use windows::Win32::System::Variant::VARIANT;
                 let low_latency = VARIANT::from(true);
                 let _ = codec_api.SetValue(&CODECAPI_AVLowLatencyMode, &low_latency);
@@ -119,6 +121,7 @@ impl MftEncoder {
                 output_sample,
                 width: config.width,
                 height: config.height,
+                codec_api,
             })
         }
     }
@@ -211,6 +214,29 @@ impl MftEncoder {
                     .map_err(|err| HostError::TextureCopy(err.message()))?;
             }
             Ok(outputs)
+        }
+    }
+
+    /// Çalışma zamanında bitrate güncellemesi — ABR/kalite profili bunu kullanır.
+    /// ICodecAPI yoksa (vendor sınırı) false döner; çağıran encoder'ı yeniden kurmayı seçebilir.
+    pub fn set_bitrate(&self, bitrate: u32) -> bool {
+        use windows::Win32::Media::MediaFoundation::CODECAPI_AVEncCommonMeanBitRate;
+        use windows::Win32::System::Variant::VARIANT;
+        let Some(codec_api) = &self.codec_api else { return false };
+        unsafe {
+            let value = VARIANT::from(bitrate);
+            codec_api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &value).is_ok()
+        }
+    }
+
+    /// Encoder'ı yeniden kurmadan keyframe zorlar — akış kesintisiz devam eder.
+    pub fn force_keyframe(&self) -> bool {
+        use windows::Win32::Media::MediaFoundation::CODECAPI_AVEncVideoForceKeyFrame;
+        use windows::Win32::System::Variant::VARIANT;
+        let Some(codec_api) = &self.codec_api else { return false };
+        unsafe {
+            let value = VARIANT::from(true);
+            codec_api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &value).is_ok()
         }
     }
 

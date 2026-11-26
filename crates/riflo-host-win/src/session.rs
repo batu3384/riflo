@@ -135,14 +135,28 @@ pub fn run_capture_loop(
     let mut sequence_timestamp: u64 = 0;
     let nanos_per_frame = 1_000_000_000_u64 / u64::from(config.initial_fps.max(1));
 
+    let mut applied_bitrate = config.initial_bitrate;
+
     while !stop.load(Ordering::Relaxed) {
         let frame = match capture.acquire_frame(33) {
             Ok(frame) => frame,
             Err(HostError::AcquireTimeout) => continue,
             Err(err) => return Err(err),
         };
-        // keyframe isteği bekliyorsa veya konfigürasyon değiştiyse encoder'ı yeniden kur
-        if control.take_keyframe_pending() {
+        // ABR/kalite profili bitrate değiştirdiyse çalışma zamanında uygula —
+        // encoder yeniden kurulumu (akışta kopma) yalnızca vendor runtime set'i
+        // desteklemiyorsa devreye girer
+        let target_bitrate = control.bitrate.load(Ordering::Relaxed);
+        if target_bitrate != applied_bitrate {
+            if encoder.set_bitrate(target_bitrate) {
+                applied_bitrate = target_bitrate;
+            } else {
+                encoder = MftEncoder::new(control.current_config(width, height))?;
+                applied_bitrate = target_bitrate;
+            }
+        }
+        // keyframe: önce kesintisiz yol (ICodecAPI), yoksa yeniden kurulum
+        if control.take_keyframe_pending() && !encoder.force_keyframe() {
             encoder = MftEncoder::new(control.current_config(width, height))?;
         }
         let outputs = encoder.encode_frame(&frame.texture, timestamp, frame_duration)?;
