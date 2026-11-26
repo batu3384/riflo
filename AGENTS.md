@@ -46,7 +46,7 @@ Tamam: protokol `ControlMessage::Chat{text}` (0x09, max 2048B), riflo-net her ik
 `riflo_session_set_chat_callback` (callback metni callback süresince geçerli — Swift KOPYALAMALI).
 Loopback testi ffi.rs'de geçiyor (7/7).
 
-KALAN: (1) RifloCore Swift sarmalayıcı — sendChat + chat callback bridge; (2) RemoteSession'da
+KALAN: (1) ~~RifloCore köprüsü~~ TAMAM (commit 1bdd71c — sendChat/setChatHandler). (2) RemoteSession'da
 `chatMessages: [(String, Bool)]` (metin, bendenMi) published state + setChatCallback kaydı hem
 client connect hem host accept sonrası; (3) UI: oturum içi chat paneli — iOS kontrol menüsüne
 + macOS toolbar'a balon düğmesi, okunmamış rozeti; (4) Windows host tarafı (chat callback → tray balonu
