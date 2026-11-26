@@ -61,7 +61,7 @@ TAMAMLANANLAR (hepsi derlenmiş/test edilmiş, çoğu TestFlight 202611261740 + 
 - MFT runtime bitrate + kesintisiz keyframe (ICodecAPI); fps runtime değişimi sınırı belgeli
 
 AÇIK BÜYÜK İŞLER (sıradaki oturumlar için implementasyon planı):
-- P4-22 çoklu oturum: AĞ KATMANI DOĞRULANDI — host_serves_two_concurrent_client_sessions
+- P4-22 çoklu oturum TAMAM (Mac fan-out ef77629 + Windows paylaşılan pipeline 047b0f5 + keyframe bitstream fix 7a547b3): AĞ KATMANI DOĞRULANDI — host_serves_two_concurrent_client_sessions
   testi yeşil (tek endpoint, 2 eşzamanlı oturum, byte-exact). Kalan iş yalnızca uygulama
   katmanı: Mac'te HostController.session→sessions[] fan-out (encoder callback'i tüm
   oturumlara send_video_frame), Windows'ta capture/encoder tekilleştirme (şu an her oturum
@@ -71,8 +71,16 @@ AÇIK BÜYÜK İŞLER (sıradaki oturumlar için implementasyon planı):
   encoder çıktısını session'lara çoğaltan broadcast katmanı gerekir (send_video_frame per-session,
   kareler Arc<Bytes> ile paylaşılabilir). Mac'te HostController tek session alanını Vec'ye çevirmek
   yetmez — EncodeEngine callback'i tek. Önce "ikinci bağlantı reddediliyor" UX'ini düzeltmek daha ucuz.
-- P4-20 Windows servisi: session-0 process + IPC (named pipe), kullanıcı oturumunda ajan.
-  UAC/kilit ekranı girdisi ancak servisten. Büyük iş — ayrı oturum.
+- P4-20 Windows servisi — TASARIM (uygulama PC-test ortamı gerektirir, kör yazılmamalı):
+  Mimari (RustDesk/AnyDesk modeli): (1) riflo-service.exe SYSTEM olarak çalışır, sc.exe ile
+  kurulur; (2) aktif console oturumunu WTSEnumerateSessions+WTSQueryUserToken ile bulur,
+  CreateProcessAsUser ile kullanıcı oturumunda riflo.exe agent'ı başlatır/izler (çökerse
+  yeniden); (3) UAC/kilit ekranı: input enjeksiyonu servis üzerinden — secure desktop'ta
+  yalnızca SYSTEM+UIAccess enjekte edebilir; agent input'u named pipe ile servise iletir;
+  (4) yakalama yine agent'ta kalır (GPU erişimi kullanıcı oturumunda). İlk dilim önerisi:
+  yalnızca servis kurulumu + agent başlatma/izleme (oturum açılmadan LAN erişimi); UAC
+  input piping sonraki dilim. Risk: hiçbiri PC olmadan doğrulanamaz — session-0 davranışı,
+  token yetkileri, secure desktop ancak donanımda görülür. Bu yüzden P1-4 PC testi önce gelmeli.
 - QR payload formati iOS scanner ile birebir dogrulandi (v=1&id&pin&ip&port, port=primary_udp_port)
 - P1-4 PC testi: kullanıcı dist/windows/riflo.exe'yi çalıştıracak — İLK testte beklenecekler:
   SmartScreen uyarısı, tray simgesi, QR pairing akışı. Muhtemel sorunlar: COM init thread'leri,
