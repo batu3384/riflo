@@ -36,7 +36,7 @@ enum DebugAutomation {
         if arguments.contains("-uitest-autoconnect") {
             Task {
                 for _ in 0..<80 {
-                    if let device = directory.nearbyDevices.first(where: \.isOnline) ?? directory.pairedDevices.first(where: \.isOnline),
+                    if let device = Self.hasTestPeer ? Self.target(in: directory) : directory.nearbyDevices.first(where: \.isOnline) ?? directory.pairedDevices.first(where: \.isOnline),
                        let pin = try? String(contentsOfFile: "/tmp/riflo-test-pin", encoding: .utf8)
                         .trimmingCharacters(in: .whitespacesAndNewlines), pin.count == 6 {
                         if !device.isPaired { try? await directory.pair(device, pin: pin) }
@@ -61,6 +61,16 @@ enum DebugAutomation {
 
     private static func open(_ session: RemoteSession) {
         NotificationCenter.default.post(name: .rifloOpenSession, object: session.id)
+    }
+
+    /// Harness kimliği yazılmışsa yalnızca ona bağlan; ağdaki gerçek Mac'e düşme.
+    private static var hasTestPeer: Bool { FileManager.default.fileExists(atPath: "/tmp/riflo-test-peer") }
+
+    /// Ağda birden çok Riflo olabilir; test harness'ı kimliğini /tmp/riflo-test-peer'e yazar.
+    private static func target(in directory: DeviceDirectory) -> Device? {
+        guard let id = try? String(contentsOfFile: "/tmp/riflo-test-peer", encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        return directory.device(id: id).flatMap { $0.isOnline ? $0 : nil }
     }
 }
 #endif

@@ -30,6 +30,8 @@ public final class CaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable 
 
     private var stream: SCStream?
     private let outputQueue = DispatchQueue(label: "ai.riflo.capture", qos: .userInteractive)
+    // ses dönüşümü + gönderimi video kare teslimini bekletmesin: ayrı kuyruk
+    private let audioQueue = DispatchQueue(label: "ai.riflo.capture.audio", qos: .userInitiated)
     private var continuation: CheckedContinuation<Void, Error>?
 
     public override init() {
@@ -53,7 +55,7 @@ public final class CaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable 
         let stream = SCStream(filter: filter, configuration: streamConfig, delegate: nil)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: outputQueue)
         if configuration.captureAudio {
-            try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: outputQueue)
+            try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
         }
         self.stream = stream
         do {

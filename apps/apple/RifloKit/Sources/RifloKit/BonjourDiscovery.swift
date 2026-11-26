@@ -17,6 +17,7 @@ final class BonjourDiscovery: @unchecked Sendable {
         let host: String
         let fields: [String: String]
         var online = false
+        var failures = 0
     }
 
     private let queue = DispatchQueue(label: "riflo.bonjour")
@@ -101,7 +102,10 @@ final class BonjourDiscovery: @unchecked Sendable {
     private func finish(_ name: String, address: String?) {
         guard var service = services[name] else { return }
         guard let address else {
-            if service.online {
+            // tek bir zaman aşımı (Wi-Fi uyanması vb.) cihazı listeden düşürmesin
+            service.failures += 1
+            services[name] = service
+            if service.online, service.failures >= 2 {
                 service.online = false
                 services[name] = service
                 onEvent(.lost(peerId: service.peerId))
@@ -109,6 +113,7 @@ final class BonjourDiscovery: @unchecked Sendable {
             return
         }
         service.online = true
+        service.failures = 0
         services[name] = service
         let fields = service.fields
         let device = DiscoveredDevice(

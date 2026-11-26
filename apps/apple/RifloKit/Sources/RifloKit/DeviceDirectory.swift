@@ -216,7 +216,8 @@ public final class DeviceDirectory {
 
     private static func pairMessage(_ error: Error) -> String {
         let text = "\(error)".lowercased()
-        if text.contains("pin") || text.contains("reject") || text.contains("auth") {
+        // yanlış kodda host bağlantıyı kapatır: kullanıcıya "kapatıldı" değil sebebi söylenir
+        if text.contains("pin") || text.contains("reject") || text.contains("auth") || text.contains("closed") || text.contains("kapat") {
             return "Kod yanlış veya süresi dolmuş. Karşı cihazdaki güncel kodu girin."
         }
         if text.contains("timeout") || text.contains("unreachable") || text.contains("connect") {

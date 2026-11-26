@@ -257,6 +257,8 @@ public final class RemoteSession: Identifiable {
         Task.detached { box.close() }
     }
 
+    private static let probeQueue = DispatchQueue(label: "riflo.telemetry", qos: .utility, attributes: .concurrent)
+
     private func telemetryLoop() async {
         var lastFrames = sink.frames.take()
         // QUIC, kopmayı ancak boşta kalma zaman aşımıyla (~30 sn) fark eder; bu sürede
@@ -267,15 +269,19 @@ public final class RemoteSession: Identifiable {
             try? await Task.sleep(for: .milliseconds(500))
             let box = box
             let pts = sink.lastPts
-            let probe = await Task.detached(priority: .utility) { () -> (closed: Bool, rtt: UInt32?, latency: Int64?) in
-                guard let session = box.session else { return (true, nil, nil) }
-                var latency: Int64?
-                let last = pts.get()
-                if let offset = session.hostClockOffsetNs(), last > 0 {
-                    latency = Int64(RifloSession.monotonicTimeNs()) + offset - Int64(last)
+            // ölçüm FFI'de 800 ms'ye kadar bloklar: Swift'in sınırlı ortak havuzunu
+            // değil kendi kuyruğunu meşgul etsin
+            let probe = await withCheckedContinuation { (continuation: CheckedContinuation<(closed: Bool, rtt: UInt32?, latency: Int64?), Never>) in
+                Self.probeQueue.async {
+                    guard let session = box.session else { return continuation.resume(returning: (true, nil, nil)) }
+                    var latency: Int64?
+                    let last = pts.get()
+                    if let offset = session.hostClockOffsetNs(), last > 0 {
+                        latency = Int64(RifloSession.monotonicTimeNs()) + offset - Int64(last)
+                    }
+                    continuation.resume(returning: (session.isClosed, session.measureRtt(), latency))
                 }
-                return (session.isClosed, session.measureRtt(), latency)
-            }.value
+            }
             guard !Task.isCancelled else { return }
             if probe.rtt != nil { everAnswered = true; missedPings = 0 } else if everAnswered { missedPings += 1 }
             if probe.closed || missedPings >= 4 {
@@ -301,15 +307,38 @@ public final class RemoteSession: Identifiable {
     // MARK: Girdi
 
     /// Sıralı, ana thread'i bekletmeyen girdi gönderimi.
+    ///
+    /// Fare hareketleri birleştirilir: ağ yavaşken saniyede 120 hareket olayı kuyrukta
+    /// birikip imleci saniyelerce geride bırakıyordu. Bekleyen hareket varsa yalnızca
+    /// en sonuncusu gönderilir; tık/tuş olayları sırayı korumak için önce bekleyen
+    /// hareketi yollar.
     public nonisolated func send(_ event: InputEvent) {
-        let box = box
-        inputQueue.async { try? box.session?.sendInput(event) }
+        send([event])
     }
 
     public nonisolated func send(_ events: [InputEvent]) {
         let box = box
-        inputQueue.async { events.forEach { try? box.session?.sendInput($0) } }
+        let mailbox = moveMailbox
+        for event in events {
+            switch event {
+            case .mouseMoveAbsolute:
+                if mailbox.setAbsolute(event) {
+                    inputQueue.async { if let move = mailbox.take() { try? box.session?.sendInput(move) } }
+                }
+            case .mouseMoveRelative(let dx, let dy):
+                if mailbox.addRelative(dx: dx, dy: dy) {
+                    inputQueue.async { if let move = mailbox.take() { try? box.session?.sendInput(move) } }
+                }
+            default:
+                inputQueue.async {
+                    if let move = mailbox.take() { try? box.session?.sendInput(move) }
+                    try? box.session?.sendInput(event)
+                }
+            }
+        }
     }
+
+    private nonisolated let moveMailbox = MoveMailbox()
 
     private func post(_ work: @escaping @Sendable (RifloSession) -> Void) {
         let box = box
@@ -444,8 +473,8 @@ public final class RemoteSession: Identifiable {
         }
     }
 
-    private static func uniqueDestination(in folder: URL, name: String) -> URL {
-        let safe = name.components(separatedBy: "/").last.flatMap { $0.isEmpty ? nil : $0 } ?? "riflo-dosya"
+    static func uniqueDestination(in folder: URL, name: String) -> URL {
+        let safe = FileNames.sanitized(name)
         var url = folder.appendingPathComponent(safe)
         let stem = url.deletingPathExtension().lastPathComponent
         let ext = url.pathExtension
@@ -455,6 +484,19 @@ public final class RemoteSession: Identifiable {
             counter += 1
         }
         return url
+    }
+}
+
+/// Karşı taraftan gelen dosya adı güvenilmez: yol parçaları, "..", gizli dosya
+/// önekleri ve kontrol karakterleri temizlenir; boş kalırsa varsayılan ad.
+public enum FileNames {
+    public static func sanitized(_ raw: String) -> String {
+        var name = raw.replacingOccurrences(of: "\\", with: "/").components(separatedBy: "/").last ?? ""
+        name = String(name.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) && $0 != ":" })
+        while name.hasPrefix(".") { name.removeFirst() }
+        name = name.trimmingCharacters(in: .whitespaces)
+        if name.count > 200 { name = String(name.suffix(200)) }
+        return name.isEmpty ? "riflo-dosya" : name
     }
 }
 
@@ -476,6 +518,44 @@ final class SessionBox: @unchecked Sendable {
     func close() {
         lock.lock(); let session = stored; stored = nil; lock.unlock()
         session?.close()
+    }
+}
+
+/// Gönderilmeyi bekleyen tek fare hareketi (mutlak) ya da birikmiş göreli delta.
+final class MoveMailbox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: InputEvent?
+
+    /// true: kuyrukta bu hareketi taşıyacak iş yok, yeni iş planlanmalı.
+    func setAbsolute(_ event: InputEvent) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let schedule = pending == nil
+        pending = event
+        return schedule
+    }
+
+    func addRelative(dx: Int32, dy: Int32) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        switch pending {
+        case .mouseMoveRelative(let x, let y)?:
+            pending = .mouseMoveRelative(dx: x &+ dx, dy: y &+ dy)
+            return false
+        case nil:
+            pending = .mouseMoveRelative(dx: dx, dy: dy)
+            return true
+        default:
+            // bekleyen mutlak hareketin yerini göreli alır (iki modun karışması nadirdir);
+            // o hareketi taşıyacak iş zaten kuyrukta
+            pending = .mouseMoveRelative(dx: dx, dy: dy)
+            return false
+        }
+    }
+
+    func take() -> InputEvent? {
+        lock.lock(); defer { lock.unlock() }
+        let event = pending
+        pending = nil
+        return event
     }
 }
 
@@ -517,7 +597,7 @@ final class FrameSink: DecodeOutput, @unchecked Sendable {
 
     func decodeEngine(_ engine: DecodeEngine, didDecode pixelBuffer: CVPixelBuffer, presentationTimeNs: UInt64) {
         lastPts.set(presentationTimeNs)
-        renderer?.render(pixelBuffer: pixelBuffer)
+        renderer?.submit(pixelBuffer: pixelBuffer)
         frames.increment()
         lock.lock()
         total += 1

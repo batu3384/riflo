@@ -37,7 +37,7 @@ public final class MetalRenderer: @unchecked Sendable {
         if targetLayer.drawableSize != size {
             targetLayer.drawableSize = size
             sizeLock.lock(); let buffer = lastPixelBuffer; sizeLock.unlock()
-            if let buffer { render(pixelBuffer: buffer) }
+            if let buffer { submit(pixelBuffer: buffer) }
         }
     }
     /// render hedefi — varsayılan dahili layer; iOS'ta view layer'ı external olarak bağlanır
@@ -96,6 +96,38 @@ public final class MetalRenderer: @unchecked Sendable {
             throw MediaError.metalUnavailable("texture cache creation failed")
         }
         self.textureCache = cache
+    }
+
+    private let renderQueue = DispatchQueue(label: "ai.riflo.render", qos: .userInteractive)
+    private var pendingBuffer: CVPixelBuffer?
+    private var renderScheduled = false
+
+    /// Decoder thread'inden çağrılır, beklemez. Çizim ayrı kuyrukta yapılır ve
+    /// çizim sürerken gelen kareler birikmez: yalnızca en yenisi çizilir. Eskiden
+    /// her kare decode thread'inde `nextDrawable()` beklemesine takılıyor, ekran
+    /// yenilemesinden hızlı gelen karelerde kuyruk büyüyüp gecikme/takılma yapıyordu.
+    public func submit(pixelBuffer: CVPixelBuffer) {
+        sizeLock.lock()
+        pendingBuffer = pixelBuffer
+        let schedule = !renderScheduled
+        renderScheduled = true
+        sizeLock.unlock()
+        guard schedule else { return }
+        renderQueue.async { [weak self] in self?.drainPending() }
+    }
+
+    private func drainPending() {
+        while true {
+            sizeLock.lock()
+            guard let buffer = pendingBuffer else {
+                renderScheduled = false
+                sizeLock.unlock()
+                return
+            }
+            pendingBuffer = nil
+            sizeLock.unlock()
+            render(pixelBuffer: buffer)
+        }
     }
 
     public func render(pixelBuffer: CVPixelBuffer) {

@@ -103,12 +103,16 @@ final class HostService {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let name = self.controller?.handleTrustedPeers.first { $0.id == peerHex }?.name
-                self.pendingApproval = Approval(id: requestId, deviceName: name.flatMap { $0.isEmpty ? nil : $0 } ?? "Bilinmeyen cihaz")
+                let approval = Approval(id: requestId, deviceName: name.flatMap { $0.isEmpty ? nil : $0 } ?? "Bilinmeyen cihaz")
+                // aynı anda ikinci istek gelirse ilki ezilmesin: sıraya alınır
+                if self.pendingApproval == nil { self.pendingApproval = approval } else { self.approvalQueue.append(approval) }
                 self.onPrompt()
                 // çekirdek 30 sn sonra isteği reddeder; panel ölü soruyla açık kalmasın
                 Task { [weak self] in
                     try? await Task.sleep(for: .seconds(30))
-                    if self?.pendingApproval?.id == requestId { self?.pendingApproval = nil }
+                    guard let self else { return }
+                    self.approvalQueue.removeAll { $0.id == requestId }
+                    if self.pendingApproval?.id == requestId { self.advanceApproval() }
                 }
             }
         }
@@ -117,7 +121,13 @@ final class HostService {
     func resolveApproval(_ allow: Bool) {
         guard let pending = pendingApproval else { return }
         controller?.resolveApproval(pending.id, approved: allow)
-        pendingApproval = nil
+        advanceApproval()
+    }
+
+    private var approvalQueue: [Approval] = []
+
+    private func advanceApproval() {
+        pendingApproval = approvalQueue.isEmpty ? nil : approvalQueue.removeFirst()
     }
 
     // MARK: Dosya
@@ -134,7 +144,7 @@ final class HostService {
             try? offer.session.rejectFile(transferId: offer.id)
             return
         }
-        let safe = offer.name.components(separatedBy: "/").last.flatMap { $0.isEmpty ? nil : $0 } ?? "riflo-dosya"
+        let safe = FileNames.sanitized(offer.name)
         var dest = downloads.appendingPathComponent(safe)
         var counter = 2
         while FileManager.default.fileExists(atPath: dest.path) {
@@ -187,8 +197,11 @@ final class HostService {
         clients = controller?.handleTrustedPeers ?? []
     }
 
+    /// Erişimi kaldırılan cihaz açık oturumda kalmasın: çekirdek oturumu cihaza göre
+    /// kapatamadığı için o an bağlı bir oturum varsa tümü kesilir.
     func revoke(_ peer: TrustedPeer) {
         try? controller?.revokePeer(peer.id)
+        if activeSessions > 0 { disconnectAll() }
         refreshClients()
     }
 
