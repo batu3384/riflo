@@ -332,7 +332,8 @@ final class AppState {
     }
 
     func disconnect(peerId: String) {
-        sessionControllers[peerId]?.stop()
+        guard let controller = sessionControllers[peerId] else { return }
+        controller.stop()
         sessionControllers.removeValue(forKey: peerId)
         previewRevision += 1
     }

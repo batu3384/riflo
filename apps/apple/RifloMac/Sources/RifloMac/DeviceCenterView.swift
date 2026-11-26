@@ -47,6 +47,28 @@ struct DeviceCenterView: View {
                 if !appState.hostEnabled { appState.toggleHost() }
                 if appState.pairingPin == nil { appState.togglePairing() }
             }
+            // UI test otomasyonu: -uitest-autoconnect discovery'deki ilk cihazı
+            // /tmp/riflo-test-pin ile eşleştirip oturum açar.
+            if CommandLine.arguments.contains("-uitest-autoconnect") {
+                Task { @MainActor in
+                    for _ in 0..<80 {
+                        if let device = appState.devices.first,
+                           let pin = try? String(contentsOfFile: "/tmp/riflo-test-pin", encoding: .utf8)
+                            .trimmingCharacters(in: .whitespacesAndNewlines),
+                           pin.count == 6 {
+                            appState.pair(device, pin: pin) { success in
+                                if success {
+                                    appState.connect(to: device) { peerId in
+                                        openWindow(id: "session", value: peerId)
+                                    }
+                                }
+                            }
+                            return
+                        }
+                        try? await Task.sleep(for: .milliseconds(250))
+                    }
+                }
+            }
             #endif
         }
         .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in

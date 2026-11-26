@@ -117,7 +117,7 @@ struct SessionView: View {
             return true
         }
         .onDisappear {
-            controller.stop()
+            appState.disconnect(peerId: controller.device.peerId)
         }
     }
 }
