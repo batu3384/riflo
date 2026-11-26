@@ -1599,3 +1599,100 @@ async fn connection_survives_network_change_notification() {
     // pre+post datagramlardan biri gelmeli — akış sürüyor
     assert!(received.as_ref() == b"pre" || received.as_ref() == b"post", "veri akışı sürmeli");
 }
+
+/// P4-22 temel taşı: tek host endpoint'i eşzamanlı iki client oturumunu taşıyabilmeli.
+/// Her iki bağlantı da bağımsız media akışı alır — fan-out'un ağ tarafında engel yoksa
+/// kalan iş yalnızca uygulama katmanındadır.
+#[tokio::test]
+async fn host_serves_two_concurrent_client_sessions() {
+    use riflo_net::{DatagramDispatcher, MediaSender};
+
+    // host + iki client kimliği; host ikisine de güveniyor
+    let host_identity = DeviceIdentity::generate().expect("host identity");
+    let host_peers = Arc::new(TrustedPeers::new());
+    let mut clients = Vec::new();
+    for _ in 0..2 {
+        let identity = DeviceIdentity::generate().expect("client identity");
+        host_peers.trust(identity.public_key()).expect("trust client");
+        clients.push(identity);
+    }
+    let host_policy: Arc<dyn TrustPolicy> = host_peers;
+    let host = RifloEndpoint::bind(
+        EndpointConfig::new(host_identity.clone(), NetworkMode::LanOnly, host_policy)
+            .with_bind_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)),
+    )
+    .await
+    .expect("bind host");
+    let host_port = host.primary_udp_port().expect("host UDP port");
+    let host_peer = DiscoveredPeer::lan(
+        host.local_peer(),
+        vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), host_port)],
+    )
+    .expect("host peer address");
+
+    // iki client bağlanır — accept'ler sırayla toplanır
+    let mut conns = Vec::new();
+    let mut accepts = Vec::new();
+    // endpoint'ler test sonuna kadar yaşamalı — drop olunca bağlantı ölür
+    let mut client_endpoints = Vec::new();
+    for identity in clients {
+        let client_peers = Arc::new(TrustedPeers::new());
+        client_peers.trust(host_identity.public_key()).expect("trust host");
+        let client_policy: Arc<dyn TrustPolicy> = client_peers;
+        let client = RifloEndpoint::bind(
+            EndpointConfig::new(identity, NetworkMode::LanOnly, client_policy)
+                .with_bind_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)),
+        )
+        .await
+        .expect("bind client");
+        let accept_host = host.clone();
+        accepts.push(tokio::spawn(async move { accept_host.accept().await }));
+        conns.push(client.connect(&host_peer).await.expect("connect client"));
+        client_endpoints.push(client);
+    }
+    let mut host_conns = Vec::new();
+    for accept in accepts {
+        host_conns.push(accept.await.expect("accept join").expect("accept conn"));
+    }
+
+    // her iki bağlantıya bağımsız kareler gönderilir, ikisi de byte-exact almalı
+    let payload_a: Vec<u8> = (0..4200_u32).map(|i| (i % 199) as u8).collect();
+    let payload_b: Vec<u8> = (0..4200_u32).map(|i| ((i * 7) % 199) as u8).collect();
+    let mut receivers = Vec::new();
+    let mut dispatchers = Vec::new();
+    for conn in &conns {
+        let (video_tx, video_rx) = tokio::sync::mpsc::channel(256);
+        let (audio_tx, _audio_rx) = tokio::sync::mpsc::channel(64);
+        dispatchers.push(DatagramDispatcher::start(conn.clone(), video_tx, audio_tx));
+        receivers.push(video_rx);
+    }
+    let mut sender = MediaSender::new(1100).expect("sender");
+    for (index, host_conn) in host_conns.iter().enumerate() {
+        let payload = if index == 0 { &payload_a } else { &payload_b };
+        let fragments = sender
+            .send_frame(host_conn, payload, 42, riflo_protocol::Codec::Hevc, 0, true)
+            .expect("send frame");
+        assert!(fragments > 0);
+    }
+    for (index, rx) in receivers.iter_mut().enumerate() {
+        let expected = if index == 0 { &payload_a } else { &payload_b };
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut receiver = riflo_net::MediaReceiver::new(riflo_core::ReassemblerConfig {
+            fragment_stride: 1100,
+            ..riflo_core::ReassemblerConfig::default()
+        });
+        let mut completed = None;
+        while completed.is_none() {
+            let datagram = tokio::time::timeout_at(deadline, rx.recv())
+                .await
+                .expect("fragment timeout")
+                .expect("channel open");
+            if let Some(slot) = receiver.process_datagram(&datagram, 1_000_000).expect("process") {
+                completed = Some(slot);
+            }
+        }
+        let slot = completed.expect("completed");
+        let bytes = receiver.frame_bytes(slot).expect("bytes");
+        assert_eq!(bytes, &expected[..], "session {index} bytes");
+    }
+}
