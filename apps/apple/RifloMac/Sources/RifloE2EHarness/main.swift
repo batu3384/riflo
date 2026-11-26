@@ -170,6 +170,8 @@ func connectMain() {
     let client: RifloClientHandle
     do {
         client = try RifloClientHandle()
+        // pairing isteğinde host'a ilan edilir — onay alert'i isim çözümünü doğrular
+        try client.setDeviceName("riflo-e2e-client")
     } catch {
         fail("connect client oluşturulamadı: \(error)")
     }

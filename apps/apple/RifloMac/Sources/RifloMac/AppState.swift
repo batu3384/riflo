@@ -159,7 +159,11 @@ final class AppState {
             // spec: kullanıcıya bağlantı isteği gösterilir — peer ismini trusted kayıtlarından çöz
             Task { @MainActor in
                 guard let self else { return }
-                let name = self.trustedPeers.first(where: { $0.id == peerHex })?.name ?? String(peerHex.prefix(12)) + "…"
+                // pairing az önce yazılmış olabilir — host store doğrudan okunur;
+                // AppState listesi client-store'dur (bizim bağlandıklarımız), onay
+                // peer'ı ise host-store'da yaşar (bize bağlananlar) — yanlış store
+                // okunursa isimli cihazlar bile alert'te hex görünür
+                let name = host.handleTrustedPeers.first(where: { $0.id == peerHex })?.name ?? String(peerHex.prefix(12)) + "…"
                 self.pendingApproval = (name, requestId)
             }
         }
