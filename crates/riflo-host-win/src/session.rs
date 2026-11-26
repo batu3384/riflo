@@ -112,6 +112,30 @@ impl InjectionBridge {
     }
 }
 
+/// HEVC length-prefixed akışta IDR keyframe var mı — encoder MFT çıktısını inceler.
+/// Wire keyframe bayrağı bitstream gerçeğinden gelmelidir: force_keyframe ile üretilen
+/// IDR'ler kontrol bayrağına değil stream'e yazılır ve bayrak yarışı (take→load) gerçeği kaçırır.
+fn is_hevc_keyframe(data: &[u8]) -> bool {
+    let mut offset = 0usize;
+    // ilk birkaç NAL yeterli: VPS/SPS/PPS sonrası ilk VCL gelir
+    for _ in 0..8 {
+        if offset + 5 > data.len() {
+            return false;
+        }
+        let len = u32::from_be_bytes(data[offset..offset + 4].try_into().unwrap_or([0; 4])) as usize;
+        if len == 0 || offset + 4 + len > data.len() {
+            return false;
+        }
+        let nal_type = (data[offset + 4] >> 1) & 0x3f;
+        // 19=IDR_W_RADL, 20=IDR_N_LP — VCL keyframe; 0-31 arası VCL'dir
+        if nal_type < 32 {
+            return nal_type == 19 || nal_type == 20;
+        }
+        offset += 4 + len;
+    }
+    false
+}
+
 /// Capture thread'i konfigürasyonu.
 pub struct CaptureLoopConfig {
     pub output_index: u32,
@@ -186,14 +210,16 @@ pub fn run_capture_loop(
         }
         let outputs = encoder.encode_frame(&frame.texture, timestamp, frame_duration)?;
         for output in outputs {
-            // MFT çıktısı length-prefixed AVCC uyumlu — wire formatıyla aynı
+            // keyframe bayrağı bitstream'den okunur — zorlanan IDR'ler de doğru işaretlenir;
+            // sonradan katılan client yalnızca bu bayrakla parametre setlerini kurar
+            let keyframe = sequence_timestamp == 0 || is_hevc_keyframe(&output.data);
             for target in &targets {
                 let _ = target.send_video_frame(
                     &output.data,
                     sequence_timestamp,
                     riflo_protocol::Codec::Hevc,
                     0,
-                    sequence_timestamp == 0 || control.keyframe_pending.load(Ordering::Relaxed),
+                    keyframe,
                 );
             }
         }
