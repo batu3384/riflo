@@ -27,6 +27,10 @@ use windows::core::w;
 struct SendDecoder(MftDecoder);
 unsafe impl Send for SendDecoder {}
 
+/// WASAPI render da free-threaded kullanılır — audio callback tek session task'inden seri çağrılır.
+struct SendRender(riflo_host_win::WasapiRender);
+unsafe impl Send for SendRender {}
+
 /// UI thread'e taşınan çözülmüş kare — en yeni kare öncelikli (eski düşer).
 struct Decoded {
     nv12: Vec<u8>,
@@ -146,7 +150,14 @@ async fn setup(peer: PeerId) -> Result<ClientChannels, String> {
             frame_callback: frame_cb,
             cursor_callback: Box::new(|_| {}),
             clipboard_callback: clipboard_cb,
-            audio_pcm_callback: Box::new(|_| {}),
+            audio_pcm_callback: {
+                let mut render = riflo_host_win::WasapiRender::new().ok().map(SendRender);
+                Box::new(move |pcm: &[i16]| {
+                    if let Some(render) = render.as_mut() {
+                        let _ = render.0.write_pcm(pcm);
+                    }
+                })
+            },
             monitor_list_callback: Box::new(|_| {}),
         },
         ReassemblerConfig::default(),
