@@ -430,6 +430,8 @@ final class HostController: NSObject, @unchecked Sendable {
             do {
                 try await self.startCapturePipeline(display: display)
                 self.encoder?.requestKeyframe()
+                // capture yeniden kuruldu — kalkan exclude listesi sıfırlandı, tekrar uygula
+                self.applyPrivacyShield()
             } catch {
                 await MainActor.run { [weak self] in
                     self?.service?.reportError("Ekran değiştirilemedi: \(error.localizedDescription)")

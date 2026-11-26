@@ -10,6 +10,35 @@
 - Test kancaları yalnızca `DebugAutomation.swift` dosyalarında (DEBUG); ürün ekranlarına test kodu koyma.
 - Hedef: macOS 26 / iOS 26. iOS keşfi Bonjour (`BonjourDiscovery`), macOS keşfi Rust mDNS.
 
+## Adversarial review ilerlemesi (2026-11-26, commit 4e7dc30 sonrası)
+
+Tamamlanan fazlar:
+- P0-1/2/3: Windows tray oturum uyarısı+onay, autostart tray toggle, cihaz bazlı oturum kesme (riflo_session_terminate_peer, loopback testli)
+- P1-5: iOS arka plan sürekliliği (audio background mode + VideoPause — Metal arka planda ölümcül)
+- P1-6: PNG pano uçtan uca (16MB sınır, görsel metinden öncelikli, echo korumalı)
+- P1-7: Mac sürükle-bırak zaten vardı; görsel vurgu eklendi
+- P1-8: Gizlilik modu — PrivacyShield (CGShieldingWindowLevel siyah pencereler) + CaptureEngine.updateExclusions; istemci masaüstünü görmeye devam eder. Klavye engelleme YOK (event tap ayrı faz). Ayar: ThisMac > "Bağlantı sırasında ekranı karart"
+- P1-9: iOS klavye kaydırması (keyboardWillChangeFrame → bottom padding)
+- P2-10: fps tavanı 120 (host min(120,fpsCap); kalite profili runtime'da kısar; Dengeli=60 varsayılan değişmedi). İstemci caps maxFps=120
+- P3-14: Bağlantı detay popover'ı (SessionStatsLabel tıklanabilir — yol/codec/çözünürlük/fps/rtt/ekran gecikmesi/kalite/ses)
+
+P2-11 araştırma SONUCU: keskin metin için tek gerçek çözüm 4:4:4 chroma; VideoToolbox HEVC/H264 donanımı 4:4:4 encode DESTEKLEMİYOR (REXT/High444 yok). Jump Desktop bunu yazılım encoder ile yapıyor — CPU maliyeti büyük, ayrı mimari karar. Mevcut durum: Keskin profil bitrate tavanını kaldırıyor (ABR max 40Mbps). Yazılım x264/x265 yolu istenirse ayrı faz.
+
+Açık büyük işler (devam planı, öncelik sıralı):
+- P1-4: Windows host GERÇEK PC TESTİ — derleniyor, hiç çalıştırılmadı (tray, pairing, capture doğrulanmalı)
+- Windows MFT runtime bitrate: ICodecAPI gerekli (atomikler yazılıyor ama encoder başlangıçta uygulanıyor — ABR Windows'ta kısmen etkisiz)
+- P3-13: oturum içi sohbet (protokol mesajı + iki platform UI)
+- P3-15: iPad yatay düzen testi + Cmd=Win klavye eşlemesi
+- P3-16: Windows .ico/QR/installer/kod imzalama
+- P4-18: Windows client (kontrol eden) — hiç başlanmadı
+- P4-19: self-host relay dokümantasyonu
+- P4-20: Windows servisi (kilit ekranı/UAC)
+- P4-22: çoklu eşzamanlı oturum host'ta
+
+Bilinen sınırlar (bilinçli):
+- PrivacyShield: SCWindow eşleme yarışı var — kalkan pencereleri shareable content'e hemen düşmeyebilir; worst case kalkan exclude edilemez ve istemci siyah görür (görünür hata, sessiz hata değil)
+- iOS UIScreen.main klavye hesabı deprecated ama çalışıyor; multiwindow iPad sahnesi için scene-based hesap gerekir
+
 ## Doğrulama komutları
 
 - iOS uçtan uca XCUITest:

@@ -41,11 +41,19 @@ final class PrivacyShield {
     }
 
     /// Kalkan pencerelerinin SCWindow karşılıkları — windowNumber üzerinden eşlenir.
+    /// Pencere sunucusu güncellemesi asenkron: yeni pencere shareable content'e hemen
+    /// düşmeyebilir; eksik kalırsa istemci siyah görür. Kısa denemelerle tam eşleme beklenir.
     private func scWindowsForShield() async -> [SCWindow] {
         let numbers = Set(windows.map { $0.windowNumber })
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(
-            false, onScreenWindowsOnly: false
-        ) else { return [] }
-        return content.windows.filter { numbers.contains(Int($0.windowID)) }
+        for attempt in 0..<10 {
+            if let content = try? await SCShareableContent.excludingDesktopWindows(
+                false, onScreenWindowsOnly: false
+            ) {
+                let matches = content.windows.filter { numbers.contains(Int($0.windowID)) }
+                if matches.count == numbers.count { return matches }
+            }
+            if attempt < 9 { try? await Task.sleep(for: .milliseconds(100)) }
+        }
+        return []
     }
 }
