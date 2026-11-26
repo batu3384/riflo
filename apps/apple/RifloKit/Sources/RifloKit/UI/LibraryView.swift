@@ -80,17 +80,6 @@ public struct LibraryView: View {
             .scrollIndicators(.hidden)
         }
         .preferredColorScheme(.dark)
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    connectById = true
-                } label: {
-                    Label("Uzaktan bağlan", systemImage: "globe")
-                        .labelStyle(.titleAndIcon)
-                }
-                .help("Farklı ağdaki bir cihaza kimliğiyle bağlan")
-            }
-        }
         .sheet(item: $pairing) { device in
             PairingSheet(directory: directory, device: device) { paired in
                 pairing = nil
