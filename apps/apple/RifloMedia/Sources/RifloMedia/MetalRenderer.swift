@@ -49,6 +49,7 @@ public final class MetalRenderer: @unchecked Sendable {
         externalLayer.device = device
         externalLayer.pixelFormat = .bgra8Unorm
         externalLayer.framebufferOnly = true
+        externalLayer.maximumDrawableCount = 2
         targetLayer = externalLayer
     }
 
@@ -65,8 +66,9 @@ public final class MetalRenderer: @unchecked Sendable {
         layer.device = device
         layer.pixelFormat = .bgra8Unorm
         layer.framebufferOnly = true
-        layer.maximumDrawableCount = 3
+        layer.maximumDrawableCount = 2
         #if os(macOS)
+        // vsync açık: yırtılma çizgisi olmasın. Kuyruk 2 karede kalır, submit yalnızca son kareyi tutar.
         layer.displaySyncEnabled = true
         #endif
         self.targetLayer = layer
@@ -156,6 +158,8 @@ public final class MetalRenderer: @unchecked Sendable {
         encoder.setViewport(MTLViewport(originX: fit.minX, originY: fit.minY, width: fit.width, height: fit.height, znear: 0, zfar: 1))
         encoder.setFragmentTexture(yTexture, index: 0)
         encoder.setFragmentTexture(uvTexture, index: 1)
+        var videoRange: Float = Self.isVideoRange(pixelBuffer) ? 1 : 0
+        encoder.setFragmentBytes(&videoRange, length: MemoryLayout<Float>.size, index: 0)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         encoder.endEncoding()
         commandBuffer.present(drawable)
@@ -177,6 +181,14 @@ public final class MetalRenderer: @unchecked Sendable {
         )
         guard status == kCVReturnSuccess, let cvTexture else { return nil }
         return CVMetalTextureGetTexture(cvTexture)
+    }
+
+    /// Ekin video aralığı dediği kareler 16–235'ten açılır. Ek yoksa tam aralık kabul edilir.
+    private static func isVideoRange(_ buffer: CVPixelBuffer) -> Bool {
+        guard let range = CVBufferGetAttachment(buffer, "ColorRange" as CFString, nil)?.takeUnretainedValue() else {
+            return false
+        }
+        return CFEqual(range, "Video" as CFString)
     }
 
     private static let shaderSource = """
@@ -205,14 +217,20 @@ public final class MetalRenderer: @unchecked Sendable {
 
     fragment float4 rifloNV12Fragment(VertexOut in [[stage_in]],
                                       texture2d<float> yTexture [[texture(0)]],
-                                      texture2d<float> uvTexture [[texture(1)]]) {
+                                      texture2d<float> uvTexture [[texture(1)]],
+                                      constant float &videoRange [[buffer(0)]]) {
         constexpr sampler s(filter::linear, address::clamp_to_edge);
         float y = yTexture.sample(s, in.texCoord).r;
         float2 uv = uvTexture.sample(s, in.texCoord).rg - float2(0.5, 0.5);
-        float r = y + 1.402 * uv.y;
-        float g = y - 0.344136 * uv.x - 0.714136 * uv.y;
-        float b = y + 1.772 * uv.x;
-        return float4(r, g, b, 1.0);
+        if (videoRange > 0.5) {
+            y = (y - 16.0 / 255.0) * (255.0 / 219.0);
+            uv *= 255.0 / 224.0;
+        }
+        // BT.709 — ekran yakalama HD içeriği. Tam aralık ekine bakılmazsa genişletme yok.
+        float r = y + 1.5748 * uv.y;
+        float g = y - 0.187324 * uv.x - 0.468124 * uv.y;
+        float b = y + 1.8556 * uv.x;
+        return float4(saturate(float3(r, g, b)), 1.0);
     }
     """
 }
