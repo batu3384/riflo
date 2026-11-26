@@ -23,4 +23,4 @@
 - CGEvent koordinat tıklaması click-through yüzünden güvenilmez — DEBUG hook'ları tercih et (`-uitest-hostmode`, `-uitest-autoapprove`, `-uitest-noapproval`, `-uitest-remoteconnect`, `-uitest-badconnect`)
 - cargo test flake: çalışan harness mDNS advertise'i loopback testlerini karıştırır — test öncesi harness'ı kapat
 
-- XCUITest'te "dosya teklifi client'a ulaşmadı" intermittant flake'i var (yeniden koşunca geçiyor). Regression değil — file-transfer kodu değişmediği halde arada fail oluyor. FFI kayıt-öncesi re-notification mevcut; kök neden henüz izole edilmedi (adaylar: harness +3s sabit zamanlayıcısı, pairing/session accept yarışı, QUIC stream limiti)
+- (çözüldü) dosya teklifi flake'i: input testi merkez tap'i alert butonuna denk geliyordu — test bölümleri yeniden sıralandı (aa7b3db)
