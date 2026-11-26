@@ -164,6 +164,13 @@ public final class RifloSession: @unchecked Sendable {
         riflo_session_set_file_offer_callback(handle, fileOfferCCallback, contextOpaque())
     }
 
+    /// Alım ilerlemesi — durum 0=devam, 1=tamamlandı, -1=hata, -2=iptal
+    public func setRecvProgressHandler(_ handler: @escaping (UInt32, UInt64, UInt64, Int32) -> Void) {
+        let context = ensureFileContext()
+        context.onRecvProgress = handler
+        riflo_session_set_file_recv_progress_callback(handle, recvProgressCCallback, contextOpaque())
+    }
+
     public func acceptFile(transferId: UInt32, destPath: String) throws {
         try destPath.withCString { cstr in
             try require(riflo_session_file_accept(handle, transferId, cstr))
@@ -465,6 +472,7 @@ final class FileTransferContext {
     var onOffer: (RifloSession.IncomingFileOffer) -> Void = { _ in }
     var onProgress: (UInt64, UInt64) -> Void = { _, _ in }
     var onDone: (Int32) -> Void = { _ in }
+    var onRecvProgress: (UInt32, UInt64, UInt64, Int32) -> Void = { _, _, _, _ in }
 }
 
 private let fileOfferCCallback: @convention(c) (UnsafeMutableRawPointer?, UInt32, UnsafePointer<CChar>?, UInt64) -> Void = { userData, transferId, name, size in
@@ -478,6 +486,12 @@ private let fileProgressCCallback: @convention(c) (UnsafeMutableRawPointer?, UIn
     guard let userData else { return }
     let context = Unmanaged<FileTransferContext>.fromOpaque(userData).takeUnretainedValue()
     context.onProgress(done, total)
+}
+
+private let recvProgressCCallback: @convention(c) (UnsafeMutableRawPointer?, UInt32, UInt64, UInt64, Int32) -> Void = { userData, transferId, done, total, status in
+    guard let userData else { return }
+    let context = Unmanaged<FileTransferContext>.fromOpaque(userData).takeUnretainedValue()
+    context.onRecvProgress(transferId, done, total, status)
 }
 
 private let fileDoneCCallback: @convention(c) (UnsafeMutableRawPointer?, Int32) -> Void = { userData, status in

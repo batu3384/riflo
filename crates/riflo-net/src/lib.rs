@@ -30,7 +30,7 @@ pub use dispatch::{DatagramDispatcher, DispatchStats};
 pub use endpoint::{CONNECTION_CLOSE_AUTH_FAILURE, EndpointConfig, NetworkMode, RifloEndpoint};
 pub use error::{NetError, Result};
 pub use file_transfer::{
-    DEFAULT_RATE_LIMIT_BYTES_PER_SEC, IncomingOffer, OfferCallback, ProgressCallback,
+    DEFAULT_RATE_LIMIT_BYTES_PER_SEC, IncomingOffer, OfferCallback, RecvProgressCallback, ProgressCallback,
     ReceiveOutcome, TransferOutcome, file_accept_loop, receive_file, send_file,
 };
 pub use media::{MediaReceiver, MediaSender};

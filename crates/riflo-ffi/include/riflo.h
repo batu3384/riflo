@@ -228,6 +228,10 @@ typedef void (*RifloFileProgressCallback)(void* user_data, uint64_t done, uint64
 typedef void (*RifloFileDoneCallback)(void* user_data, int32_t status);
 
 int32_t riflo_session_set_file_offer_callback(RifloSession* session, RifloFileOfferCallback callback, void* user_data);
+
+/* alım ilerlemesi: (user_data, transfer_id, alınan bayt, toplam bayt, durum) — durum 0=devam, 1=tamamlandı, -1=hata, -2=iptal */
+typedef void (*RifloRecvProgressCallback)(void* user_data, uint32_t transfer_id, uint64_t done, uint64_t total, int32_t status);
+int32_t riflo_session_set_file_recv_progress_callback(RifloSession* session, RifloRecvProgressCallback callback, void* user_data);
 int32_t riflo_session_file_accept(RifloSession* session, uint32_t transfer_id, const char* dest_path);
 int32_t riflo_session_file_reject(RifloSession* session, uint32_t transfer_id);
 int32_t riflo_session_send_file(RifloSession* session, const char* path, RifloFileProgressCallback progress, RifloFileDoneCallback done, void* user_data);

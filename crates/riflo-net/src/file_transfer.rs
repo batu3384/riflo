@@ -14,7 +14,9 @@ use crate::{NetError, Result, RifloConnection};
 
 pub const FILE_STREAM_CHUNK_SIZE: usize = 128 * 1024;
 pub const DEFAULT_RATE_LIMIT_BYTES_PER_SEC: u64 = 8 * 1024 * 1024;
-pub const TRANSFER_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+// receiver decision window 120s + ağ payı — daha kısa olsa kullanıcı karar
+// vermeden transfer ölür (30sn idi: 30-120s arası kabul edilen teklifler sessizce düşüyordu)
+pub const TRANSFER_RESPONSE_TIMEOUT: Duration = Duration::from_secs(130);
 
 #[derive(Debug, Clone)]
 pub struct IncomingOffer {
@@ -223,10 +225,16 @@ pub enum ReceiveOutcome {
 }
 
 /// Tek bir gelen transfer akışını işler (kabul edilmiş stream üzerinde).
+/// Alım ilerlemesi UI'a taşınır: (transfer_id, alınan bayt, toplam bayt, durum)
+/// durum: 0=devam, 1=tamamlandı, -1=hata, -2=iptal — sender tarafındaki
+/// progress/done çiftinin tek callback'te birleşimi
+pub type RecvProgressCallback = std::sync::Arc<dyn Fn(u32, u64, u64, i32) + Send + Sync>;
+
 pub async fn receive_file(
     send: &mut iroh::endpoint::SendStream,
     recv: &mut iroh::endpoint::RecvStream,
     offer_callback: &OfferCallback,
+    progress_callback: &RecvProgressCallback,
 ) -> Result<ReceiveOutcome> {
     let offer = match read_message(recv).await? {
         FileTransferMessage::Offer {
@@ -318,6 +326,9 @@ pub async fn receive_file(
     }
 
     let mut received = resume_offset;
+    // ilerleme bildirimi throttle'ı: chunk 128KB, her 4. chunk'ta (512KB) bildir —
+    // büyük dosyalarda FFI→main-actor zinciri binlerce task'le boğulmaz
+    let mut last_reported = 0_u64;
     let mut hasher = sha2::Sha256::new();
     if resume_offset > 0 {
         let mut existing_file = tokio::fs::File::open(&dest_path)
@@ -358,6 +369,10 @@ pub async fn receive_file(
                     .map_err(|err| NetError::StreamWrite(err.to_string()))?;
                 hasher.update(&data);
                 received += data.len() as u64;
+                if received - last_reported >= 512 * 1024 || received == size {
+                    last_reported = received;
+                    progress_callback(transfer_id, received, size, 0);
+                }
             }
             FileTransferMessage::Done {
                 transfer_id: id,
@@ -368,16 +383,19 @@ pub async fn receive_file(
                     .await
                     .map_err(|err| NetError::StreamWrite(err.to_string()))?;
                 if digest != sha256 {
+                    progress_callback(transfer_id, received, size, -1);
                     return Err(NetError::StreamOpen(
                         "sha256 mismatch on received file".to_string(),
                     ));
                 }
+                progress_callback(transfer_id, received, size, 1);
                 return Ok(ReceiveOutcome::Completed {
                     path: dest_path,
                     size: received,
                 });
             }
             FileTransferMessage::Cancel { .. } => {
+                progress_callback(transfer_id, received, size, -2);
                 return Ok(ReceiveOutcome::Cancelled);
             }
             _ => {}
@@ -386,18 +404,12 @@ pub async fn receive_file(
 }
 
 /// Bağlantıda uzaktan açılan FileTransfer stream'lerini dinleyen kabul döngüsü.
-pub async fn file_accept_loop(connection: RifloConnection, offer_callback: OfferCallback) {
+pub async fn file_accept_loop(
+    connection: RifloConnection,
+    offer_callback: OfferCallback,
+    progress_callback: RecvProgressCallback,
+) {
     loop {
-        {
-            use std::io::Write;
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open("/tmp/ftdbg.log")
-            {
-                let _ = writeln!(f, "loop: waiting stream");
-            }
-        }
         let Ok((kind, mut send, mut recv)) = connection.accept_bi_stream().await else {
             return;
         };
@@ -405,8 +417,15 @@ pub async fn file_accept_loop(connection: RifloConnection, offer_callback: Offer
             continue;
         }
         let callback = Arc::clone(&offer_callback);
+        let progress = Arc::clone(&progress_callback);
         tokio::spawn(async move {
-            let _ = receive_file(&mut send, &mut recv, &callback).await;
+            let id_hint = progress.clone();
+            if let Err(err) = receive_file(&mut send, &mut recv, &callback, &progress).await {
+                // stream/IO hatası — transfer id elimizde yok; receive_file içinden
+                // bildirilemeyen erken hatalar sessiz kalmasın diye log'a düşer
+                let _ = id_hint;
+                eprintln!("riflo-net: receive_file hatası: {err}");
+            }
         });
     }
 }

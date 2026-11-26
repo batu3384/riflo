@@ -1004,7 +1004,7 @@ async fn file_transfer_roundtrip_with_integrity() {
     let host_endpoint = pair.host;
     let accept_task = tokio::spawn(async move {
         let conn = host_endpoint.accept().await.expect("accept conn");
-        file_accept_loop(conn, offer_callback).await;
+        file_accept_loop(conn, offer_callback, std::sync::Arc::new(|_, _, _, _| {})).await;
     });
 
     let client_conn = timeout(Duration::from_secs(5), pair.client.connect(&pair.host_peer))
@@ -1058,7 +1058,7 @@ async fn file_transfer_reject_propagates() {
     });
     let accept_task = tokio::spawn(async move {
         let conn = pair.host.accept().await.expect("accept");
-        file_accept_loop(conn, offer_callback).await;
+        file_accept_loop(conn, offer_callback, std::sync::Arc::new(|_, _, _, _| {})).await;
     });
 
     let client_conn = timeout(Duration::from_secs(5), pair.client.connect(&pair.host_peer))
@@ -1104,7 +1104,7 @@ async fn file_transfer_symlink_target_rejected() {
     });
     let accept_task = tokio::spawn(async move {
         let conn = pair.host.accept().await.expect("accept");
-        file_accept_loop(conn, offer_callback).await;
+        file_accept_loop(conn, offer_callback, std::sync::Arc::new(|_, _, _, _| {})).await;
     });
 
     let client_conn = timeout(Duration::from_secs(5), pair.client.connect(&pair.host_peer))

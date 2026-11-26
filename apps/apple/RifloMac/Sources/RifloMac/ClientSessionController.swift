@@ -190,6 +190,27 @@ final class ClientSessionController {
                             weakBox.controller?.incomingOffer = offer
                         }
                     }
+                    session.setRecvProgressHandler { _, done, total, status in
+                        Task { @MainActor in
+                            guard let controller = weakBox.controller else { return }
+                            switch status {
+                            case 0:
+                                controller.transferActive = true
+                                let mb = Double(done) / 1_048_576.0
+                                let totalMb = Double(total) / 1_048_576.0
+                                controller.transferProgressText = String(format: "%.1f / %.1f MB", mb, totalMb)
+                            case 1:
+                                controller.transferActive = false
+                                controller.setTerminalTransferText("Alındı")
+                            case -2:
+                                controller.transferActive = false
+                                controller.setTerminalTransferText("İptal edildi")
+                            default:
+                                controller.transferActive = false
+                                controller.setTerminalTransferText("Alım başarısız")
+                            }
+                        }
+                    }
                 }
             } onError: { error in
                 Task { @MainActor in
@@ -383,8 +404,20 @@ final class ClientSessionController {
                 Task { @MainActor in
                     guard let self else { return }
                     self.transferActive = false
-                    self.transferProgressText = status == 0 ? "Gönderildi" : "Gönderim başarısız"
+                    self.setTerminalTransferText(status == 0 ? "Gönderildi" : "Gönderim başarısız")
                 }
+            }
+        }
+    }
+
+    /// terminal transfer mesajları kalıcı badge'e dönüşmesin — birkaç saniye sonra temizlenir
+    func setTerminalTransferText(_ text: String) {
+        transferProgressText = text
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            await MainActor.run {
+                guard let self, !self.transferActive, self.transferProgressText == text else { return }
+                self.transferProgressText = nil
             }
         }
     }
@@ -395,10 +428,17 @@ final class ClientSessionController {
         guard let downloads else { return }
         let safeName = offer.name.components(separatedBy: "/").last ?? "riflo-dosya"
         let dest = downloads.appendingPathComponent(safeName)
-        try? session.acceptFile(transferId: offer.transferId, destPath: dest.path)
-        incomingOffer = nil
-        transferActive = true
-        transferProgressText = "Alınıyor…"
+        do {
+            try session.acceptFile(transferId: offer.transferId, destPath: dest.path)
+            incomingOffer = nil
+            transferActive = true
+            transferProgressText = "Alınıyor…"
+        } catch {
+            // teklif çoktan ölmüş olabilir — hata sessizce yutulursa kullanıcı
+            // sonsuza kadar "Alınıyor…" görür
+            incomingOffer = nil
+            transferProgressText = "Alım başarısız"
+        }
     }
 
     func rejectIncomingOffer() {

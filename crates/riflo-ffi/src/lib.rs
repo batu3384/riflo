@@ -119,12 +119,16 @@ pub enum SessionKind {
 
 type OfferMap = Arc<Mutex<std::collections::HashMap<u32, riflo_net::IncomingOffer>>>;
 type FileOfferSlot = Arc<Mutex<Option<(FileOfferCallbackFfi, UserData)>>>;
+type RecvProgressSlot = Arc<Mutex<Option<(RecvProgressCallbackFfi, UserData)>>>;
+type RecvProgressCallbackFfi =
+    extern "C" fn(*mut core::ffi::c_void, u32, u64, u64, i32);
 
 pub struct RifloSession {
     kind: Mutex<Option<SessionKind>>,
     dispatcher: Arc<DatagramDispatcher>,
     pending_offers: OfferMap,
     file_offer_slot: FileOfferSlot,
+    recv_progress_slot: RecvProgressSlot,
     monitor_select_slot: MonitorSelectSlot,
     monitor_list_slot: MonitorListSlot,
 }
@@ -133,11 +137,15 @@ type FileOfferCallbackFfi = extern "C" fn(*mut core::ffi::c_void, u32, *const c_
 type FileProgressCallbackFfi = extern "C" fn(*mut core::ffi::c_void, u64, u64);
 type FileDoneCallbackFfi = extern "C" fn(*mut core::ffi::c_void, i32);
 
-fn setup_file_receiver(connection: &riflo_net::RifloConnection) -> (OfferMap, FileOfferSlot) {
+fn setup_file_receiver(
+    connection: &riflo_net::RifloConnection,
+) -> (OfferMap, FileOfferSlot, RecvProgressSlot) {
     let offers: OfferMap = Arc::new(Mutex::new(std::collections::HashMap::new()));
     let slot: FileOfferSlot = Arc::new(Mutex::new(None));
+    let progress_slot: RecvProgressSlot = Arc::new(Mutex::new(None));
     let offers_clone = Arc::clone(&offers);
     let slot_clone = Arc::clone(&slot);
+    let progress_clone = Arc::clone(&progress_slot);
     let conn = connection.clone();
     let callback: riflo_net::OfferCallback = Arc::new(move |offer| {
         let transfer_id = offer.transfer_id;
@@ -155,10 +163,21 @@ fn setup_file_receiver(connection: &riflo_net::RifloConnection) -> (OfferMap, Fi
             callback(user_data.ptr(), transfer_id, cname.as_ptr(), size);
         }
     });
+    // slot üzerinden forwarding: kayıt zamanlamasından bağımsız — callback
+    // geç kaydedilse bile bir sonraki ilerleme bildiriminde devreye girer
+    let progress_forward: riflo_net::RecvProgressCallback = Arc::new(
+        move |transfer_id, done, total, status| {
+            if let Ok(guard) = progress_clone.lock()
+                && let Some((cb, user_data)) = *guard
+            {
+                cb(user_data.ptr(), transfer_id, done, total, status);
+            }
+        },
+    );
     runtime().spawn(async move {
-        riflo_net::file_accept_loop(conn, callback).await;
+        riflo_net::file_accept_loop(conn, callback, progress_forward).await;
     });
-    (offers, slot)
+    (offers, slot, progress_slot)
 }
 
 struct FfiEncoderControl {
@@ -1091,12 +1110,14 @@ pub unsafe extern "C" fn riflo_host_accept(
     });
     match result {
         Some((session, dispatcher)) => {
-            let (pending_offers, file_offer_slot) = setup_file_receiver(session.connection());
+            let (pending_offers, file_offer_slot, recv_progress_slot) =
+                setup_file_receiver(session.connection());
             let boxed = Box::new(RifloSession {
                 kind: Mutex::new(Some(SessionKind::Host(Box::new(session)))),
                 dispatcher,
                 pending_offers,
                 file_offer_slot,
+                recv_progress_slot,
                 monitor_select_slot,
                 monitor_list_slot: Arc::new(Mutex::new(None)),
             });
@@ -1309,12 +1330,14 @@ unsafe fn connect_impl(
     });
     match result {
         Some((session, dispatcher)) => {
-            let (pending_offers, file_offer_slot) = setup_file_receiver(session.connection());
+            let (pending_offers, file_offer_slot, recv_progress_slot) =
+                setup_file_receiver(session.connection());
             let boxed = Box::new(RifloSession {
                 kind: Mutex::new(Some(SessionKind::Client(Box::new(session)))),
                 dispatcher,
                 pending_offers,
                 file_offer_slot,
+                recv_progress_slot,
                 monitor_select_slot: Arc::new(Mutex::new(None)),
                 monitor_list_slot,
             });
@@ -1975,6 +1998,29 @@ pub unsafe extern "C" fn riflo_session_set_file_offer_callback(
             }
         }
     }
+    0
+}
+
+#[unsafe(no_mangle)]
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_session_set_file_recv_progress_callback` requires a valid session handle.
+/// Alım ilerlemesi callback'i: (user_data, transfer_id, alınan bayt, toplam bayt, durum) —
+/// durum 0=devam, 1=tamamlandı, -1=hata, -2=iptal. Kayıt zamanlamasından bağımsız:
+/// slot forwarding sayesinde geç kayıtta bile sonraki bildirimler ulaşır.
+pub unsafe extern "C" fn riflo_session_set_file_recv_progress_callback(
+    session: *mut RifloSession,
+    callback: Option<RecvProgressCallbackFfi>,
+    user_data: *mut core::ffi::c_void,
+) -> i32 {
+    if session.is_null() {
+        return -1;
+    }
+    let session_ref = unsafe { &*session };
+    let Ok(mut guard) = session_ref.recv_progress_slot.lock() else {
+        return -2;
+    };
+    *guard = callback.map(|cb| (cb, UserData(user_data)));
     0
 }
 

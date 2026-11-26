@@ -283,6 +283,27 @@ public final class ClientSessionController: ObservableObject {
                         self?.incomingOffer = offer
                     }
                 }
+                session.setRecvProgressHandler { [weak self] _, done, total, status in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        switch status {
+                        case 0:
+                            self.transferActive = true
+                            let mb = Double(done) / 1_048_576.0
+                            let totalMb = Double(total) / 1_048_576.0
+                            self.transferProgressText = String(format: "%.1f / %.1f MB", mb, totalMb)
+                        case 1:
+                            self.transferActive = false
+                            self.setTerminalTransferText("Alındı")
+                        case -2:
+                            self.transferActive = false
+                            self.setTerminalTransferText("İptal edildi")
+                        default:
+                            self.transferActive = false
+                            self.setTerminalTransferText("Alım başarısız")
+                        }
+                    }
+                }
                 session.setMonitorListHandler { monitors in
                     Task { @MainActor [weak self] in
                         self?.monitors = monitors
@@ -385,16 +406,36 @@ public final class ClientSessionController: ObservableObject {
     }
 
     /// Gelen dosya teklifini kabul et — iOS Documents dizinine indirilir.
+    /// terminal transfer mesajları kalıcı badge'e dönüşmesin — birkaç saniye sonra temizlenir.
+    /// aynı mesaj hâlâ duruyorsa temizlenir; arada yeni aktivite başladıysa dokunulmaz
+    private func setTerminalTransferText(_ text: String) {
+        transferProgressText = text
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+            await MainActor.run {
+                guard let self, !self.transferActive, self.transferProgressText == text else { return }
+                self.transferProgressText = nil
+            }
+        }
+    }
+
     public func acceptIncomingOffer() {
         guard let offer = incomingOffer, let session else { return }
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
         guard let docs else { return }
         let safeName = offer.name.components(separatedBy: "/").last ?? "riflo-dosya"
         let dest = docs.appendingPathComponent(safeName)
-        try? session.acceptFile(transferId: offer.transferId, destPath: dest.path)
-        incomingOffer = nil
-        transferActive = true
-        transferProgressText = "Alınıyor…"
+        do {
+            try session.acceptFile(transferId: offer.transferId, destPath: dest.path)
+            incomingOffer = nil
+            transferActive = true
+            transferProgressText = "Alınıyor…"
+        } catch {
+            // teklif çoktan ölmüş olabilir — hata sessizce yutulursa kullanıcı
+            // sonsuza kadar "Alınıyor…" görür
+            incomingOffer = nil
+            transferProgressText = "Alım başarısız"
+        }
     }
 
     public func rejectIncomingOffer() {
@@ -424,7 +465,7 @@ public final class ClientSessionController: ObservableObject {
                 Task { @MainActor in
                     guard let self else { return }
                     self.transferActive = false
-                    self.transferProgressText = status == 0 ? "Gönderildi" : "Gönderim başarısız"
+                    self.setTerminalTransferText(status == 0 ? "Gönderildi" : "Gönderim başarısız")
                 }
             }
         }
