@@ -39,6 +39,19 @@ Bilinen sınırlar (bilinçli):
 - PrivacyShield: SCWindow eşleme yarışı var — kalkan pencereleri shareable content'e hemen düşmeyebilir; worst case kalkan exclude edilemez ve istemci siyah görür (görünür hata, sessiz hata değil)
 - iOS UIScreen.main klavye hesabı deprecated ama çalışıyor; multiwindow iPad sahnesi için scene-based hesap gerekir
 
+## P3-13 sohbet — DEVAM EDİYOR (context notu)
+
+Tamam: protokol `ControlMessage::Chat{text}` (0x09, max 2048B), riflo-net her iki yönde
+`set_chat_callback`/`send_chat` + control-loop dispatch, FFI `riflo_session_send_chat` +
+`riflo_session_set_chat_callback` (callback metni callback süresince geçerli — Swift KOPYALAMALI).
+Loopback testi ffi.rs'de geçiyor (7/7).
+
+KALAN: (1) RifloCore Swift sarmalayıcı — sendChat + chat callback bridge; (2) RemoteSession'da
+`chatMessages: [(String, Bool)]` (metin, bendenMi) published state + setChatCallback kaydı hem
+client connect hem host accept sonrası; (3) UI: oturum içi chat paneli — iOS kontrol menüsüne
++ macOS toolbar'a balon düğmesi, okunmamış rozeti; (4) Windows host tarafı (chat callback → tray balonu
+veya ileride; riflo-winapp session.rs'te aynı set_chat_callback mevcut); (5) commit + TestFlight.
+
 ## Doğrulama komutları
 
 - iOS uçtan uca XCUITest:

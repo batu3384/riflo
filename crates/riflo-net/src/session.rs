@@ -24,6 +24,9 @@ pub type InputCallback = Box<dyn FnMut(InputMessage) + Send>;
 pub type MonitorListCallback = Box<dyn FnMut(Vec<riflo_protocol::MonitorInfo>) + Send>;
 
 /// Karşı tarafın ilan ettiği yetenekler — capabilities kontrol mesajı alındığında dolar.
+/// Sohbet mesajı alıcısı — control stream'in içinde taşınır.
+pub type ChatSlot = Arc<std::sync::Mutex<Option<Box<dyn FnMut(String) + Send>>>>;
+
 pub type PeerCapabilities = Arc<std::sync::Mutex<Option<(u64, u16, u32, u32)>>>;
 
 fn store_capabilities(slot: &PeerCapabilities, capabilities: u64, max_fps: u16, max_width: u32, max_height: u32) {
@@ -40,6 +43,7 @@ pub struct HostSession {
     clipboard_send: AsyncMutex<iroh::endpoint::SendStream>,
     control_send: SharedControlSend,
     peer_capabilities: PeerCapabilities,
+    chat_slot: ChatSlot,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -74,6 +78,8 @@ impl HostSession {
         let control_send: SharedControlSend = Arc::new(AsyncMutex::new(control_send));
         let peer_capabilities: PeerCapabilities = Arc::new(std::sync::Mutex::new(None));
         let capabilities_slot = Arc::clone(&peer_capabilities);
+        let chat_slot: ChatSlot = Arc::new(std::sync::Mutex::new(None));
+        let chat_slot_task = Arc::clone(&chat_slot);
 
         let mut tasks = Vec::new();
         tasks.push(tokio::spawn(async move {
@@ -120,6 +126,13 @@ impl HostSession {
                     }
                     ControlMessage::SelectMonitor { monitor_id } => {
                         monitor_callback(monitor_id);
+                    }
+                    ControlMessage::Chat { text } => {
+                        if let Ok(mut guard) = chat_slot_task.lock() {
+                            if let Some(callback) = guard.as_mut() {
+                                callback(text);
+                            }
+                        }
                     }
                     ControlMessage::Capabilities {
                         capabilities,
@@ -174,6 +187,7 @@ impl HostSession {
             clipboard_send: AsyncMutex::new(clipboard_send),
             control_send,
             peer_capabilities,
+            chat_slot,
             tasks,
         })
     }
@@ -222,6 +236,17 @@ impl HostSession {
         write_encoded_frame(&mut guard, &wire).await
     }
 
+    /// Sohbet mesajı alındığında çağrılır — oturum kurulduktan sonra da değiştirilebilir.
+    pub fn set_chat_callback(&self, callback: Box<dyn FnMut(String) + Send>) {
+        if let Ok(mut guard) = self.chat_slot.lock() {
+            *guard = Some(callback);
+        }
+    }
+
+    pub async fn send_chat(&self, text: String) -> Result<()> {
+        self.send_control(ControlMessage::Chat { text }).await
+    }
+
     pub async fn send_control(&self, message: ControlMessage) -> Result<()> {
         let mut guard = self.control_send.lock().await;
         send_control_message(&mut guard, &message).await
@@ -249,6 +274,7 @@ pub struct ClientSession {
     clipboard_send: AsyncMutex<iroh::endpoint::SendStream>,
     control_send: SharedControlSend,
     peer_capabilities: PeerCapabilities,
+    chat_slot: ChatSlot,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -286,6 +312,8 @@ impl ClientSession {
         let control_send: SharedControlSend = Arc::new(AsyncMutex::new(control_send));
         let peer_capabilities: PeerCapabilities = Arc::new(std::sync::Mutex::new(None));
         let capabilities_slot = Arc::clone(&peer_capabilities);
+        let chat_slot: ChatSlot = Arc::new(std::sync::Mutex::new(None));
+        let chat_slot_task = Arc::clone(&chat_slot);
 
         let mut tasks = Vec::new();
         {
@@ -427,6 +455,7 @@ impl ClientSession {
             clipboard_send: AsyncMutex::new(clipboard_send),
             control_send,
             peer_capabilities,
+            chat_slot,
             tasks,
         })
     }
@@ -462,6 +491,17 @@ impl ClientSession {
             &ControlMessage::RequestKeyframe { stream_id: 0 },
         )
         .await
+    }
+
+    /// Sohbet mesajı alındığında çağrılır — oturum kurulduktan sonra da değiştirilebilir.
+    pub fn set_chat_callback(&self, callback: Box<dyn FnMut(String) + Send>) {
+        if let Ok(mut guard) = self.chat_slot.lock() {
+            *guard = Some(callback);
+        }
+    }
+
+    pub async fn send_chat(&self, text: String) -> Result<()> {
+        self.send_control(ControlMessage::Chat { text }).await
     }
 
     pub async fn send_control(&self, message: ControlMessage) -> Result<()> {

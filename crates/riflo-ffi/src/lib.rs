@@ -1844,6 +1844,69 @@ pub unsafe extern "C" fn riflo_session_send_clipboard_png(
     }
 }
 
+/// Sohbet mesajı alındığında çağrılır; `text` yalnızca callback süresince geçerli.
+pub type ChatCallbackFfi = unsafe extern "C" fn(user_data: *mut core::ffi::c_void, text: *const c_char);
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// Requires a valid session handle. Callback çağrısı Rust tarafında yapılır — Swift tarafı metni kopyalamalı.
+pub unsafe extern "C" fn riflo_session_set_chat_callback(
+    session: *mut RifloSession,
+    callback: Option<ChatCallbackFfi>,
+    user_data: *mut core::ffi::c_void,
+) -> i32 {
+    if session.is_null() {
+        return -1;
+    }
+    let guard = match unsafe { (*session).kind.lock() } {
+        Ok(guard) => guard,
+        Err(_) => return -2,
+    };
+    let user_data = UserData(user_data);
+    let cb: Box<dyn FnMut(String) + Send> = Box::new(move |text| {
+        if let Some(callback) = callback {
+            if let Ok(cstring) = std::ffi::CString::new(text) {
+                unsafe { callback(user_data.ptr(), cstring.as_ptr()) };
+            }
+        }
+    });
+    match guard.as_ref() {
+        Some(SessionKind::Host(host)) => host.set_chat_callback(cb),
+        Some(SessionKind::Client(client)) => client.set_chat_callback(cb),
+        None => return -4,
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// Requires a valid session handle; `text` null-terminated UTF-8 olmalı.
+pub unsafe extern "C" fn riflo_session_send_chat(
+    session: *mut RifloSession,
+    text: *const c_char,
+) -> i32 {
+    if session.is_null() || text.is_null() {
+        return -1;
+    }
+    let text = match unsafe { std::ffi::CStr::from_ptr(text) }.to_str() {
+        Ok(value) => value.to_string(),
+        Err(_) => return -2,
+    };
+    let guard = match unsafe { (*session).kind.lock() } {
+        Ok(guard) => guard,
+        Err(_) => return -2,
+    };
+    let result = match guard.as_ref() {
+        Some(SessionKind::Host(host)) => runtime().block_on(host.send_chat(text)),
+        Some(SessionKind::Client(client)) => runtime().block_on(client.send_chat(text)),
+        None => return -4,
+    };
+    match result {
+        Ok(()) => 0,
+        Err(_) => -3,
+    }
+}
+
 #[unsafe(no_mangle)]
 /// # Safety
 pub unsafe extern "C" fn riflo_session_announce_capabilities(

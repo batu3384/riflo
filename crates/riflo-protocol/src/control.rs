@@ -12,6 +12,7 @@ pub const CONTROL_QUALITY_PROFILE: u8 = 0x05;
 pub const CONTROL_TELEMETRY: u8 = 0x06;
 pub const CONTROL_REQUEST_KEYFRAME: u8 = 0x07;
 pub const CONTROL_DISCONNECT: u8 = 0x08;
+pub const CONTROL_CHAT: u8 = 0x09;
 pub const CONTROL_PROTOCOL_ERROR: u8 = 0x7f;
 
 pub const CAP_HEVC_DECODE: u64 = 1 << 0;
@@ -30,6 +31,8 @@ pub const CAP_KNOWN_MASK: u64 = (1 << 12) - 1;
 
 const TELEMETRY_KNOWN_MASK: u32 = 0x7f;
 const MAX_ERROR_MESSAGE_LEN: usize = 512;
+/// Sohbet mesajı üst sınırı — control stream paylaşımlı, dev mesajlar telemetriyi tıkamasın.
+pub const MAX_CHAT_MESSAGE_LEN: usize = 2048;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlMessage {
@@ -56,6 +59,9 @@ pub enum ControlMessage {
     RequestKeyframe {
         stream_id: u8,
     },
+    Chat {
+        text: String,
+    },
     Disconnect {
         reason_code: u16,
     },
@@ -75,6 +81,7 @@ impl ControlMessage {
             Self::QualityProfile { .. } => CONTROL_QUALITY_PROFILE,
             Self::Telemetry(_) => CONTROL_TELEMETRY,
             Self::RequestKeyframe { .. } => CONTROL_REQUEST_KEYFRAME,
+            Self::Chat { .. } => CONTROL_CHAT,
             Self::Disconnect { .. } => CONTROL_DISCONNECT,
             Self::ProtocolError { .. } => CONTROL_PROTOCOL_ERROR,
         }
@@ -204,6 +211,14 @@ pub fn encode_control_payload(message: &ControlMessage) -> Result<Vec<u8>, Proto
         ControlMessage::QualityProfile { profile } => out.put_u8(profile.as_u8()),
         ControlMessage::Telemetry(snapshot) => encode_telemetry(snapshot, &mut out)?,
         ControlMessage::RequestKeyframe { stream_id } => out.put_u8(*stream_id),
+        ControlMessage::Chat { text } => {
+            let bytes = text.as_bytes();
+            if bytes.len() > MAX_CHAT_MESSAGE_LEN {
+                return Err(ProtocolError::MalformedControlPayload);
+            }
+            out.put_u16(bytes.len() as u16);
+            out.extend_from_slice(bytes);
+        }
         ControlMessage::Disconnect { reason_code } => out.put_u16(*reason_code),
         ControlMessage::ProtocolError {
             error_code,
@@ -283,6 +298,18 @@ pub fn decode_control_message(
             Ok(ControlMessage::Disconnect {
                 reason_code: u16::from_be_bytes(bytes),
             })
+        }
+        CONTROL_CHAT => {
+            let mut cursor = Cursor::new(payload);
+            let len = usize::from(cursor.u16()?);
+            if len > MAX_CHAT_MESSAGE_LEN {
+                return Err(ProtocolError::MalformedControlPayload);
+            }
+            let bytes = cursor.take(len)?;
+            let text = std::str::from_utf8(bytes)
+                .map_err(|_| ProtocolError::MalformedControlPayload)?
+                .to_string();
+            Ok(ControlMessage::Chat { text })
         }
         CONTROL_PROTOCOL_ERROR => decode_protocol_error(payload),
         other => Err(ProtocolError::InvalidControlMessageType(other)),

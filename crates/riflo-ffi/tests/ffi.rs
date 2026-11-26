@@ -39,6 +39,14 @@ extern "C" fn on_fps(_user: *mut core::ffi::c_void, _fps: u16) {}
 static CLIPBOARD_LEN: AtomicUsize = AtomicUsize::new(0);
 
 static CLIPBOARD_PNG_LEN: AtomicUsize = AtomicUsize::new(0);
+static CHAT_LEN: AtomicUsize = AtomicUsize::new(0);
+
+unsafe extern "C" fn chat_callback(_user_data: *mut std::ffi::c_void, text: *const std::ffi::c_char) {
+    if !text.is_null() {
+        let len = unsafe { std::ffi::CStr::from_ptr(text) }.to_bytes().len();
+        CHAT_LEN.store(len, Ordering::SeqCst);
+    }
+}
 
 extern "C" fn on_clipboard(_user: *mut core::ffi::c_void, kind: i32, _data: *const u8, len: usize) {
     if kind == 1 {
@@ -256,6 +264,22 @@ fn ffi_host_client_video_and_input_roundtrip() {
         -1,
         "oversized png rejected"
     );
+
+    // sohbet — control stream üzerinden host'a ulaşmalı
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_session_set_chat_callback(host_session, Some(chat_callback), std::ptr::null_mut()) },
+        0
+    );
+    let chat = std::ffi::CString::new("merhaba").expect("cstring");
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_session_send_chat(client_session, chat.as_ptr()) },
+        0
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while CHAT_LEN.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(CHAT_LEN.load(Ordering::SeqCst), "merhaba".len(), "chat must reach host through ffi");
 
     assert_eq!(
         unsafe { riflo_ffi::riflo_session_send_cursor_position(host_session, 1000, 2000) },
