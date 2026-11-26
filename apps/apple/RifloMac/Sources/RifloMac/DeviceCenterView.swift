@@ -99,13 +99,23 @@ struct DeviceCenterView: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
                 SectionLabel("Bu Cihazın Kimliği")
+                Spacer()
                 Circle()
                     .fill(appState.hostEnabled ? RifloTheme.online : RifloTheme.textTertiary)
                     .frame(width: 6, height: 6)
-                Text(appState.hostEnabled ? "Paylaşım açık" : "Paylaşım kapalı")
+                Text("Ekran paylaşımı")
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(appState.hostEnabled ? RifloTheme.online : RifloTheme.textTertiary)
-                Spacer()
+                Toggle("", isOn: Binding(
+                    get: { appState.hostEnabled },
+                    set: { _ in appState.toggleHost() }
+                ))
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .labelsHidden()
+                .tint(RifloTheme.accent)
+                .accessibilityLabel("Ekran paylaşımı")
+                .accessibilityIdentifier("riflo-host-toggle")
             }
 
             HStack(spacing: 10) {
@@ -119,15 +129,6 @@ struct DeviceCenterView: View {
                 CopyButton(text: peerId)
                     .disabled(peerId.isEmpty)
                 Spacer()
-                Toggle("", isOn: Binding(
-                    get: { appState.hostEnabled },
-                    set: { _ in appState.toggleHost() }
-                ))
-                .toggleStyle(.switch)
-                .labelsHidden()
-                .tint(RifloTheme.accent)
-                .accessibilityLabel("Ekran paylaşımı")
-                .accessibilityIdentifier("riflo-host-toggle")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -260,7 +261,7 @@ private struct DevicesPane: View {
                     } else {
                         LazyVStack(spacing: 8) {
                             ForEach(appState.devices) { device in
-                                DeviceCard(device: device, trusted: appState.trustedPeerIds.contains(device.peerId)) {
+                                DeviceCard(device: device) {
                                     appState.connect(to: device) { peerId in
                                         openWindow(id: "session", value: peerId)
                                     }
@@ -446,10 +447,39 @@ private struct PairingActiveContent: View {
     }
 }
 
+/// Güvenilen cihaz satırı önizlemesi — son oturum thumbnail'i, yoksa shield ikonu.
+private struct TrustedPreview: View {
+    @Environment(AppState.self) private var appState
+    let peerId: String
+    @State private var previewImage: NSImage?
+
+    var body: some View {
+        Group {
+            if let previewImage {
+                Image(nsImage: previewImage)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: 58, height: 33)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 6)
+                            .strokeBorder(RifloTheme.hairlineStrong, lineWidth: 1)
+                    }
+            } else {
+                RifloTheme.IconTile(systemName: "checkmark.shield", size: 32, tint: RifloTheme.online)
+            }
+        }
+        .task(id: appState.previewRevision) {
+            previewImage = SessionPreviewStore.image(peerId: peerId)
+        }
+    }
+}
+
 // MARK: - Güvenilen cihazlar
 
 private struct TrustedSection: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -483,48 +513,77 @@ private struct TrustedSection: View {
     }
 
     private func trustedRow(_ peer: TrustedPeer) -> some View {
-        HStack(spacing: 10) {
-            RifloTheme.IconTile(systemName: "checkmark.shield", size: 32, tint: RifloTheme.online)
-            VStack(alignment: .leading, spacing: 1) {
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                TrustedPreview(peerId: peer.id)
                 Text(peer.name.isEmpty ? "İsimsiz cihaz" : peer.name)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(RifloTheme.textPrimary)
                     .lineLimit(1)
-                HStack(spacing: 6) {
-                    Text(String(peer.id.prefix(12)) + "…")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(RifloTheme.textTertiary)
-                    if let lastUsed = peer.lastUsed {
-                        Text("· " + lastUsed.formatted(date: .abbreviated, time: .shortened))
-                            .font(.system(size: 10))
-                            .foregroundStyle(RifloTheme.textTertiary)
-                            .lineLimit(1)
-                    }
-                }
-            }
-            Spacer()
-            if RifloHostHandle.cachedWolMac(peerId: peer.id) != nil {
+                    .truncationMode(.tail)
+                Spacer(minLength: 6)
                 Button {
-                    appState.wakeDevice(peerId: peer.id)
+                    if let device = appState.devices.first(where: { $0.peerId == peer.id }) {
+                        appState.connect(to: device) { peerId in
+                            openWindow(id: "session", value: peerId)
+                        }
+                    } else {
+                        appState.connectRemote(peerId: peer.id) { peerId in
+                            openWindow(id: "session", value: peerId)
+                        }
+                    }
                 } label: {
-                    Image(systemName: "bolt.fill")
-                        .font(.system(size: 10.5))
+                    Text("Bağlan")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .fixedSize()
                 }
-                .buttonStyle(RifloTheme.SecondaryButtonStyle())
-                .help("Wake-on-LAN ile uyandır")
+                .buttonStyle(RifloTheme.PrimaryButtonStyle())
+                .accessibilityIdentifier("riflo-trusted-connect-\(peer.id.prefix(8))")
             }
-            Button {
-                appState.revokeTrustedPeer(peer.id)
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10.5, weight: .medium))
+
+            HStack(spacing: 6) {
+                Text(String(peer.id.prefix(12)) + "…")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(RifloTheme.textTertiary)
+                    .lineLimit(1)
+                    .fixedSize()
+                if let lastUsed = peer.lastUsed {
+                    Text("· " + lastUsed.formatted(.relative(presentation: .named)))
+                        .font(.system(size: 10))
+                        .foregroundStyle(RifloTheme.textTertiary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: 4)
+                if RifloHostHandle.cachedWolMac(peerId: peer.id) != nil {
+                    Button {
+                        appState.wakeDevice(peerId: peer.id)
+                    } label: {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(RifloTheme.warning)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Wake-on-LAN ile uyandır")
+                }
+                Button {
+                    appState.revokeTrustedPeer(peer.id)
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(RifloTheme.textTertiary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Erişimi kaldır")
+                .accessibilityIdentifier("riflo-revoke-\(peer.id.prefix(8))")
             }
-            .buttonStyle(RifloTheme.SecondaryButtonStyle())
-            .help("Erişimi kaldır")
-            .accessibilityIdentifier("riflo-revoke-\(peer.id.prefix(8))")
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.vertical, 10)
         .rifloCard()
     }
 }
@@ -610,7 +669,6 @@ private struct SettingsToggleRow: View {
 private struct DeviceCard: View {
     @Environment(AppState.self) private var appState
     let device: DiscoveredDevice
-    let trusted: Bool
     let onConnect: () -> Void
     let onPair: (String, @MainActor @escaping (Bool) -> Void) -> Void
 
@@ -620,6 +678,10 @@ private struct DeviceCard: View {
     @State private var pairing = false
     @State private var pinRejected = false
     @State private var previewImage: NSImage?
+
+    private var trusted: Bool {
+        appState.trustedPeerIds.contains(device.peerId)
+    }
 
     var body: some View {
         HStack(spacing: 10) {

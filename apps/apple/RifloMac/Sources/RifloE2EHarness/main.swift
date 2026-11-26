@@ -166,6 +166,8 @@ func advertiseOnlyMain() {
     setenv("RIFLO_IDENTITY_MEMORY", "1", 1)
     do {
         let host = try RifloHostHandle()
+        // pairing response'u bu ismi taşır — client trust kaydında görünür
+        try host.setDeviceName("riflo-e2e-adv")
         try host.advertise(deviceName: "riflo-e2e-adv")
         // XCUITest cross-device oturumu için pairing açık — PIN dosyaya yazılır,
         // test runner okuyup uygulamaya launch argument olarak geçer

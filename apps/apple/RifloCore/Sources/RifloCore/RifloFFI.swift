@@ -170,7 +170,10 @@ public final class RifloHostHandle: @unchecked Sendable {
             riflo_host_trusted_peers(handle, ptr.baseAddress, ptr.count)
         }
         guard written >= 0 else { return [] }
-        return String(cString: buffer).split(separator: "\n").map(String.init)
+        // FFI satırları "hex\tname\tpaired\tlastused" formatında — id yalnızca ilk alan
+        return String(cString: buffer).split(separator: "\n").map { line in
+            String(line.split(separator: "\t").first ?? "")
+        }
     }
 
     public var trustedPeers: [TrustedPeer] {
@@ -366,7 +369,10 @@ public final class RifloClientHandle: @unchecked Sendable {
             riflo_client_trusted_peers(handle, ptr.baseAddress, ptr.count)
         }
         guard written >= 0 else { return [] }
-        return String(cString: buffer).split(separator: "\n").map(String.init)
+        // FFI satırları "hex\tname\tpaired\tlastused" formatında — id yalnızca ilk alan
+        return String(cString: buffer).split(separator: "\n").map { line in
+            String(line.split(separator: "\t").first ?? "")
+        }
     }
 
     public var trustedPeers: [TrustedPeer] {

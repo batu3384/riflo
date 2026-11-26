@@ -131,20 +131,22 @@ final class AppState {
         }
     }
 
-    /// Bu Mac'e bağlanabilen trusted client'lar — keychain-backed store'dan okunur.
-    /// Host kapalıyken de görüntülenebilmesi için host handle yoksa liste boş döner
-    /// (host trust kayıtları yalnızca host başlatıldığında yüklenir).
+    /// Bizim güvendiğimiz host'lar — client store'dan okunur. Eşleştirme karşılıklıdır
+    /// ama yönler ayrı store'larda tutulur: bu liste "bağlanabileceğim cihazlar"dır,
+    /// host store'daki liste ise "bu Mac'e bağlanabilen client'lardır" (ayrı erişim yüzeyi).
+    /// Client handle her zaman var olduğundan host kapalıyken de liste doğru görünür.
     func refreshTrustedPeers() {
-        guard let host else { return }
-        trustedPeerIds = Set(host.handleTrustedPeerIds)
-        trustedPeers = host.handleTrustedPeers
+        guard let clientHandle else { return }
+        trustedPeerIds = Set(clientHandle.trustedPeerIds)
+        trustedPeers = clientHandle.trustedPeers
     }
 
     func revokeTrustedPeer(_ peerId: String) {
-        guard let host else { return }
+        guard let clientHandle else { return }
         do {
-            try host.revokePeer(peerId)
+            try clientHandle.revokePeer(peerId)
             trustedPeerIds.remove(peerId)
+            trustedPeers.removeAll { $0.id == peerId }
         } catch {
             hostError = "Peer silinemedi: \(error.localizedDescription)"
         }
@@ -268,6 +270,7 @@ final class AppState {
                 self.pairingInProgress = false
                 if paired {
                     self.trustedPeerIds.insert(device.peerId)
+                    self.refreshTrustedPeers()
                     completion(true)
                 } else {
                     self.hostError = "Eşleştirme reddedildi: \(pairError?.localizedDescription ?? "bilinmeyen")"
