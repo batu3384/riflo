@@ -25,9 +25,19 @@ final class BonjourDiscovery: @unchecked Sendable {
     private var browser: NWBrowser?
     private var services: [String: Service] = [:]
     private var timer: DispatchSourceTimer?
+    private var pathMonitor: NWPathMonitor?
     private var onEvent: @Sendable (DiscoveryEvent) -> Void = { _ in }
 
     func start(onEvent: @escaping @Sendable (DiscoveryEvent) -> Void) {
+        // ağ değişimi (Wi-Fi↔Ethernet, VPN, uyanma): tarayıcıyı sıfırdan kur,
+        // yoksa eski arayüzden gelen bayat kayıtlar cihazları yanlış gösterir
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            self?.queue.async { [weak self] in self?.restartBrowser() }
+        }
+        monitor.start(queue: queue)
+        pathMonitor = monitor
         queue.async { [self] in
             self.onEvent = onEvent
             startBrowser()
@@ -46,6 +56,12 @@ final class BonjourDiscovery: @unchecked Sendable {
             timer?.cancel()
             timer = nil
         }
+    }
+
+    private func restartBrowser() {
+        browser?.cancel()
+        browser = nil
+        startBrowser()
     }
 
     private func startBrowser() {

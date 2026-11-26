@@ -47,6 +47,7 @@ struct MainWindow: View {
                     directory: model.directory,
                     banner: model.host.running ? nil : AnyView(SharingPrompt(host: model.host))
                 ) { session in
+                    // aynı değerle çağrılan openWindow mevcut pencereyi öne getirir (ikinci pencere açılmaz)
                     openWindow(id: "session", value: session.id)
                 }
                 .navigationTitle("")

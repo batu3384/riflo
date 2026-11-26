@@ -45,3 +45,17 @@
 - iOS TestFlight: `scripts/testflight-ios.sh` (yalnızca .ipa → `dist/ios/Riflo.ipa`), `scripts/testflight-ios.sh upload` (App Store Connect'e yükler). Build numarası zaman damgası.
 - Xcode arayüzü betikleri kısıtlı PATH ile çalıştırır; `Support/build-rust.sh` `~/.cargo/bin`'i kendisi ekler. GUI ortamını taklit: `env -i HOME="$HOME" PATH=/usr/bin:/bin xcodebuild …`
 - Uzaktan eşleşme testi: `.build/debug/Riflo -uitest-remotepair` (harness'la yalnızca kimlik + kodla, IP'siz/relay yolu).
+
+## Devam eden çalışma (onaylı plan, 2026-11-26)
+
+Kullanıcı onaylı öncelik sırası (rapor: Windows hem kontrol edilen hem kontrol eden olacak, kişisel kullanım, "mühendislik harikası" kalite beklentisi):
+
+1. **Windows uygulaması (BÜYÜK İŞ, başlanmadı)**: tray uygulaması — host (kontrol edilen) + client (kontrol eden). Kod+QR gösterimi, eşleştirme, `riflo-host-win` crate'i derleniyor ama hiç çalıştırılmadı. Windows makine yok; önce Rust tarafında scaffold + `cargo check --target x86_64-pc-windows-msvc` ile doğrula. UI için öneri: `tray-icon` crate + küçük native pencere ya da basit bir konsol/web UI. Windows servisi (kilit ekranı/UAC) ayrı faz — SendInput güvenli masaüstüne ulaşamaz, Ctrl+Alt+Del butonu servis olmadan beklenti yaratmamalı.
+2. ~~Platformdan bağımsız metinler~~ ✅ yapıldı (commit bekliyor)
+3. ~~M1 çift pencere, M3 unut onayı, i2 ⋯ düğmesi~~ ✅ yapıldı (commit bekliyor)
+4. ~~M5 ağ değişimi tarayıcı tazeleme~~ ✅, ~~i3 44pt dokunma hedefleri~~ ✅, ~~i4 tutamaç ipucu~~ ✅ (commit bekliyor)
+5. **YAPILMADI**: i1 işaretçi modu varsayılanı ayarlara (iOS Ayarlar'da dokunmatik/trackpad seçimi), i5 klavye açıkken görüntü kaydırma, M2 host'ta ikinci bağlantı reddedilince bilgilendirme
+
+Commit bekleyen Apple değişiklikleri: PairingSheet/LibraryView metinleri, DeviceCard ⋯ menüsü + unut onayı (LibraryView), BonjourDiscovery restartBrowser+NWPathMonitor, SessionScreen+iOS 44pt+hint+AppStorage, MainWindow openWindow yorumu.
+
+Doğrulama standardı: iOS build + swift test + mümkünse simülatör e2e. Sonra: commit → package-macos-app.sh → testflight-ios.sh upload. Kullanıcı Türkçe, terse cevap ister.

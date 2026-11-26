@@ -80,6 +80,18 @@ public struct LibraryView: View {
             .scrollIndicators(.hidden)
         }
         .preferredColorScheme(.dark)
+        .alert("Cihaz unutulsun mu?", isPresented: Binding(
+            get: { forgetting != nil },
+            set: { if !$0 { forgetting = nil } }
+        )) {
+            Button("Vazgeç", role: .cancel) { forgetting = nil }
+            Button("Unut", role: .destructive) {
+                if let device = forgetting { directory.forget(device) }
+                forgetting = nil
+            }
+        } message: {
+            Text("\(forgetting?.displayName ?? "") ile eşleşme kaldırılır. Tekrar bağlanmak için karşı cihazda yeni bir eşleştirme kodu gerekir.")
+        }
         .sheet(item: $pairing) { device in
             PairingSheet(directory: directory, device: device) { paired in
                 pairing = nil
@@ -185,9 +197,7 @@ public struct LibraryView: View {
             } else {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
                     ForEach(paired) { device in
-                        DeviceCard(device: device, session: directory.sessions[device.id], compact: compact) {
-                            open(device)
-                        }
+                        DeviceCard(device: device, session: directory.sessions[device.id], compact: compact, action: { open(device) }, cardMenu: { menu(for: device) })
                         .contextMenu { menu(for: device) }
                     }
                 }
@@ -224,7 +234,13 @@ public struct LibraryView: View {
             Button("Uyandır", systemImage: "power") { directory.wake(device) }
         }
         Divider()
-        Button("Cihazı unut", systemImage: "trash", role: .destructive) { directory.forget(device) }
+        Button("Cihazı unut", systemImage: "trash", role: .destructive) { forgetting = device }
+    }
+
+    @State private var forgetting: Device?
+
+    private var forgetAlert: some View {
+        EmptyView()
     }
 
     private func open(_ device: Device) {
@@ -238,11 +254,12 @@ public struct LibraryView: View {
 
 // MARK: - Kart
 
-struct DeviceCard: View {
+struct DeviceCard<CardMenu: View>: View {
     let device: Device
     let session: RemoteSession?
     var compact = false
     let action: () -> Void
+    @ViewBuilder let cardMenu: CardMenu
     @State private var hovering = false
 
     var body: some View {
@@ -283,10 +300,22 @@ struct DeviceCard: View {
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 0)
+                        Menu {
+                            cardMenu
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.callout.weight(.bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 44)
+                                .glassEffect(.regular.interactive(), in: .circle)
+                        }
+                        .menuIndicator(.hidden)
+                        .accessibilityLabel("Cihaz eylemleri")
+                        .accessibilityIdentifier("device-menu-\(device.id)")
                         Image(systemName: "play.fill")
                             .font(.callout.weight(.bold))
                             .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
+                            .frame(width: 44, height: 44)
                             .glassEffect(.regular.tint(Riflo.accent.opacity(0.75)).interactive(), in: .circle)
                             .opacity(hovering || compact ? 1 : 0)
                             .scaleEffect(hovering || compact ? 1 : 0.7)
@@ -330,7 +359,7 @@ private struct NearbyPill: View {
                     .background(Riflo.brand.opacity(0.25), in: Circle())
                 VStack(alignment: .leading, spacing: 2) {
                     Text(device.displayName).font(.headline).lineLimit(1)
-                    Text(device.platform.label + " · yerel ağ").font(.caption).foregroundStyle(.secondary)
+                    Text(device.platform.label + " · yerel ağ").font(.caption).foregroundStyle(.secondary).lineLimit(2).minimumScaleFactor(0.8)
                 }
                 Text("Eşleş")
                     .font(.callout.weight(.semibold))
@@ -455,15 +484,15 @@ private struct EmptyLibrary: View {
 
     private var hint: String {
         #if os(iOS)
-        "Mac'te Riflo'yu açıp \"Uzaktan erişimi aç\"a basın; aynı Wi-Fi'deyse burada belirir. iPhone kontrol eden taraftır — Mac'in listesinde iPhone görünmez."
+        "Kontrol etmek istediğiniz bilgisayarda Riflo'yu açıp uzaktan erişimi etkinleştirin; aynı Wi-Fi'deyse burada belirir. iPhone kontrol eden taraftır — karşı cihazın listesinde iPhone görünmez."
         #else
-        "Kontrol etmek istediğiniz diğer Mac'te Riflo'yu açıp uzaktan erişimi etkinleştirin. Aynı ağdaysa burada kendiliğinden belirir."
+        "Kontrol etmek istediğiniz bilgisayarda Riflo'yu açıp uzaktan erişimi etkinleştirin. Aynı ağdaysa burada kendiliğinden belirir."
         #endif
     }
 
     @ViewBuilder private var steps: some View {
-        Step(number: 1, symbol: "macmini", text: "Mac'te Riflo › \"Uzaktan erişimi aç\"")
-        Step(number: 2, symbol: "qrcode", text: "\"Yeni cihaz ekle\" ile kodu gösterin")
+        Step(number: 1, symbol: "desktopcomputer", text: "Bilgisayarda Riflo › Uzaktan erişimi açın")
+        Step(number: 2, symbol: "qrcode", text: "Eşleştirme kodunu gösterin")
         Step(number: 3, symbol: "hand.tap", text: "Burada cihaza dokunup kodu girin")
     }
 

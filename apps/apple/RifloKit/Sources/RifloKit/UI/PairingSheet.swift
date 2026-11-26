@@ -23,7 +23,7 @@ struct PairingSheet: View {
                 Text("\(device.displayName) ile eşleş")
                     .font(.title2.weight(.semibold))
                     .multilineTextAlignment(.center)
-                Text("O cihazda Riflo › Bu Mac › Yeni cihaz ekle'de görünen 6 haneli kodu girin.")
+                Text("O cihazda Riflo'da görünen 6 haneli eşleştirme kodunu girin.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -182,7 +182,7 @@ struct ConnectByIdSheet: View {
             Button {
                 scanning = true
             } label: {
-                Label("Mac ekranındaki QR kodu tara", systemImage: "qrcode.viewfinder")
+                Label("Karşı cihazın ekranındaki QR kodu tara", systemImage: "qrcode.viewfinder")
                     .font(.headline)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
@@ -192,7 +192,7 @@ struct ConnectByIdSheet: View {
             .accessibilityIdentifier("riflo-remote-scan")
             Text("ya da kimlikle").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
             #endif
-            Text("Karşı Mac'te Riflo › Bu Mac'te görünen cihaz kimliğini yapıştırın. İlk bağlantıda orada \"Eşleştirme kodu göster\"e basıp kodu da girin; sonraki bağlantılarda kod gerekmez.")
+            Text("Karşı bilgisayarda Riflo'da görünen cihaz kimliğini yapıştırın. İlk bağlantıda oradaki eşleştirme kodunu da girin; sonraki bağlantılarda kod gerekmez.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

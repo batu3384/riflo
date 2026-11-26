@@ -11,6 +11,7 @@ public struct SessionScreen: View {
     let onClose: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @State private var controlsOpen = true
+    @AppStorage("riflo.controlsHintShown") private var controlsHintShown = false
     @State private var keyboard = false
     @State private var importing = false
     @State private var typing = false
@@ -64,6 +65,12 @@ public struct SessionScreen: View {
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { result in
             if case .success(let url) = result { session.sendFile(url: url) }
         }
+        .onAppear {
+            if !controlsHintShown {
+                controlsHintShown = true
+                hint = "Tutamaç: kontrolleri açıp kapatır"
+            }
+        }
         .task(id: controlsOpen) {
             // açık kontroller görüntüyü kapatmasın: birkaç saniye sonra tutamağa döner
             guard controlsOpen else { return }
@@ -100,7 +107,7 @@ public struct SessionScreen: View {
                             .accessibilityIdentifier("riflo-send-file-button")
                         ShortcutsMenu(session: session) { typing = true }
                             .font(.body)
-                            .frame(width: 40, height: 40)
+                            .frame(width: 44, height: 44)
                             .glassEffect(.regular.interactive(), in: .circle)
                         round("arrow.down.right.and.arrow.up.left", label: "Ekrana sığdır") { zoomReset += 1 }
                         round(preferences.directTouch ? "hand.tap" : "rectangle.and.hand.point.up.left",
@@ -112,7 +119,7 @@ public struct SessionScreen: View {
                         .accessibilityIdentifier("riflo-pointer-mode")
                         SessionOptionsMenu(session: session)
                             .font(.body)
-                            .frame(width: 40, height: 40)
+                            .frame(width: 44, height: 44)
                             .glassEffect(.regular.interactive(), in: .circle)
                         round("xmark", label: "Bağlantıyı kes", tint: Riflo.danger, action: onClose)
                             .accessibilityIdentifier("riflo-disconnect-button")
@@ -130,7 +137,7 @@ public struct SessionScreen: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.body.weight(.medium))
-                .frame(width: 40, height: 40)
+                .frame(width: 44, height: 44)
                 .foregroundStyle(active ? Riflo.accent : (tint ?? .primary))
         }
         .buttonStyle(.plain)
