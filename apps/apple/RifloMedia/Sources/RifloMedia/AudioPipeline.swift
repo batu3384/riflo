@@ -145,6 +145,14 @@ public final class AudioPlaybackEngine: @unchecked Sendable {
     private var muted = false
     private let lock = NSLock()
     private var scheduledAhead: TimeInterval = 0
+    /// Çalınmayı bekleyen örnek sayısı (kanal başına).
+    private var queuedFrames = 0
+    private var playing = false
+    /// Ağ titreşimini emmek için çalmaya başlamadan önce ~60 ms biriktirilir; tampon
+    /// boşalırsa yeniden biriktirilir (boşluk "tık" sesi yerine kısa sessizlik olur).
+    private let prebufferFrames = Int(rifloAudioSampleRate * 0.06)
+    /// ~250 ms'den fazla birikirse yeni paketler atılır: ses görüntünün gerisinde kalmaz.
+    private let maxQueuedFrames = Int(rifloAudioSampleRate * 0.25)
 
     public init() {
         format = AVAudioFormat(
@@ -164,8 +172,9 @@ public final class AudioPlaybackEngine: @unchecked Sendable {
         do {
             try engine.start()
             player.volume = muted ? 0 : 1
-            player.play()
             started = true
+            playing = false
+            queuedFrames = 0
         } catch {}
     }
 
@@ -178,11 +187,13 @@ public final class AudioPlaybackEngine: @unchecked Sendable {
 
     public func enqueuePcm(_ samples: [Int16]) {
         guard let format else { return }
-        lock.lock()
-        let isStarted = started
-        lock.unlock()
-        guard isStarted else { return }
         let frameCount = samples.count / rifloAudioChannels
+        lock.lock()
+        guard started, queuedFrames + frameCount <= maxQueuedFrames else {
+            lock.unlock()
+            return
+        }
+        lock.unlock()
         guard frameCount > 0,
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frameCount))
         else { return }
@@ -193,7 +204,21 @@ public final class AudioPlaybackEngine: @unchecked Sendable {
                 channels[channel][frame] = Float(samples[frame * rifloAudioChannels + channel]) / 32768.0
             }
         }
-        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in }
+        player.scheduleBuffer(buffer, completionCallbackType: .dataConsumed) { [weak self] _ in
+            guard let self else { return }
+            self.lock.lock()
+            self.queuedFrames = max(0, self.queuedFrames - frameCount)
+            let underrun = self.queuedFrames == 0 && self.playing
+            if underrun { self.playing = false }
+            self.lock.unlock()
+            if underrun { self.player.pause() }
+        }
+        lock.lock()
+        queuedFrames += frameCount
+        let startNow = !playing && queuedFrames >= prebufferFrames
+        if startNow { playing = true }
+        lock.unlock()
+        if startNow { player.play() }
     }
 
     public func stop() {
@@ -203,5 +228,7 @@ public final class AudioPlaybackEngine: @unchecked Sendable {
         player.stop()
         engine.stop()
         started = false
+        playing = false
+        queuedFrames = 0
     }
 }

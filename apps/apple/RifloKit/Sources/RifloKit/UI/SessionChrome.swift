@@ -66,6 +66,7 @@ struct SessionStatusOverlay: View {
 /// Canlı ölçüm etiketi: "60 fps · 12 ms". Renk gecikmeye göre değişir.
 struct SessionStatsLabel: View {
     let session: RemoteSession
+    // izleme modu görünür olsun: kullanıcı neden tıklamaların gitmediğini anlamalı
 
     private var color: Color {
         guard let rtt = session.stats.rttMs else { return .secondary }
@@ -74,6 +75,9 @@ struct SessionStatsLabel: View {
 
     var body: some View {
         HStack(spacing: 6) {
+            if session.viewOnly {
+                Image(systemName: "eye").font(.caption2.weight(.bold)).foregroundStyle(Riflo.warning)
+            }
             Circle().fill(color).frame(width: 7, height: 7)
             Text(text)
                 .font(.caption.monospacedDigit())
@@ -199,6 +203,7 @@ struct SessionOptionsMenu: View {
                 }
             }
             Toggle("Sesi kapat", isOn: $session.audioMuted)
+            Toggle("Yalnızca izle (kontrol etme)", isOn: $session.viewOnly)
         } label: {
             Image(systemName: "slider.horizontal.3")
         }

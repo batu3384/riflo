@@ -317,6 +317,8 @@ public final class RemoteSession: Identifiable {
     }
 
     public nonisolated func send(_ events: [InputEvent]) {
+        // yalnızca izle: karşı tarafa hiçbir girdi gitmez (sunum, destek izleme)
+        guard !viewOnlyFlag.value else { return }
         let box = box
         let mailbox = moveMailbox
         for event in events {
@@ -339,6 +341,12 @@ public final class RemoteSession: Identifiable {
     }
 
     private nonisolated let moveMailbox = MoveMailbox()
+    private nonisolated let viewOnlyFlag = AtomicFlag()
+
+    /// Yalnızca izle modu — girdi gönderilmez.
+    public var viewOnly = false {
+        didSet { viewOnlyFlag.value = viewOnly }
+    }
 
     private func post(_ work: @escaping @Sendable (RifloSession) -> Void) {
         let box = box
@@ -556,6 +564,15 @@ final class MoveMailbox: @unchecked Sendable {
         let event = pending
         pending = nil
         return event
+    }
+}
+
+final class AtomicFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored = false
+    var value: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return stored }
+        set { lock.lock(); stored = newValue; lock.unlock() }
     }
 }
 

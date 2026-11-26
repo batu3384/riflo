@@ -69,6 +69,8 @@ pub enum InputMessage {
         button: MouseButton,
         action: KeyAction,
     },
+    /// Birim: satırın 1/10'u (≈1 pt). İstemciler piksel deltasını doğrudan, fare
+    /// tekerleğini ×10 gönderir; host'lar piksel hassasiyetinde uygular.
     Scroll {
         dx: i16,
         dy: i16,
@@ -104,11 +106,24 @@ impl InputMessage {
     }
 }
 
+/// Unicode metin tuşu: `UNICODE_KEY_FLAG | kod noktası`. HID konumu yerine karakterin
+/// kendisi taşınır; host düzenden bağımsız olarak doğrudan karakteri basar (Türkçe
+/// ı/ş/ğ, @ { } gibi düzene göre farklı yerdeki semboller).
+pub const UNICODE_KEY_FLAG: u32 = 0x8000_0000;
+
+/// Geçerli HID kullanım kimliği ya da geçerli Unicode skaler değer taşıyan metin tuşu.
+pub fn is_valid_key_usage(usage_id: u32) -> bool {
+    if usage_id & UNICODE_KEY_FLAG != 0 {
+        return char::from_u32(usage_id & !UNICODE_KEY_FLAG).is_some_and(|c| !c.is_control());
+    }
+    usage_id <= 0xff_ff
+}
+
 pub fn encode_input_payload(message: &InputMessage) -> Result<Vec<u8>, ProtocolError> {
     let mut out = Vec::new();
     match message {
         InputMessage::Key { usage_id, action } => {
-            if *usage_id > 0xff_ff {
+            if !is_valid_key_usage(*usage_id) {
                 return Err(ProtocolError::MalformedInputPayload);
             }
             out.put_u32(*usage_id);
@@ -174,7 +189,7 @@ pub fn decode_input_message(
                 return Err(ProtocolError::MalformedInputPayload);
             }
             let usage_id = u32::from_be_bytes([payload[0], payload[1], payload[2], payload[3]]);
-            if usage_id > 0xff_ff {
+            if !is_valid_key_usage(usage_id) {
                 return Err(ProtocolError::MalformedInputPayload);
             }
             let action = match payload[4] {
@@ -371,5 +386,20 @@ mod tests {
         assert!(decode_input_message(INPUT_MOUSE_BUTTON, &[9, 0]).is_err());
         assert!(decode_input_message(CURSOR_SHAPE_REF, &[0; 4]).is_err());
         assert!(decode_input_message(0x77, &[]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod unicode_key_tests {
+    use super::*;
+
+    #[test]
+    fn unicode_text_key_roundtrips_and_rejects_garbage() {
+        let message = InputMessage::Key { usage_id: UNICODE_KEY_FLAG | 'ş' as u32, action: KeyAction::Down };
+        let payload = encode_input_payload(&message).expect("geçerli metin tuşu");
+        assert_eq!(decode_input_message(INPUT_KEY, &payload).expect("çözülmeli"), message);
+        assert!(!is_valid_key_usage(UNICODE_KEY_FLAG | 0xD800), "eşleniksiz vekil reddedilmeli");
+        assert!(!is_valid_key_usage(UNICODE_KEY_FLAG | 0x07), "kontrol karakteri reddedilmeli");
+        assert!(!is_valid_key_usage(0x1_0000), "HID aralığı dışı reddedilmeli");
     }
 }

@@ -7,12 +7,17 @@ import RifloCore
         events.compactMap { if case .key(let usage, let down) = $0 { return "\(usage)\(down ? "+" : "-")" } else { return nil } }
     }
 
-    @Test func uppercaseWrapsShift() {
-        #expect(keys(KeyText.events(for: "A")) == ["225+", "4+", "4-", "225-"])
+    private func u(_ c: Character) -> String { "\(0x8000_0000 | c.unicodeScalars.first!.value)" }
+
+    @Test func printableCharactersTravelAsUnicode() {
+        #expect(keys(KeyText.events(for: "A")) == [u("A") + "+", u("A") + "-"])
+        #expect(keys(KeyText.events(for: "şğ")) == [u("ş") + "+", u("ş") + "-", u("ğ") + "+", u("ğ") + "-"])
+        #expect(keys(KeyText.events(for: "@")) == [u("@") + "+", u("@") + "-"])
     }
 
-    @Test func textAndEnter() {
-        #expect(keys(KeyText.events(for: "a1\n")) == ["4+", "4-", "30+", "30-", "40+", "40-"])
+    @Test func controlKeysStayPositional() {
+        #expect(keys(KeyText.events(for: " \n\t")) == ["44+", "44-", "40+", "40-", "43+", "43-"])
+        #expect(KeyText.unicodeUsage(for: Character(Unicode.Scalar(0xF700)!)) == nil, "ok tuşu karakteri Unicode gitmemeli")
     }
 
     @Test func shortcutReleasesModifiersInReverse() {

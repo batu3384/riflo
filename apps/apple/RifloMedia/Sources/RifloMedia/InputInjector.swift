@@ -66,8 +66,24 @@ public final class InputInjector: @unchecked Sendable {
         }
     }
 
+    /// riflo_protocol::UNICODE_KEY_FLAG — kod noktası taşıyan metin tuşu.
+    public static let unicodeKeyFlag: UInt32 = 0x8000_0000
+
     public func injectKey(hidUsage: UInt32, down: Bool) throws {
         try Self.throwIfLocked()
+        if hidUsage & Self.unicodeKeyFlag != 0 {
+            // karakter, bu Mac'in klavye düzeninden bağımsız basılır (ı ş ğ @ { } …)
+            guard down, let scalar = Unicode.Scalar(hidUsage & ~Self.unicodeKeyFlag) else { return }
+            var units = Array(String(Character(scalar)).utf16)
+            for keyDown in [true, false] {
+                guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: keyDown) else {
+                    throw InputInjectionError.eventCreationFailed
+                }
+                event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
+                event.post(tap: .cgSessionEventTap)
+            }
+            return
+        }
         guard let macKeyCode = macVirtualKeyCode(forHIDUsage: hidUsage) else { return }
         stateLock.lock()
         if let flag = Self.modifierFlag(forHIDUsage: hidUsage) {
@@ -182,7 +198,8 @@ public final class InputInjector: @unchecked Sendable {
 
     public func injectScroll(dx: Int16, dy: Int16) throws {
         try Self.throwIfLocked()
-        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2, wheel1: Int32(dy), wheel2: Int32(dx), wheel3: 0) else {
+        // protokol birimi: satırın 1/10'u (≈1 pt) — piksel kaydırması trackpad gibi akıcı
+        guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(dy), wheel2: Int32(dx), wheel3: 0) else {
             throw InputInjectionError.eventCreationFailed
         }
         event.post(tap: .cgSessionEventTap)

@@ -44,9 +44,14 @@ final class RifloIOSAppUITests: XCTestCase {
         XCTAssertTrue(sessionSurface.waitForExistence(timeout: 20), "oturum ekranı açılmadı — pairing/connect başarısız")
 
         // 4) cross-device video — harness sentetik akışı decode edilip render edilmeli
-        openControls(app)
+        // gösterge kontrollerin içinde; kontroller 5 sn'de kapanır — açarak bekle
         let frameIndicator = app.staticTexts["riflo-video-frames"]
-        XCTAssertTrue(frameIndicator.waitForExistence(timeout: 20), "video karesi decode edilmedi — cross-device video akışı çalışmıyor")
+        var videoSeen = false
+        for _ in 0..<10 where !videoSeen {
+            openControls(app)
+            videoSeen = frameIndicator.waitForExistence(timeout: 2)
+        }
+        XCTAssertTrue(videoSeen, "video karesi decode edilmedi — cross-device video akışı çalışmıyor")
 
         // 5) cross-device dosya transferi — harness oturum açılıştan 3s sonra
         // test dosyasını teklif eder; alert kabul edilince progress badge'i görünmeli.
@@ -103,7 +108,7 @@ final class RifloIOSAppUITests: XCTestCase {
         XCTAssertTrue(cursor.waitForExistence(timeout: 8), "host imleci render edilmedi — cross-device cursor çalışmıyor")
 
         // 10) yazılım klavyesi — toggle açılıp yazılan karakter host'a HID key
-        // event'i olarak ulaşmalı ('a' = usage 0x04). EN SONDA: klavye açıkken
+        // event'i olarak ulaşmalı ('a' = Unicode metin tuşu 0x80000061). EN SONDA: klavye açıkken
         // diğer assertion'lar etkilenmesin
         try? "".write(toFile: "/tmp/riflo-host-input.log", atomically: true, encoding: .utf8)
         openControls(app)
@@ -114,10 +119,10 @@ final class RifloIOSAppUITests: XCTestCase {
         var keyLog = ""
         while Date() < keyDeadline {
             keyLog = (try? String(contentsOfFile: "/tmp/riflo-host-input.log", encoding: .utf8)) ?? ""
-            if keyLog.contains("key(usageId: 4, down: true") { break }
+            if keyLog.contains("key(usageId: 2147483745, down: true") { break }
             Thread.sleep(forTimeInterval: 0.4)
         }
-        XCTAssertTrue(keyLog.contains("key(usageId: 4, down: true"), "yazılım klavyesi host'a ulaşmadı — key event yok: \(keyLog)")
+        XCTAssertTrue(keyLog.contains("key(usageId: 2147483745, down: true"), "yazılım klavyesi host'a ulaşmadı — key event yok: \(keyLog)")
 
     }
 

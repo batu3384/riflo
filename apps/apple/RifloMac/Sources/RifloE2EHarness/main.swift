@@ -382,14 +382,11 @@ func streamSyntheticVideo(session: RifloSession) {
     }
     // ses akışı paralel thread'de — 20ms stereo frame'ler (1920 sample interleaved)
     Thread.detachNewThread {
-        var phase: Int16 = 0
+        // sessiz çerçeve: test yalnızca ses karelerinin ulaştığını doğrular. Eskiden
+        // tam genlikli taşan testere dalgası gönderiliyordu — test sırasında bağlanan
+        // istemci hoparlörden yüksek, sert bir cızırtı çalıyordu.
+        let pcm = [Int16](repeating: 0, count: 1920)
         while true {
-            var pcm = [Int16](repeating: 0, count: 1920)
-            for i in 0..<960 {
-                pcm[i * 2] = phase
-                pcm[i * 2 + 1] = phase
-                phase &+= 100
-            }
             try? session.sendAudioPcm(pcm)
             usleep(20_000)
         }
@@ -674,7 +671,7 @@ if let clientSession = clientBox.session {
 }
 do { try hostSession.sendCursorPosition(x: 1000, y: 2000) } catch { print("cursor-hata: \(error)") }
 do { try hostSession.sendClipboardText("riflo-e2e-pano-host") } catch { print("hostclip-hata: \(error)") }
-do { try hostSession.sendAudioPcm([Int16](repeating: 1000, count: 1920)) } catch { print("audio-hata: \(error)") }
+do { try hostSession.sendAudioPcm([Int16](repeating: 0, count: 1920)) } catch { print("audio-hata: \(error)") }
 
 // marshalling için bekle
 usleep(800_000)

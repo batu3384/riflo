@@ -53,9 +53,31 @@ enum KeyText {
         }
     }
 
+    /// riflo_protocol::UNICODE_KEY_FLAG — karakterin kendisini taşıyan metin tuşu.
+    static let unicodeFlag: UInt32 = 0x8000_0000
+
+    /// Klavye düzeninden bağımsız gönderilmesi gereken yazdırılabilir karakter mi?
+    /// Enter/Tab/Boşluk ve kontrol/özel tuş karakterleri hariç.
+    static func unicodeUsage(for char: Character) -> UInt32? {
+        guard char != " ", char != "\n", char != "\r", char != "\t",
+              char.unicodeScalars.count == 1, let scalar = char.unicodeScalars.first,
+              !CharacterSet.controlCharacters.contains(scalar),
+              !(0xF700...0xF8FF).contains(scalar.value) else { return nil }
+        return unicodeFlag | scalar.value
+    }
+
+    /// Metni tuş olaylarına çevirir. Yazdırılabilir karakterler Unicode metin tuşu
+    /// olarak gider: karşı tarafın klavye düzeni ne olursa olsun aynı karakter çıkar
+    /// (eskiden US konumu gönderiliyordu; Türkçe düzenli Mac'te @ yerine ' çıkıyor,
+    /// ı ş ğ ü ö ç hiç gönderilemiyordu).
     static func events(for text: String) -> [InputEvent] {
         var events: [InputEvent] = []
         for char in text {
+            if let usage = unicodeUsage(for: char) {
+                events.append(.key(usageId: usage, down: true))
+                events.append(.key(usageId: usage, down: false))
+                continue
+            }
             guard let (usage, shift) = hidUsage(for: char == "\r" ? "\n" : char) else { continue }
             if shift { events.append(.key(usageId: 0xE1, down: true)) }
             events.append(.key(usageId: usage, down: true))

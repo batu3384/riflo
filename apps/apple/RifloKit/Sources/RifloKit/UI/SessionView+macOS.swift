@@ -252,11 +252,10 @@ final class RemoteInputView: NSView {
     override func otherMouseUp(with event: NSEvent) { session?.send(.mouseButton(button: 2, down: false)) }
 
     override func scrollWheel(with event: NSEvent) {
-        // Trackpad piksel deltası üretir; protokol satır bekler. Eskiden her piksel
-        // bir satır sayıldığı için uzak tarafta sayfa uçup gidiyordu.
-        let divisor: CGFloat = event.hasPreciseScrollingDeltas ? 10 : 1
-        scrollRemainder.x += event.scrollingDeltaX / divisor
-        scrollRemainder.y += event.scrollingDeltaY / divisor
+        // protokol birimi satırın 1/10'u ≈ 1 pt: trackpad pikselleri doğrudan, tekerlek ×10
+        let scale: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 10
+        scrollRemainder.x += event.scrollingDeltaX * scale
+        scrollRemainder.y += event.scrollingDeltaY * scale
         let dx = Int(scrollRemainder.x.rounded(.towardZero))
         let dy = Int(scrollRemainder.y.rounded(.towardZero))
         guard dx != 0 || dy != 0 else { return }
@@ -267,8 +266,31 @@ final class RemoteInputView: NSView {
 
     // MARK: Klavye
 
-    override func keyDown(with event: NSEvent) { sendKey(event.keyCode, down: true) }
-    override func keyUp(with event: NSEvent) { sendKey(event.keyCode, down: false) }
+    /// Unicode olarak gönderilen tuşların bırakma olayı ayrıca gönderilmez.
+    private var textKeys: Set<UInt16> = []
+
+    /// Kısayol değilse (⌘/⌃ yok) yazılan karakter Unicode gider: iki Mac'in klavye
+    /// düzeni farklı olsa da ⌥ ile yazılan @ # { } ve ı ş ğ doğru çıkar. Ölü tuşlar
+    /// (^ ¨) karakter üretmez; birleşik harf bir sonraki tuşla gelir.
+    override func keyDown(with event: NSEvent) {
+        let shortcut = !event.modifierFlags.intersection([.command, .control]).isEmpty
+        if !shortcut, let text = event.characters, !text.isEmpty,
+           text.allSatisfy({ KeyText.unicodeUsage(for: $0) != nil }) {
+            textKeys.insert(event.keyCode)
+            session?.send(KeyText.events(for: text))
+            return
+        }
+        if !shortcut, event.characters?.isEmpty == true {
+            textKeys.insert(event.keyCode) // ölü tuş
+            return
+        }
+        sendKey(event.keyCode, down: true)
+    }
+
+    override func keyUp(with event: NSEvent) {
+        if textKeys.remove(event.keyCode) != nil { return }
+        sendKey(event.keyCode, down: false)
+    }
 
     /// Cmd+Q / Cmd+W gibi yerel kısayollar dışında her şey uzağa gider.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {

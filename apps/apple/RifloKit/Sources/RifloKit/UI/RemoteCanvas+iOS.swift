@@ -13,8 +13,8 @@ import UIKit
 /// kalıyordu). Kaydırma da nokta başına bir satır sayılıp ters yöne gidiyordu.
 struct GestureTranslator {
     private var scrollRemainder = CGPoint.zero
-    /// Bir satırlık kaydırma için parmak yolu (pt).
-    static let pointsPerLine: Double = 9
+    /// Protokol kaydırma birimi (satırın 1/10'u) başına parmak yolu (pt): 1:1 his.
+    static let pointsPerLine: Double = 1
 
     mutating func events(for output: GestureOutput) -> [InputEvent] {
         func button(_ engineButton: UInt8) -> UInt8 { engineButton > 0 ? engineButton - 1 : 0 }
@@ -399,8 +399,8 @@ final class SoftwareKeyboardField: UITextField, UITextFieldDelegate {
     /// Uluslararası karakterler taşınmaz — host kendi layout'unda çözer,
     /// remote-desktop standardı budur.
     private func emitChar(_ char: Character) {
-        if let (usage, shift) = KeyText.hidUsage(for: char) {
-            emitKey(usage, shift: shift)
+        for event in KeyText.events(for: String(char)) {
+            if case .key(let usage, let down) = event { onKey(usage, down) }
         }
     }
 
