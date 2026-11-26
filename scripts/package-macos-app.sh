@@ -1,5 +1,5 @@
 #!/bin/bash
-# RifloMac.app bundle üretimi — SwiftPM executable + libriflo_ffi.dylib gömülü.
+# RifloMac.app bundle üretimi — SwiftPM executable, Rust FFI statik linkli.
 # Kullanım: scripts/package-macos-app.sh [release|debug]  (varsayılan release)
 # Çıktı: dist/RifloMac.app — ad-hoc imzalı (yerel kullanım; dağıtım için Developer ID + notarization gerekir)
 set -euo pipefail
@@ -11,7 +11,10 @@ BINARY_NAME="RifloMac"
 
 cd "$REPO_ROOT"
 
-# 1) Rust FFI dylib
+# C/asm object'lerin macOS deployment target'i host SDK'ya değil uygulama hedefine sabitlenir.
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
+
+# 1) Rust FFI staticlib
 if [ "$PROFILE" = "release" ]; then
     cargo build --release -p riflo-ffi
     RUST_PROFILE_DIR="release"
@@ -20,13 +23,13 @@ else
     RUST_PROFILE_DIR="debug"
 fi
 
-# 2) Swift executable
+# 2) Swift executable — RIFLO_RUST_PROFILE doğru staticlib arama yolunu seçer
 SWIFT_BUILD_FLAG=$([ "$PROFILE" = "release" ] && echo "-c release" || echo "")
 cd apps/apple/RifloMac
-swift build $SWIFT_BUILD_FLAG
+RIFLO_RUST_PROFILE="$RUST_PROFILE_DIR" swift build $SWIFT_BUILD_FLAG
 cd "$REPO_ROOT"
 
-BIN_PATH=$(cd apps/apple/RifloMac && swift build $SWIFT_BUILD_FLAG --show-bin-path)
+BIN_PATH=$(cd apps/apple/RifloMac && RIFLO_RUST_PROFILE="$RUST_PROFILE_DIR" swift build $SWIFT_BUILD_FLAG --show-bin-path)
 BINARY="$BIN_PATH/$BINARY_NAME"
 [ -f "$BINARY" ] || { echo "binary yok: $BINARY"; exit 1; }
 
@@ -34,16 +37,14 @@ BINARY="$BIN_PATH/$BINARY_NAME"
 if [ -d "$APP_DIR" ]; then
     rm -rf "$APP_DIR/Contents"
 fi
-mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Frameworks" "$APP_DIR/Contents/Resources"
+mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 cp "$BINARY" "$APP_DIR/Contents/MacOS/$BINARY_NAME"
-cp "target/$RUST_PROFILE_DIR/libriflo_ffi.dylib" "$APP_DIR/Contents/Frameworks/"
 
-# 4) dylib referansını bundle-içi path'e çevir
-EXISTING_REF=$(otool -L "$APP_DIR/Contents/MacOS/$BINARY_NAME" | grep riflo_ffi | awk '{print $1}' | head -1)
-if [ -n "$EXISTING_REF" ]; then
-    install_name_tool -change "$EXISTING_REF" "@rpath/libriflo_ffi.dylib" "$APP_DIR/Contents/MacOS/$BINARY_NAME"
+# 4) static-link doğrulaması — dylib referansı kalmamalı
+if otool -L "$APP_DIR/Contents/MacOS/$BINARY_NAME" | grep -q riflo_ffi; then
+    echo "hata: binary hâlâ dinamik riflo_ffi referansı taşıyor" >&2
+    exit 1
 fi
-install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP_DIR/Contents/MacOS/$BINARY_NAME" 2>/dev/null || true
 
 # 5) Info.plist
 cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
@@ -74,4 +75,4 @@ PLIST
 codesign --force --deep --sign - "$APP_DIR"
 
 echo "OK: $APP_DIR"
-otool -L "$APP_DIR/Contents/MacOS/$BINARY_NAME" | grep riflo_ffi
+echo "riflo_ffi statik linkli"

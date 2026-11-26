@@ -7,7 +7,7 @@ rust-version.workspace = true
 description = "Riflo zero-copy C ABI bridge for native platform apps"
 
 [lib]
-crate-type = ["cdylib", "staticlib", "rlib"]
+crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 bytes.workspace = true

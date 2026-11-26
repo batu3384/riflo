@@ -475,22 +475,20 @@ ve WoL runtime (gerçek uyuyan cihaz).
 2. Asıl büyük neden: binary libriflo_ffi.dylib'i mutlak build yoluyla
    (~/Documents altında) linkliyordu — LaunchServices ile açılınca TCC
    Documents koruması dyld'nin open() çağrısını blokluyordu. Çözüm:
-   scripts/package-macos-app.sh dylib'i Contents/Frameworks'a gömüyor,
-   @rpath + @executable_path/../Frameworks ile çözümleniyor.
+   o zamanki çözüm dylib'i Contents/Frameworks'a gömmekti; nihai çözümde ise
+   FFI statik linklendiği için bu risk sınıfı tamamen ortadan kalktı.
 
-**Açık sorun — release profili dylib'i bozuk:** target/release altında üretilen
-libriflo_ffi.dylib dlopen'da "mis-aligned LINKEDIT string pool" hatası veriyor —
+**Çözülen — release profili dylib'i bozuk:** target/release altında üretilen
+libriflo_ffi.dylib dlopen'da "mis-aligned LINKEDIT string pool" hatası veriyordu —
 orijinal konumunda bile. Hiçbir test release'i yüklemediği için yakalanmamıştı.
-strip=symbols → debuginfo denemesi çözmedi; sonraki şüpheli lto=thin+cdylib
-mach-o üretimi (bilinen rustc linker bug sınıfı). Geçici çözüm: dist bundle
-debug profiliyle paketleniyor (proven loadable). Kalıcı çözüm gerekli:
-lto varyasyonlarının izole testi veya rustc bug raporu. Not: install_name_tool
--id ile dylib'e dokunmak gereksiz — @rpath çözümü id'ye bakmaz ve dokunma
-LINKEDIT'i bozabiliyor.
+strip/lto izole denemeleri çözmedi; sorun ölçek/içerik bağımlı rustc+cdylib
+mach-o üretim hatası sınıfındaydı. Kalıcı çözüm uygulandı: riflo-ffi artık
+cdylib üretmiyor; macOS da iOS gibi libriflo_ffi.a ile statik linkleniyor.
+Böylece dyld/LINKEDIT riski, bundle-içi dylib gömme ve install_name_tool
+adımları tamamen ortadan kalktı.
 
-Ek not: strip ve lto=false izole testleri çözmedi — mini-projede aynı profil
-temiz dylib üretiyor, sorun ölçek/içerik bağımlı. Önerilen kalıcı çözüm:
-dylib forensiği yerine staticlib (libriflo_ffi.a zaten üretiliyor) ile statik
-link — dyld sorununu tamamen bypass eder, dağıtımı sadeleştirir (tek binary).
-RifloCore/Package.swift macOS linkerSettings'i dylib'e işaret ediyor; iOS
-tarafının Xcode projesindeki ayrı link yoluyla çakışmamasına dikkat.
+macOS static link için RifloCore/Package.swift RIFLO_RUST_PROFILE ile doğru
+target/debug veya target/release staticlib yolunu seçer; SystemConfiguration
+framework'ü final linkte açıkça bağlanır. scripts/package-macos-app.sh
+MACOSX_DEPLOYMENT_TARGET=14.0 sabitler ve binary'de dinamik riflo_ffi
+referansı kalmadığını paketleme sırasında doğrular.

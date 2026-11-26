@@ -1,5 +1,8 @@
 // swift-tools-version: 6.0
 import PackageDescription
+import Foundation
+
+let rustProfile = ProcessInfo.processInfo.environment["RIFLO_RUST_PROFILE"] ?? "debug"
 
 let package = Package(
     name: "RifloCore",
@@ -13,9 +16,9 @@ let package = Package(
             name: "RifloCore",
             dependencies: ["CRiflo"],
             linkerSettings: [
-                .unsafeFlags(["-L../../../target/debug"], .when(platforms: [.macOS])),
+                .unsafeFlags(["-L../../../target/\(rustProfile)"], .when(platforms: [.macOS])),
                 .linkedLibrary("riflo_ffi", .when(platforms: [.macOS])),
-                .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../../../../../../target/debug"], .when(platforms: [.macOS]))
+                .linkedFramework("SystemConfiguration", .when(platforms: [.macOS]))
             ]
         )
     ]
