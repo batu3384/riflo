@@ -31,6 +31,19 @@ extension RifloError: CustomStringConvertible {
         case .operationFailed(let msg): return "operationFailed(\(msg))"
         }
     }
+
+    /// Kullanıcıya gösterilen hata metni — teknik enum adları ve
+    /// "The operation couldn't be completed" yerine durumu açıklayan Türkçe.
+    public var userFacingMessage: String {
+        switch self {
+        case .invalidArgument: return "Geçersiz bağlantı bilgisi — cihaz kimliğini kontrol edin"
+        case .internalError: return "Cihaz kimliği geçersiz veya ağda çözümlenemedi"
+        case .networkError: return "Cihaza ulaşılamadı — çevrimdışı olabilir veya ağ bağlantınızı kontrol edin"
+        case .closed: return "Bağlantı karşı tarafça kapatıldı"
+        case .unknown(let code): return "Beklenmeyen hata (kod \(code))"
+        case .operationFailed(let msg): return msg
+        }
+    }
 }
 
 func require(_ status: Int32) throws {

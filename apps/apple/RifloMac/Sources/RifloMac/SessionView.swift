@@ -12,6 +12,51 @@ struct SessionView: View {
             MetalSessionView(controller: controller)
                 .background(Color.black)
 
+            // bağlantı henüz kurulmadı — ölü/yanlış peer'da kullanıcı simsiyah
+            // ekrana bakıyordu; durum ve iptal yolu her zaman görünür olmalı
+            if !controller.connected && !controller.disconnected {
+                Color.black.opacity(0.6).ignoresSafeArea()
+                if let error = controller.errorMessage {
+                    VStack(spacing: 16) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.system(size: 36))
+                            .foregroundStyle(.orange)
+                        Text("Bağlantı kurulamadı")
+                            .font(.headline)
+                        Text(error)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 380)
+                        HStack(spacing: 12) {
+                            Button("Yeniden Dene") {
+                                appState.reconnect(device: controller.device)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            Button("Kapat") {
+                                appState.disconnect(peerId: controller.device.peerId)
+                            }
+                        }
+                    }
+                    .padding(28)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                } else {
+                    VStack(spacing: 16) {
+                        ProgressView()
+                            .controlSize(.large)
+                        Text("\(controller.device.name) cihazına bağlanılıyor…")
+                            .font(.subheadline)
+                            .foregroundStyle(.white.opacity(0.85))
+                        Button("İptal") {
+                            appState.disconnect(peerId: controller.device.peerId)
+                        }
+                        .font(.subheadline)
+                    }
+                    .padding(28)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                }
+            }
+
             if controller.disconnected {
                 Color.black.opacity(0.72).ignoresSafeArea()
                 VStack(spacing: 16) {

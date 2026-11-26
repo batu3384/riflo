@@ -193,7 +193,8 @@ final class ClientSessionController {
                 }
             } onError: { error in
                 Task { @MainActor in
-                    weakBox.controller?.errorMessage = "Bağlantı kurulamadı: \(error.localizedDescription)"
+                    let message = (error as? RifloError)?.userFacingMessage ?? error.localizedDescription
+                    weakBox.controller?.errorMessage = message
                 }
             }
         }

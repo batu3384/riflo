@@ -78,6 +78,17 @@ struct DeviceCenterView: View {
                     }
                 }
             }
+            // UI test otomasyonu: -uitest-badconnect var olmayan peer'a WAN bağlantısı
+            // dener — erişilemeyen cihaz hata UX'inin doğrulaması
+            if CommandLine.arguments.contains("-uitest-badconnect") {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(2))
+                    let deadPeer = String(repeating: "ab", count: 32)
+                    appState.connectRemote(peerId: deadPeer) { peerId in
+                        openWindow(id: "session", value: peerId)
+                    }
+                }
+            }
             #endif
         }
         .onReceive(Timer.publish(every: 2, on: .main, in: .common).autoconnect()) { _ in
