@@ -252,6 +252,10 @@ Input stream mesajları stream frame payload'ı olarak taşınır; tüm çok bay
 
 Input stream client tarafından bidirectional açılır. Client → host yönünde klavye/fare olayları, host → client yönünde imleç bitmap/hash ve koordinat güncellemeleri taşınır. Stream reliable olduğu için kaybolan hareketler telafi edilir; yüksek frekanslı hareketler 8 ms coalescing penceresiyle birleştirilebilir. Tuş basma/bırakma olayları asla düşürülmez.
 
+## 10.1 Pano
+
+Metin `0x01`, tek parça PNG `0x02`. Yükü `1 MiB − 8` baytı aşan PNG `0x03` parçalarıyla gider: `index u8`, `count u8`, `total u32`, veri. Toplam görsel en fazla 16 MiB. Alıcı parçaları birleştirip tek PNG olarak iletir. Eski uç `0x03` görmezden gelir; küçük PNG `0x02` olarak kalır.
+
 ## 11. Güvenlik Sınırları
 
 - Maksimum stream frame: `1 MiB`

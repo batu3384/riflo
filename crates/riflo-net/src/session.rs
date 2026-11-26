@@ -4,8 +4,8 @@ use std::time::Duration;
 use bytes::{Bytes, BytesMut};
 use riflo_core::{AbrConfig, AbrController, CompletedFrame, ReassemblerConfig};
 use riflo_protocol::{
-    ClipboardMessage, Codec, ControlMessage, InputMessage, StreamKind, decode_clipboard_message,
-    decode_input_message, encode_clipboard_frame, encode_input_frame,
+    ClipboardAssembler, ClipboardMessage, Codec, ControlMessage, InputMessage, StreamKind,
+    decode_input_message, encode_clipboard_frames, encode_input_frame,
 };
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio::task::JoinHandle;
@@ -29,7 +29,13 @@ pub type ChatSlot = Arc<std::sync::Mutex<Option<Box<dyn FnMut(String) + Send>>>>
 
 pub type PeerCapabilities = Arc<std::sync::Mutex<Option<(u64, u16, u32, u32)>>>;
 
-fn store_capabilities(slot: &PeerCapabilities, capabilities: u64, max_fps: u16, max_width: u32, max_height: u32) {
+fn store_capabilities(
+    slot: &PeerCapabilities,
+    capabilities: u64,
+    max_fps: u16,
+    max_width: u32,
+    max_height: u32,
+) {
     if let Ok(mut guard) = slot.lock() {
         *guard = Some((capabilities, max_fps, max_width, max_height));
     }
@@ -140,7 +146,13 @@ impl HostSession {
                         max_width,
                         max_height,
                     } => {
-                        store_capabilities(&capabilities_slot, capabilities, max_fps, max_width, max_height);
+                        store_capabilities(
+                            &capabilities_slot,
+                            capabilities,
+                            max_fps,
+                            max_width,
+                            max_height,
+                        );
                     }
                     ControlMessage::Disconnect { .. } => break,
                     _ => {}
@@ -166,13 +178,14 @@ impl HostSession {
         tasks.push(tokio::spawn(async move {
             let mut clipboard_callback = clipboard_callback;
             let mut scratch = Vec::new();
+            let mut assembler = ClipboardAssembler::new();
             loop {
                 let header = match read_frame_into(&mut clipboard_recv, &mut scratch).await {
                     Ok(header) => header,
                     Err(_) => break,
                 };
-                if let Ok(message) =
-                    decode_clipboard_message(header.message_type, &scratch[..header.payload_len])
+                if let Ok(Some(message)) =
+                    assembler.push(header.message_type, &scratch[..header.payload_len])
                 {
                     clipboard_callback(message);
                 }
@@ -201,10 +214,12 @@ impl HostSession {
     }
 
     pub async fn send_clipboard(&self, message: &ClipboardMessage) -> Result<()> {
-        let mut wire = BytesMut::new();
-        encode_clipboard_frame(message, &mut wire)?;
+        let frames = encode_clipboard_frames(message)?;
         let mut guard = self.clipboard_send.lock().await;
-        write_encoded_frame(&mut guard, &wire).await
+        for frame in &frames {
+            write_encoded_frame(&mut guard, frame).await?;
+        }
+        Ok(())
     }
 
     pub fn send_video_frame(
@@ -364,7 +379,13 @@ impl ClientSession {
                         max_width,
                         max_height,
                     }) => {
-                        store_capabilities(&capabilities_slot, capabilities, max_fps, max_width, max_height);
+                        store_capabilities(
+                            &capabilities_slot,
+                            capabilities,
+                            max_fps,
+                            max_width,
+                            max_height,
+                        );
                     }
                     Ok(ControlMessage::Chat { text }) => {
                         if let Ok(mut guard) = chat_slot_task.lock() {
@@ -444,13 +465,14 @@ impl ClientSession {
         tasks.push(tokio::spawn(async move {
             let mut clipboard_callback = clipboard_callback;
             let mut scratch = Vec::new();
+            let mut assembler = ClipboardAssembler::new();
             loop {
                 let header = match read_frame_into(&mut clipboard_recv, &mut scratch).await {
                     Ok(header) => header,
                     Err(_) => break,
                 };
-                if let Ok(message) =
-                    decode_clipboard_message(header.message_type, &scratch[..header.payload_len])
+                if let Ok(Some(message)) =
+                    assembler.push(header.message_type, &scratch[..header.payload_len])
                 {
                     clipboard_callback(message);
                 }
@@ -468,10 +490,12 @@ impl ClientSession {
     }
 
     pub async fn send_clipboard(&self, message: &ClipboardMessage) -> Result<()> {
-        let mut wire = BytesMut::new();
-        encode_clipboard_frame(message, &mut wire)?;
+        let frames = encode_clipboard_frames(message)?;
         let mut guard = self.clipboard_send.lock().await;
-        write_encoded_frame(&mut guard, &wire).await
+        for frame in &frames {
+            write_encoded_frame(&mut guard, frame).await?;
+        }
+        Ok(())
     }
 
     pub async fn send_input(&self, message: InputMessage) -> Result<()> {

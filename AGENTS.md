@@ -15,7 +15,7 @@
 Tamamlanan fazlar:
 - P0-1/2/3: Windows tray oturum uyarısı+onay, autostart tray toggle, cihaz bazlı oturum kesme (riflo_session_terminate_peer, loopback testli)
 - P1-5: iOS arka plan sürekliliği (audio background mode + VideoPause — Metal arka planda ölümcül)
-- P1-6: PNG pano uçtan uca (16MB sınır, görsel metinden öncelikli, echo korumalı)
+- P1-6: PNG pano uçtan uca (16MB toplam; tek çerçeve ~1MB, fazlası 0x03 parça, echo korumalı)
 - P1-7: Mac sürükle-bırak zaten vardı; görsel vurgu eklendi
 - P1-8: Gizlilik modu — PrivacyShield (CGShieldingWindowLevel siyah pencereler) + CaptureEngine.updateExclusions; istemci masaüstünü görmeye devam eder. Klavye engelleme YOK (event tap ayrı faz). Ayar: ThisMac > "Bağlantı sırasında ekranı karart"
 - P1-9: iOS klavye kaydırması (keyboardWillChangeFrame → bottom padding)

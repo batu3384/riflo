@@ -1,12 +1,17 @@
 use bytes::{BufMut, BytesMut};
 
-use crate::ProtocolError;
+use crate::{MAX_STREAM_FRAME_PAYLOAD, ProtocolError};
 
 pub const CLIPBOARD_TEXT: u8 = 0x01;
 pub const CLIPBOARD_IMAGE_PNG: u8 = 0x02;
+/// Büyük PNG, tek stream çerçevesine sığmayan parçalar halinde gider.
+pub const CLIPBOARD_IMAGE_PART: u8 = 0x03;
 
 pub const MAX_CLIPBOARD_TEXT_BYTES: usize = 256 * 1024;
+/// Tek `0x02` çerçevesinin yük tavanı. Daha büyük görseller `0x03` parça olur.
 pub const MAX_CLIPBOARD_IMAGE_BYTES: usize = 1024 * 1024 - 8;
+pub const MAX_CLIPBOARD_IMAGE_TOTAL: usize = 16 * 1024 * 1024;
+const IMAGE_PART_HEADER: usize = 6;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipboardMessage {
@@ -99,6 +104,123 @@ pub fn encode_clipboard_frame(
     crate::encode_frame(message.message_type(), 0, &payload, out)
 }
 
+/// Metin ve küçük PNG tek çerçeve kalır. Büyük PNG `0x03` parçalarına bölünür.
+pub fn encode_clipboard_frames(message: &ClipboardMessage) -> Result<Vec<BytesMut>, ProtocolError> {
+    match message {
+        ClipboardMessage::ImagePng(data) if data.len() > MAX_CLIPBOARD_IMAGE_BYTES => {
+            encode_image_parts(data)
+        }
+        _ => {
+            let mut frame = BytesMut::new();
+            encode_clipboard_frame(message, &mut frame)?;
+            Ok(vec![frame])
+        }
+    }
+}
+
+fn encode_image_parts(data: &[u8]) -> Result<Vec<BytesMut>, ProtocolError> {
+    if data.len() > MAX_CLIPBOARD_IMAGE_TOTAL {
+        return Err(ProtocolError::PayloadTooLarge {
+            len: data.len(),
+            max: MAX_CLIPBOARD_IMAGE_TOTAL,
+        });
+    }
+    let chunk = MAX_STREAM_FRAME_PAYLOAD - IMAGE_PART_HEADER;
+    let count = data.len().div_ceil(chunk);
+    if count == 0 || count > u8::MAX as usize {
+        return Err(ProtocolError::MalformedControlPayload);
+    }
+    let mut frames = Vec::with_capacity(count);
+    for (index, piece) in data.chunks(chunk).enumerate() {
+        let mut payload = Vec::with_capacity(IMAGE_PART_HEADER + piece.len());
+        payload.push(index as u8);
+        payload.push(count as u8);
+        payload.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        payload.extend_from_slice(piece);
+        let mut frame = BytesMut::new();
+        crate::encode_frame(CLIPBOARD_IMAGE_PART, 0, &payload, &mut frame)?;
+        frames.push(frame);
+    }
+    Ok(frames)
+}
+
+/// Clipboard stream'inde tek mesajları geçirir, `0x03` parçalarını bir PNG'de toplar.
+#[derive(Debug, Default)]
+pub struct ClipboardAssembler {
+    count: u8,
+    total: usize,
+    parts: Vec<Option<Vec<u8>>>,
+    filled: usize,
+}
+
+impl ClipboardAssembler {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push(
+        &mut self,
+        message_type: u8,
+        payload: &[u8],
+    ) -> Result<Option<ClipboardMessage>, ProtocolError> {
+        if message_type != CLIPBOARD_IMAGE_PART {
+            self.reset();
+            return decode_clipboard_message(message_type, payload).map(Some);
+        }
+        if payload.len() < IMAGE_PART_HEADER {
+            self.reset();
+            return Err(ProtocolError::MalformedControlPayload);
+        }
+        let index = payload[0];
+        let count = payload[1];
+        let total = u32::from_be_bytes([payload[2], payload[3], payload[4], payload[5]]) as usize;
+        let data = &payload[IMAGE_PART_HEADER..];
+        if count == 0
+            || index >= count
+            || total == 0
+            || total > MAX_CLIPBOARD_IMAGE_TOTAL
+            || data.is_empty()
+        {
+            self.reset();
+            return Err(ProtocolError::MalformedControlPayload);
+        }
+        if self.filled == 0 {
+            self.count = count;
+            self.total = total;
+            self.parts = vec![None; count as usize];
+        } else if self.count != count || self.total != total {
+            self.reset();
+            return Err(ProtocolError::MalformedControlPayload);
+        }
+        if self.parts[index as usize].is_some() {
+            self.reset();
+            return Err(ProtocolError::MalformedControlPayload);
+        }
+        self.parts[index as usize] = Some(data.to_vec());
+        self.filled += 1;
+        if self.filled < usize::from(self.count) {
+            return Ok(None);
+        }
+        let mut image = Vec::with_capacity(self.total);
+        for part in &self.parts {
+            let Some(part) = part else {
+                self.reset();
+                return Err(ProtocolError::MalformedControlPayload);
+            };
+            image.extend_from_slice(part);
+        }
+        self.reset();
+        if image.len() != total {
+            return Err(ProtocolError::MalformedControlPayload);
+        }
+        Ok(Some(ClipboardMessage::ImagePng(image)))
+    }
+
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,6 +247,37 @@ mod tests {
             decode_clipboard_message(parsed.header.message_type, parsed.payload).expect("decode");
         assert_eq!(decoded, message);
         assert_eq!(decoded.content_hash(), message.content_hash());
+    }
+
+    #[test]
+    fn image_larger_than_one_frame_reassembles() {
+        let data = vec![9_u8; MAX_CLIPBOARD_IMAGE_BYTES + 64];
+        let message = ClipboardMessage::ImagePng(data.clone());
+        let frames = encode_clipboard_frames(&message).expect("large png frames");
+        assert!(
+            frames.len() > 1,
+            "image must span more than one stream frame"
+        );
+        let mut assembler = ClipboardAssembler::new();
+        let mut done = None;
+        for frame in &frames {
+            let (parsed, _) = parse_frame(frame).expect("parse part");
+            assert!(parsed.payload.len() <= crate::MAX_STREAM_FRAME_PAYLOAD);
+            if let Some(message) = assembler
+                .push(parsed.header.message_type, parsed.payload)
+                .expect("push part")
+            {
+                done = Some(message);
+            }
+        }
+        assert_eq!(done, Some(ClipboardMessage::ImagePng(data)));
+    }
+
+    #[test]
+    fn image_above_sixteen_mebibytes_is_rejected() {
+        let data = vec![1_u8; MAX_CLIPBOARD_IMAGE_TOTAL + 1];
+        let message = ClipboardMessage::ImagePng(data);
+        assert!(encode_clipboard_frames(&message).is_err());
     }
 
     #[test]
