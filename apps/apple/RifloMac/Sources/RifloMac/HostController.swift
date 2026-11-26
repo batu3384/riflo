@@ -133,6 +133,11 @@ final class HostController: NSObject, @unchecked Sendable {
         handle?.terminateAllSessions() ?? 0
     }
 
+    /// Yalnızca verilen cihazın oturumunu sonlandırır.
+    func terminatePeer(_ peerId: String) -> Int {
+        handle?.terminatePeer(peerId) ?? 0
+    }
+
     var activeSessionCount: Int {
         handle?.activeSessionCount ?? 0
     }

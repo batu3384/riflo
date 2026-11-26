@@ -2,7 +2,8 @@
 //! Rust-native portu. Güvenlik modeli birebir: yalnızca trusted peer'lar, PIN tek
 //! kullanımlık ve kısa ömürlü, require-approval politikası korunur.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use riflo_crypto::{DevicePublicKey, IdentityStore, KeyringIdentityStore, TrustedPeers};
 use riflo_host_win::{
@@ -12,17 +13,40 @@ use riflo_host_win::{
 use riflo_net::{
     EndpointConfig, HostSession, NetworkMode, PairingState, RifloEndpoint, TrustPolicy,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+
+/// varsayılan medya hedefleri — ABR bunları telemetriyle aşağı çekebilir
+const INITIAL_BITRATE: u32 = 8_000_000;
+const INITIAL_FPS: u16 = 60;
+/// kullanıcı onayı bekleme sınırı — macOS host ile aynı (SECURITY.md §7)
+const APPROVAL_TIMEOUT_SECS: u64 = 30;
 
 /// Uygulama durumu — tray menüsü ve accept loop paylaşır.
 pub struct HostState {
     pub pairing: Arc<PairingState>,
     pub remote_access: AtomicBool,
+    pub require_approval: AtomicBool,
     pub stop: Arc<AtomicBool>,
+    /// canlı oturumların kapatma bayrakları — liste uzunluğu aktif oturum sayısı;
+    /// "tüm bağlantıları kes" hepsini set eder
+    pub sessions: Mutex<Vec<Arc<AtomicBool>>>,
+}
+
+impl HostState {
+    pub fn active_session_count(&self) -> usize {
+        self.sessions.lock().map(|s| s.len()).unwrap_or(0)
+    }
+
+    pub fn terminate_all_sessions(&self) {
+        if let Ok(sessions) = self.sessions.lock() {
+            for flag in sessions.iter() {
+                flag.store(true, Ordering::Relaxed);
+            }
+        }
+    }
 }
 
 pub fn run() {
-    crate::autostart::register();
+    crate::autostart::init();
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
     runtime.block_on(async {
         if let Err(err) = run_inner().await {
@@ -70,7 +94,9 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
     let state = Arc::new(HostState {
         pairing: Arc::clone(&pairing),
         remote_access: AtomicBool::new(true),
+        require_approval: AtomicBool::new(false),
         stop: Arc::new(AtomicBool::new(false)),
+        sessions: Mutex::new(Vec::new()),
     });
 
     // oturum kabul döngüsü — ffi lib.rs:391-470 kalıbının Rust-native portu
@@ -90,17 +116,33 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
                 continue;
             }
             let peer = candidate.remote_peer();
-            let is_trusted = DevicePublicKey::from_bytes(peer.as_bytes())
-                .map(|key| accept_trusted.contains(&key))
+            let trusted_key = DevicePublicKey::from_bytes(peer.as_bytes()).ok();
+            let is_trusted = trusted_key
+                .as_ref()
+                .map(|key| accept_trusted.contains(key))
                 .unwrap_or(false);
             if is_trusted {
-                // require-approval: v1'de tray üzerinden onay — faz 1'de AutoAccept,
-                // policy altyapısı korunur (SECURITY.md §7)
                 // zehirli/bayat conn'leri atla — ffi riflo_host_accept ile aynı süzgeç
                 if candidate.is_closed() {
                     continue;
                 }
-                spawn_session(candidate, accept_state.stop.clone());
+                if accept_state.require_approval.load(Ordering::Relaxed) {
+                    // SECURITY.md §7: bağlanan cihazın kayıtlı adı varsa diyalogda göster
+                    let label = trusted_key
+                        .as_ref()
+                        .and_then(|key| {
+                            accept_trusted.records().ok()?.into_iter().find_map(|r| {
+                                (r.public_key == *key).then(|| r.metadata.name.clone())
+                            })
+                        })
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| hex_prefix(peer.as_bytes()));
+                    if !approval_prompt(&label).await {
+                        candidate.close(5, b"connection rejected by user");
+                        continue;
+                    }
+                }
+                spawn_session(candidate, Arc::clone(&accept_state));
                 continue;
             }
             if accept_state.pairing.is_armed() {
@@ -122,11 +164,34 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
     crate::tray::run(state, device_name);
 }
 
+fn hex_prefix(bytes: &[u8]) -> String {
+    bytes.iter().take(4).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Onay diyaloğu — MessageBox kendi thread'inde bloklar, accept loop oneshot ile bekler.
+/// Zaman aşımı ya da "Hayır" ret sayılır; sessizce kabul ASLA olmaz.
+async fn approval_prompt(peer_label: &str) -> bool {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let label = peer_label.to_owned();
+    std::thread::spawn(move || {
+        let approved = crate::tray::ask_approval_messagebox(&label);
+        let _ = tx.send(approved);
+    });
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(APPROVAL_TIMEOUT_SECS), rx).await,
+        Ok(Ok(true))
+    )
+}
+
 /// Kabul edilen bağlantı için HostSession + capture zinciri kurar.
 /// riflo-host-win/session.rs'deki orkestrasyonu kullanır.
-fn spawn_session(connection: riflo_net::RifloConnection, stop: Arc<AtomicBool>) {
+fn spawn_session(connection: riflo_net::RifloConnection, state: Arc<HostState>) {
+    let session_stop = Arc::new(AtomicBool::new(false));
+    if let Ok(mut sessions) = state.sessions.lock() {
+        sessions.push(Arc::clone(&session_stop));
+    }
     tokio::spawn(async move {
-        let control = Arc::new(MftEncoderControl::new(8_000_000, 60));
+        let control = Arc::new(MftEncoderControl::new(INITIAL_BITRATE, INITIAL_FPS));
         let injection = Arc::new(InjectionBridge::new());
         let input_callback = {
             let injection = Arc::clone(&injection);
@@ -135,8 +200,7 @@ fn spawn_session(connection: riflo_net::RifloConnection, stop: Arc<AtomicBool>) 
         };
         let clipboard_callback = Box::new(clipboard_apply_callback())
             as Box<dyn FnMut(riflo_protocol::ClipboardMessage) + Send>;
-        let monitor_callback = Box::new(|_monitor: u8| {})
-            as Box<dyn FnMut(u8) + Send>;
+        let monitor_callback = Box::new(|_monitor: u8| {}) as Box<dyn FnMut(u8) + Send>;
 
         let session = match HostSession::new(
             connection,
@@ -151,6 +215,7 @@ fn spawn_session(connection: riflo_net::RifloConnection, stop: Arc<AtomicBool>) 
             Ok(session) => Arc::new(session),
             Err(err) => {
                 eprintln!("oturum kurulamadı: {err}");
+                unregister_session(&state, &session_stop);
                 return;
             }
         };
@@ -160,11 +225,11 @@ fn spawn_session(connection: riflo_net::RifloConnection, stop: Arc<AtomicBool>) 
         let capture_stop_thread = Arc::clone(&capture_stop);
         let session_capture = Arc::clone(&session);
         let control_capture = Arc::clone(&control);
-        std::thread::spawn(move || {
+        let capture_handle = std::thread::spawn(move || {
             let config = CaptureLoopConfig {
                 output_index: 0,
-                initial_bitrate: 8_000_000,
-                initial_fps: 60,
+                initial_bitrate: INITIAL_BITRATE,
+                initial_fps: INITIAL_FPS,
             };
             if let Err(err) =
                 run_capture_loop(session_capture, control_capture, config, capture_stop_thread)
@@ -180,10 +245,26 @@ fn spawn_session(connection: riflo_net::RifloConnection, stop: Arc<AtomicBool>) 
             riflo_host_win::run_clipboard_loop(session_clip, clip_stop).await;
         });
 
-        // oturum veya uygulama kapanana kadar bekle
-        while !stop.load(Ordering::Relaxed) && !session.connection().is_closed() {
+        // oturum, kullanıcı kesintisi veya uygulama kapanana kadar bekle
+        loop {
+            if state.stop.load(Ordering::Relaxed)
+                || session_stop.load(Ordering::Relaxed)
+                || session.connection().is_closed()
+            {
+                break;
+            }
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
         capture_stop.store(true, Ordering::Relaxed);
+        // capture thread DXGI timeout'u sayesinde en geç ~33ms içinde çıkar;
+        // join edilmezse uygulama çıkarken yarım frame ile çökebilir
+        let _ = capture_handle.join();
+        unregister_session(&state, &session_stop);
     });
+}
+
+fn unregister_session(state: &HostState, flag: &Arc<AtomicBool>) {
+    if let Ok(mut sessions) = state.sessions.lock() {
+        sessions.retain(|s| !Arc::ptr_eq(s, flag));
+    }
 }

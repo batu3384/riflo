@@ -1057,3 +1057,115 @@ fn ffi_approval_policy_gates_connection() {
         riflo_ffi::riflo_host_destroy(host);
     }
 }
+
+/// SECURITY.md §6: erişimi kaldırılan cihazın yalnızca kendi oturumu kesilmeli.
+/// terminate_peer hedefli kesme yapar, başka cihazların oturumuna dokunmaz.
+#[test]
+fn ffi_host_terminate_peer_closes_only_that_peer() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    unsafe { std::env::set_var("RIFLO_IDENTITY_MEMORY", "1") };
+    assert_eq!(riflo_ffi::riflo_init(), 0);
+
+    let mut host: *mut riflo_ffi::RifloHost = std::ptr::null_mut();
+    let mut client: *mut riflo_ffi::RifloClient = std::ptr::null_mut();
+    unsafe { std::env::set_var("RIFLO_IDENTITY_ACCOUNT", "term-host") };
+    assert_eq!(unsafe { riflo_ffi::riflo_host_create(&mut host) }, 0);
+    unsafe { std::env::set_var("RIFLO_IDENTITY_ACCOUNT", "term-client") };
+    assert_eq!(unsafe { riflo_ffi::riflo_client_create(&mut client) }, 0);
+    unsafe { std::env::remove_var("RIFLO_IDENTITY_ACCOUNT") };
+
+    // geçersiz girdiler oturum kurulmadan önce de reddedilmeli
+    let bogus = std::ffi::CString::new("zz").expect("cstring");
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_host_terminate_peer(host, bogus.as_ptr()) },
+        -1,
+        "geçersiz peer id reddedilmeli"
+    );
+
+    let mut host_peer_buf = [0_i8; 65];
+    assert_eq!(unsafe { riflo_ffi::riflo_host_peer_id(host, host_peer_buf.as_mut_ptr(), 65) }, 0);
+    let host_peer = unsafe { std::ffi::CStr::from_ptr(host_peer_buf.as_ptr()) }
+        .to_str().expect("peer str").to_owned();
+    let mut client_peer_buf = [0_i8; 65];
+    assert_eq!(unsafe { riflo_ffi::riflo_client_peer_id(client, client_peer_buf.as_mut_ptr(), 65) }, 0);
+    let client_peer = unsafe { std::ffi::CStr::from_ptr(client_peer_buf.as_ptr()) }
+        .to_str().expect("peer str").to_owned();
+
+    let client_peer_c = std::ffi::CString::new(client_peer.clone()).expect("cstring");
+    assert_eq!(unsafe { riflo_ffi::riflo_host_trust_peer(host, client_peer_c.as_ptr()) }, 0);
+    let host_peer_c = std::ffi::CString::new(host_peer.clone()).expect("cstring");
+    assert_eq!(unsafe { riflo_ffi::riflo_client_trust_peer(client, host_peer_c.as_ptr()) }, 0);
+
+    // bağlı olmayan cihaz için terminate 0 döner — oturum yoktu
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_host_terminate_peer(host, client_peer_c.as_ptr()) },
+        0,
+        "oturumu olmayan cihaz için 0"
+    );
+
+    let host_addr = host as usize;
+    let accept_handle = std::thread::spawn(move || {
+        let host = host_addr as *mut riflo_ffi::RifloHost;
+        let callbacks = riflo_ffi::RifloEncoderCallbacks {
+            user_data: std::ptr::null_mut(),
+            on_keyframe_request: Some(on_keyframe),
+            on_bitrate: Some(on_bitrate),
+            on_fps: Some(on_fps),
+        };
+        let mut session: *mut riflo_ffi::RifloSession = std::ptr::null_mut();
+        let status = unsafe {
+            riflo_ffi::riflo_host_accept(
+                host, callbacks, Some(on_input), std::ptr::null_mut(),
+                Some(on_clipboard), std::ptr::null_mut(), &mut session,
+            )
+        };
+        (status, session as usize)
+    });
+    std::thread::sleep(std::time::Duration::from_millis(200));
+
+    let mut port = 0_u16;
+    assert_eq!(unsafe { riflo_ffi::riflo_host_udp_port(host, &mut port) }, 0);
+    let ip_c = std::ffi::CString::new("127.0.0.1").expect("cstring");
+    let mut client_session: *mut riflo_ffi::RifloSession = std::ptr::null_mut();
+    let connect_status = unsafe {
+        riflo_ffi::riflo_client_connect(
+            client, ip_c.as_ptr(), port, host_peer_c.as_ptr(),
+            Some(on_frame), std::ptr::null_mut(), Some(on_cursor), std::ptr::null_mut(),
+            None, std::ptr::null_mut(), Some(on_audio), std::ptr::null_mut(),
+            &mut client_session,
+        )
+    };
+    assert_eq!(connect_status, 0);
+    let (accept_status, _) = accept_handle.join().expect("join");
+    assert_eq!(accept_status, 0);
+
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_host_active_session_count(host) },
+        1,
+        "oturum kayıtlı olmalı"
+    );
+
+    // hedefli kesme — yalnızca bu cihazın oturumu kapanır
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_host_terminate_peer(host, client_peer_c.as_ptr()) },
+        1,
+        "açık oturum kapatılmalı"
+    );
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_host_active_session_count(host) },
+        0,
+        "oturum kaydı düşmeli"
+    );
+
+    // ikinci çağrı artık oturum bulamaz
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_host_terminate_peer(host, client_peer_c.as_ptr()) },
+        0
+    );
+
+    unsafe {
+        riflo_ffi::riflo_session_close(client_session);
+        riflo_ffi::riflo_client_destroy(client);
+        riflo_ffi::riflo_host_destroy(host);
+    }
+}

@@ -220,11 +220,14 @@ final class HostService {
         clients = controller?.handleTrustedPeers ?? []
     }
 
-    /// Erişimi kaldırılan cihaz açık oturumda kalmasın: çekirdek oturumu cihaza göre
-    /// kapatamadığı için o an bağlı bir oturum varsa tümü kesilir.
+    /// Erişimi kaldırılan cihaz açık oturumda kalmasın: yalnızca o cihazın oturumu
+    /// kesilir — diğer bağlı cihazlar etkilenmez.
     func revoke(_ peer: TrustedPeer) {
         try? controller?.revokePeer(peer.id)
-        if activeSessions > 0 { disconnectAll() }
+        if activeSessions > 0 {
+            _ = controller?.terminatePeer(peer.id)
+            activeSessions = controller?.activeSessionCount ?? 0
+        }
         refreshClients()
     }
 

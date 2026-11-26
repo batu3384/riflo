@@ -213,6 +213,12 @@ public final class RifloHostHandle: @unchecked Sendable {
         Int(riflo_host_terminate_all_sessions(handle))
     }
 
+    /// Yalnızca verilen cihazın oturumunu kapatır — diğer bağlı cihazlar etkilenmez.
+    @discardableResult
+    public func terminatePeer(_ peerId: String) -> Int {
+        Int(riflo_host_terminate_peer(handle, peerId))
+    }
+
     /// Oturum göstergesi için canlı oturum sayısı.
     public var activeSessionCount: Int {
         Int(riflo_host_active_session_count(handle))

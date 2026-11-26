@@ -810,6 +810,34 @@ pub unsafe extern "C" fn riflo_host_terminate_all_sessions(host: *mut RifloHost)
 
 #[unsafe(no_mangle)]
 /// # Safety
+/// `riflo_host_terminate_peer` requires a valid host handle; `peer_id` must be a
+/// readable null-terminated hex string.
+/// Yalnızca verilen cihazın oturumunu kapatır — SECURITY.md §6: erişimi kaldırılan
+/// cihazın açık oturumu devam etmemeli ama diğer cihazlar bundan etkilenmemeli.
+/// Dönüş: 1 oturum kapatıldı, 0 oturumu yoktu, negatif hata.
+pub unsafe extern "C" fn riflo_host_terminate_peer(host: *mut RifloHost, peer_id: *const c_char) -> i32 {
+    if host.is_null() {
+        return -1;
+    }
+    let Some(text) = (unsafe { c_str(peer_id) }) else {
+        return -1;
+    };
+    let Ok(peer) = text.parse::<PeerId>() else {
+        return -1;
+    };
+    if let Ok(mut guard) = unsafe { &*host }.active.lock() {
+        if let Some(conn) = guard.remove(peer.as_bytes()) {
+            if !conn.is_closed() {
+                conn.close(5, b"access revoked");
+                return 1;
+            }
+        }
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
 /// `riflo_host_active_session_count` requires a valid host handle — oturum göstergesi için.
 pub unsafe extern "C" fn riflo_host_active_session_count(host: *mut RifloHost) -> i32 {
     if host.is_null() {

@@ -133,6 +133,10 @@ int32_t riflo_client_network_change(RifloClient* client);
 int32_t riflo_session_is_closed(RifloSession* session);
 
 int32_t riflo_host_terminate_all_sessions(RifloHost* host);
+
+/* Yalnizca verilen cihazin oturumunu kapatir — peer_id hex string.
+   Donus: 1 oturum kapatildi, 0 oturumu yoktu, negatif hata. */
+int32_t riflo_host_terminate_peer(RifloHost* host, const char* peer_id);
 int32_t riflo_host_active_session_count(RifloHost* host);
 
 int32_t riflo_client_revoke_peer(RifloClient* client, const char* peer_id);
