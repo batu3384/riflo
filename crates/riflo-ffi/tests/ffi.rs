@@ -83,6 +83,12 @@ extern "C" fn on_audio(_user: *mut core::ffi::c_void, _data: *const i16, len: us
 #[test]
 fn ffi_host_client_video_and_input_roundtrip() {
     let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    // paylaşılan static'ler önceki testin değerlerini taşır — bekleme döngüleri
+    // bayat nonzero ile erken geçmesin diye sıfırlanır
+    FRAME_LEN.store(0, Ordering::SeqCst);
+    INPUT_KIND.store(0, Ordering::SeqCst);
+    INPUT_A.store(0, Ordering::SeqCst);
+    KEYFRAME_REQUESTS.store(0, Ordering::SeqCst);
     unsafe { std::env::set_var("RIFLO_IDENTITY_MEMORY", "1") };
     assert_eq!(riflo_ffi::riflo_init(), 0);
 
