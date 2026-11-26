@@ -450,6 +450,11 @@ unsafe extern "system" fn wndproc(
                 let _ = state.input_tx.send(InputMessage::Scroll { dx: 0, dy: delta as i16 });
                 return LRESULT(0);
             }
+            WM_MOUSEHWHEEL => {
+                let delta = ((wparam.0 >> 16) as i16 as i32) / 12;
+                let _ = state.input_tx.send(InputMessage::Scroll { dx: delta as i16, dy: 0 });
+                return LRESULT(0);
+            }
             WM_DESTROY => {
                 PostQuitMessage(0);
                 return LRESULT(0);
