@@ -65,3 +65,11 @@ Muadil seti AnyDesk+RustDesk olarak düzeltildi. v4 tasarım yönü:
 - Bilgi yoğunluğu > minimalizm; uzak masaüstü kullanıcısı hız ister
 
 Durum (v4): macOS tek-ekran konsolidasyonu, iOS hero parity, macOS+iOS canlı oturum HUD'u ve macOS+iOS son-görülen önizleme cache'i implemente edildi. Güvenilen cihaz zinciri uçtan uca düzeltildi (client-store yönü, FFI trustedPeerIds parse hatası, canlı liste tazeleme); trusted kartlarda önizleme+Bağlan+çevrimiçi noktası var. Hata/connecting UX her iki platformda görünür; WAN/iroh yolu ve host onay zinciri (pre-approval sıfır frame, 30sn timeout enforcement) uçtan uca doğrulandı — pozitif çözümleme (resolveApproval(true) → frames=40), auto-accept (frames=58) ve aktif oturum kartı da kanıtlı; onay alerti cihaz adını host-store'dan çözüyor. Pairing PIN'i artık tüketim/TTL sonrası otomatik tazeleniyor — banner hiç bayat PIN göstermez. Canlı önizleme için protokol seviyesinde ayrı thumbnail servisi güvenlik modeli nedeniyle bilinçli olarak backlog'dadır; gizli ekran capture anlamına gelmemelidir (muadil analizi: RustDesk de yalnızca son-oturum thumbnail'i gösterir, mevcut implementasyonumuz parity'dedir).
+
+## v5 (sıfırdan yeniden yazım)
+
+v4'teki AnyDesk tarzı "kimlik + peer id alanı + ayarlar ana ekranda" yaklaşımı terk edildi. Ana ekran artık **cihaz kütüphanesi**: son oturum önizlemeli kartlar, "Yakındaki cihazlar" (eşleşmemiş, üstte) ve "Cihazlarım" (eşleşmiş). Tek dokunuş = bağlan; eşleşmemiş cihazda 6 haneli kod sorulur, ardından oturum hemen açılır. Hex kimlik yalnızca "Kimlikle bağlan" ve Ayarlar'da görünür.
+
+- macOS: kenar çubuğu (Cihazlar / Bu Mac / Ayarlar). "Bu Mac" tek akış: uzaktan erişim anahtarı → izinler → yeni cihaz ekle (QR + kod) → bu Mac'e erişebilen cihazlar → seçenekler. Menü çubuğu ajanı pencere kapalıyken de çalışır.
+- Oturum: görüntü tüm alanda; kontroller Liquid Glass. macOS'ta üst kenara yaklaşınca belirir, iOS'ta köşedeki tutamaktan açılıp 5 sn sonra kapanır.
+- Renk: tek vurgu `Riflo.accent`, durum renkleri yalnızca durum bildirir. Kartlar `background.secondary`; cam yalnızca kontrollerde.

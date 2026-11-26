@@ -33,8 +33,7 @@ public struct LibraryView: View {
             VStack(alignment: .leading, spacing: 28) {
                 switch directory.status {
                 case .starting:
-                    ProgressView("Riflo hazırlanıyor…")
-                        .frame(maxWidth: .infinity, minHeight: 280)
+                    StartingView()
                 case .failed(let message):
                     ContentUnavailableView("Riflo başlatılamadı", systemImage: "exclamationmark.triangle", description: Text(message))
                 case .ready:
@@ -202,6 +201,30 @@ struct DeviceCard: View {
         .accessibilityValue(device.statusText)
         .accessibilityHint(device.isPaired ? "Bağlanır" : "Eşleştirme kodu sorar")
         .accessibilityIdentifier("device-\(device.id)")
+    }
+}
+
+/// Kimlik anahtar zincirinden yüklenirken. macOS izin penceresi başka bir pencerenin
+/// arkasında kalabildiği için bekleme uzarsa ne yapılacağı söylenir.
+private struct StartingView: View {
+    @State private var slow = false
+    var body: some View {
+        VStack(spacing: 14) {
+            ProgressView()
+            Text("Riflo hazırlanıyor…").foregroundStyle(.secondary)
+            if slow {
+                Text("Cihaz kimliği anahtar zincirinden okunuyor. Bir izin penceresi açıldıysa \"Her Zaman İzin Ver\"i seçin.")
+                    .font(.callout)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 380)
+                    .transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 280)
+        .task {
+            try? await Task.sleep(for: .seconds(4))
+            withAnimation { slow = true }
+        }
     }
 }
 
