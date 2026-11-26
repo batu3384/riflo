@@ -364,7 +364,7 @@ pub unsafe extern "C" fn riflo_host_create(out_host: *mut *mut RifloHost) -> i32
                                 if !needs_approval {
                                     true
                                 } else {
-                                    let (request_id, receiver) = {
+                                    let (_request_id, receiver) = {
                                         let Ok(mut guard) = approval.lock() else {
                                             candidate.close(4, b"approval unavailable");
                                             continue;
