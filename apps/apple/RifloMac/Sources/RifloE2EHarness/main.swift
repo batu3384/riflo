@@ -485,9 +485,11 @@ print("e2e-harness: başlatılıyor codec=\(codecArg.rawValue)")
                     state.hostInputEvents.append(String(describing: event))
                     state.lock.unlock()
                 },
-                onClipboard: { text in
+                onClipboard: { content in
                     state.lock.lock()
-                    state.hostClipboardText = text
+                    if case .text(let text) = content {
+                        state.hostClipboardText = text
+                    }
                     state.lock.unlock()
                 }
             )
@@ -538,9 +540,11 @@ print("e2e-harness: başlatılıyor codec=\(codecArg.rawValue)")
                     state.clientCursorEvents += 1
                     state.lock.unlock()
                 },
-                onClipboard: { text in
+                onClipboard: { content in
                     state.lock.lock()
-                    state.clientClipboardText = text
+                    if case .text(let text) = content {
+                        state.clientClipboardText = text
+                    }
                     state.lock.unlock()
                 },
                 onAudio: { samples in

@@ -32,6 +32,11 @@ public final class Preferences {
     public var directTouch: Bool {
         didSet { defaults.set(directTouch, forKey: Keys.directTouch) }
     }
+    /// Oturum sırasında host ekranı karartılır — uzak istemci her şeyi görür,
+    /// odadaki biri yalnızca siyah ekran görür (Jump Desktop Privacy Mode karşılığı).
+    public var privacyBlanking: Bool {
+        didSet { defaults.set(privacyBlanking, forKey: Keys.privacyBlanking) }
+    }
     /// Pano senkronu (iki yönlü metin).
     public var clipboardSync: Bool {
         didSet { defaults.set(clipboardSync, forKey: Keys.clipboardSync) }
@@ -46,6 +51,7 @@ public final class Preferences {
         static let clipboardSync = "riflo.clipboardSync"
         static let preventSleep = "riflo.preventSleep"
         static let directTouch = "riflo.directTouch"
+        static let privacyBlanking = "riflo.privacyBlanking"
     }
 
     private init() {
@@ -58,5 +64,6 @@ public final class Preferences {
         clipboardSync = defaults.object(forKey: Keys.clipboardSync) as? Bool ?? true
         preventSleep = defaults.object(forKey: Keys.preventSleep) as? Bool ?? true
         directTouch = defaults.object(forKey: Keys.directTouch) as? Bool ?? true
+        privacyBlanking = defaults.bool(forKey: Keys.privacyBlanking)
     }
 }

@@ -188,6 +188,9 @@ struct ThisMacView: View {
                 .onChange(of: preferences.requireApproval) { host.applyApprovalPolicy() }
             Divider()
             SwitchRow(title: "Bağlantı bitince ekranı kilitle", detail: nil, isOn: $preferences.lockOnSessionEnd)
+            SwitchRow(title: "Bağlantı sırasında ekranı karart",
+                      detail: "Uzak istemci masaüstünü görmeye devam eder; bu Mac'in ekranında yalnızca siyah görünür",
+                      isOn: $preferences.privacyBlanking)
             Divider()
             SwitchRow(title: "Mac'i uyanık tut", detail: "Uzaktan erişim açıkken Mac boşta uyumaz; internetten bağlanabilmek için gerekli. Ekran yine kapanır.",
                       isOn: $preferences.preventSleep)

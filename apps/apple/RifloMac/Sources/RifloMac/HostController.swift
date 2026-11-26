@@ -12,6 +12,7 @@ final class HostController: NSObject, @unchecked Sendable {
     private(set) var peerId = ""
     private var handle: RifloHostHandle?
     private var capture: CaptureEngine?
+    private let shield = PrivacyShield()
     private var availableDisplays: [SCDisplay]?
     private var activeDisplayIndex = 0
     private var encoder: EncodeEngine?
@@ -228,6 +229,7 @@ final class HostController: NSObject, @unchecked Sendable {
                 } else {
                     encoder?.requestKeyframe()
                 }
+                applyPrivacyShield()
             } catch {
                 if running {
                     Thread.sleep(forTimeInterval: 0.5)
@@ -313,6 +315,12 @@ final class HostController: NSObject, @unchecked Sendable {
                         self.cursorTracker = nil
                         self.clipboardSync?.stop()
                         self.clipboardSync = nil
+                        Task { @MainActor in
+                            self.shield.hide()
+                        }
+                        Task {
+                            await self.capture?.updateExclusions([])
+                        }
                         self.service?.sessionEnded()
                     }
                     return
@@ -389,6 +397,21 @@ final class HostController: NSObject, @unchecked Sendable {
         if peer.caps & hevcDecode != 0 { return .hevc }
         if peer.caps & h264Decode != 0 { return .h264 }
         return .hevc
+    }
+
+    /// Gizlilik kalkanı: tercih açıksa fiziksel ekranı karartır, kalkan pencereleri
+    /// yakalama filtresinden hariç tutulur — uzak istemci gerçek masaüstünü görmeye devam eder.
+    /// SCWindow Sendable değil; SCStream API'si thread-safe olduğu için opak taşıma kutusu yeterli.
+    private struct WindowBox: @unchecked Sendable {
+        let windows: [SCWindow]
+    }
+
+    private func applyPrivacyShield() {
+        Task { @MainActor in
+            guard Preferences.shared.privacyBlanking else { return }
+            let box = WindowBox(windows: await self.shield.show())
+            await self.capture?.updateExclusions(box.windows)
+        }
     }
 
     /// Client monitör seçtiğinde yakalama hattını yeni display'e taşır.

@@ -38,7 +38,10 @@ public final class CaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable 
         super.init()
     }
 
+    private var activeDisplay: SCDisplay?
+
     public func start(display: SCDisplay, configuration: CaptureConfiguration) async throws {
+        activeDisplay = display
         let filter = SCContentFilter(display: display, excludingWindows: [])
         let streamConfig = SCStreamConfiguration()
         streamConfig.width = configuration.width
@@ -64,6 +67,14 @@ public final class CaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable 
             self.stream = nil
             throw MediaError.captureUnavailable("startCapture failed: \(error.localizedDescription)")
         }
+    }
+
+    /// Verilen pencereleri yakalamanın dışında tutar — gizlilik kalkanı siyah penceresi
+    /// host'ta görünür ama uzak istemciye gitmez. Boş listeyle filtre sıfırlanır.
+    public func updateExclusions(_ windows: [SCWindow]) async {
+        guard let stream, let display = activeDisplay else { return }
+        let filter = SCContentFilter(display: display, excludingWindows: windows)
+        try? await stream.updateContentFilter(filter)
     }
 
     public func updateFrameRate(fps: Int) async {
