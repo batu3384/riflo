@@ -17,6 +17,26 @@ targets:
       - path: Support/Assets.xcassets
     info:
       path: Support/Info.plist
+      # xcodegen Info.plist'i her üretimde bu listeden yeniden yazar — anahtarlar burada tutulmalı
+      properties:
+        CFBundleDisplayName: Riflo
+        CFBundleShortVersionString: "1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        NSLocalNetworkUsageDescription: Riflo, aynı ağdaki bilgisayarlarınızı bulmak ve onlara bağlanmak için yerel ağı kullanır.
+        NSBonjourServices:
+          - _riflo._udp
+        NSCameraUsageDescription: Eşleştirme karekodunu taramak için kamera kullanılır.
+        UIRequiresFullScreen: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
     dependencies:
       - package: RifloKit
         product: RifloKit

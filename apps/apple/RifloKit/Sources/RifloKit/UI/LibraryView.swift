@@ -390,6 +390,8 @@ private struct StartingView: View {
 
 private struct EmptyLibrary: View {
     @State private var spin = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    private var unit: CGFloat { sizeClass == .compact ? 0.7 : 1 }
 
     var body: some View {
         VStack(spacing: 28) {
@@ -397,13 +399,13 @@ private struct EmptyLibrary: View {
                 ForEach(0..<3) { index in
                     Circle()
                         .stroke(Riflo.brand, lineWidth: 1.5)
-                        .frame(width: 90 + CGFloat(index) * 55, height: 90 + CGFloat(index) * 55)
+                        .frame(width: (90 + CGFloat(index) * 55) * unit, height: (90 + CGFloat(index) * 55) * unit)
                         .opacity(0.5 - Double(index) * 0.14)
                 }
                 Circle()
                     .trim(from: 0, to: 0.22)
                     .stroke(AngularGradient(colors: [.clear, Riflo.cyan], center: .center), style: StrokeStyle(lineWidth: 60))
-                    .frame(width: 140, height: 140)
+                    .frame(width: 140 * unit, height: 140 * unit)
                     .rotationEffect(.degrees(spin ? 360 : 0))
                     .blur(radius: 6)
                     .opacity(0.5)
@@ -413,7 +415,7 @@ private struct EmptyLibrary: View {
                     .frame(width: 78, height: 78)
                     .glassEffect(.regular, in: .circle)
             }
-            .frame(height: 210)
+            .frame(height: 210 * unit)
             .onAppear {
                 withAnimation(.linear(duration: 3.5).repeatForever(autoreverses: false)) { spin = true }
             }
@@ -424,13 +426,16 @@ private struct EmptyLibrary: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: 440)
             }
-            ViewThatFits {
-                HStack(spacing: 12) { steps }
-                VStack(spacing: 10) { steps }
+            Group {
+                if sizeClass == .compact {
+                    VStack(spacing: 10) { steps }
+                } else {
+                    HStack(alignment: .top, spacing: 12) { steps }
+                }
             }
             .frame(maxWidth: 720)
         }
-        .frame(maxWidth: .infinity, minHeight: 420)
+        .frame(maxWidth: .infinity, minHeight: 360 * unit)
     }
 
     @ViewBuilder private var steps: some View {
@@ -453,7 +458,7 @@ private struct EmptyLibrary: View {
                 Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             .padding(16)
-            .frame(minWidth: 200, maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
+            .frame(minWidth: 150, maxWidth: .infinity, minHeight: 88, alignment: .topLeading)
             .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
     }

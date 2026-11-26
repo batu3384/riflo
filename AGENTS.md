@@ -41,3 +41,4 @@
 - (çözüldü) dosya teklifi flake'i: input testi merkez tap'i alert butonuna denk geliyordu — test bölümleri yeniden sıralandı (aa7b3db)
 - Bundle kimlikleri: iOS `com.batuhanyuksel.riflo`, macOS `com.batuhanyuksel.riflo.mac`. Takım `7YVWLQPCG4` (otomatik imza). Paket betiği Developer ID sertifikası varsa onunla imzalar (`RIFLO_SIGN_IDENTITY` ile değiştirilebilir).
 - Tasarım incelemesi için DEBUG `-uitest-demo` örnek cihazlar yükler (iki platform).
+- iOS Info.plist anahtarları `project.yml` › `info.properties` içinde tutulur; xcodegen `Support/Info.plist`'i her üretimde yeniden yazar (elle eklenen anahtar kaybolur).
