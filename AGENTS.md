@@ -53,7 +53,7 @@ TAMAMLANANLAR (hepsi derlenmiş/test edilmiş, çoğu TestFlight 202611261740 + 
 - P3-13 sohbet uçtan uca (protokol 0x09 + FFI + iki platform UI + host panel; çift yön testli)
 - P3-14 bağlantı detay popover'ı
 - P3-16 kısmi: tray PNG simgesi+aktif nokta rozeti, QR pairing penceresi (qrwindow.rs owner-drawn),
-  PIN reuse (U4). KALDI: exe-ico gömme (llvm-rc gerek — brew llvm), installer, kod imzalama
+  PIN reuse (U4). exe-ico GOMULDU (embed-resource+llvm-rc). KALDI: installer, kod imzalama
 - P4-19 self-host relay: EndpointConfig.relay_url + RIFLO_RELAY_URL + docs/self-host-relay.md
 - P4-18 Windows client v1: riflo.exe pair/connect — decode/render/input/pano/ses hepsi kablolu.
   HİÇ GERÇEK DONANIMDA ÇALIŞTIRILMADI. Bilinen v1 sınırları: cihaz listesi UI yok (peer id elle),
@@ -67,6 +67,7 @@ AÇIK BÜYÜK İŞLER (sıradaki oturumlar için implementasyon planı):
   yetmez — EncodeEngine callback'i tek. Önce "ikinci bağlantı reddediliyor" UX'ini düzeltmek daha ucuz.
 - P4-20 Windows servisi: session-0 process + IPC (named pipe), kullanıcı oturumunda ajan.
   UAC/kilit ekranı girdisi ancak servisten. Büyük iş — ayrı oturum.
+- QR payload formati iOS scanner ile birebir dogrulandi (v=1&id&pin&ip&port, port=primary_udp_port)
 - P1-4 PC testi: kullanıcı dist/windows/riflo.exe'yi çalıştıracak — İLK testte beklenecekler:
   SmartScreen uyarısı, tray simgesi, QR pairing akışı. Muhtemel sorunlar: COM init thread'leri,
   mDNS Windows firewall izni (ilk çalıştırmada izin diyaloğu çıkar — kabul edilmeli)
