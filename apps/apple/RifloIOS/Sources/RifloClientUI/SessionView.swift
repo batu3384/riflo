@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 import QuartzCore
 import RifloCore
@@ -11,13 +12,14 @@ public struct SessionView: View {
     @ObservedObject var controller: ClientSessionController
     @Environment(\.scenePhase) private var scenePhase
     @State private var showFilePicker = false
+    @State private var softwareKeyboardVisible = false
 
     public init(controller: ClientSessionController) {
         self.controller = controller
     }
 
     public var body: some View {
-        GestureCaptureView(controller: controller)
+        GestureCaptureView(controller: controller, softwareKeyboardVisible: softwareKeyboardVisible)
             .accessibilityIdentifier("riflo-session-surface")
             .ignoresSafeArea()
             .overlay(alignment: .bottom) {
@@ -146,6 +148,16 @@ public struct SessionView: View {
                         .accessibilityLabel(controller.audioMuted ? "Sesi aç" : "Sesi kapat")
                         .accessibilityIdentifier("riflo-audio-toggle")
                         Button {
+                            softwareKeyboardVisible.toggle()
+                        } label: {
+                            Image(systemName: "keyboard")
+                                .padding(8)
+                                .background(.ultraThinMaterial, in: Circle())
+                                .foregroundStyle(softwareKeyboardVisible ? RifloTheme.accent : .primary)
+                        }
+                        .accessibilityLabel(softwareKeyboardVisible ? "Klavyeyi gizle" : "Klavyeyi göster")
+                        .accessibilityIdentifier("riflo-keyboard-toggle")
+                        Button {
                             showFilePicker = true
                         } label: {
                             Image(systemName: "doc.badge.arrow.up")
@@ -227,6 +239,9 @@ func inputEvent(from output: GestureOutput) -> InputEvent? {
 struct GestureCaptureView: UIViewRepresentable {
     let controller: ClientSessionController
 
+    /// yazılım klavyesi görünürlüğü — toolbar toggle'ı dışarıdan bağlanır
+    var softwareKeyboardVisible: Bool = false
+
     func makeUIView(context: Context) -> TouchCaptureView {
         let view = TouchCaptureView()
         view.isMultipleTouchEnabled = true
@@ -245,8 +260,15 @@ struct GestureCaptureView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: TouchCaptureView, context: Context) {
-        if uiView.window != nil, !uiView.isFirstResponder {
-            uiView.becomeFirstResponder()
+        if softwareKeyboardVisible {
+            // yazılım klavye isteniyor — gizli alan odağı alınca klavye açılır;
+            // dokunma yüzeyi hardware-key odağını korur, çakışmazlar
+            uiView.keyboardField?.becomeFirstResponder()
+        } else {
+            uiView.keyboardField?.resignFirstResponder()
+            if uiView.window != nil, !uiView.isFirstResponder {
+                uiView.becomeFirstResponder()
+            }
         }
     }
 }
@@ -258,8 +280,31 @@ final class TouchCaptureView: UIView {
     private var touchIds: [ObjectIdentifier: Int] = [:]
     private var nextId = 1
     private var longPressTimer: Timer?
+    /// yazılım klavyesi için gizli giriş alanı — first responder olunca klavye açılır;
+    /// karakterler delegate üzerinden HID key event'lerine çevrilir
+    private(set) var keyboardField: SoftwareKeyboardField?
 
     override class var layerClass: AnyClass { CAMetalLayer.self }
+
+    private func ensureKeyboardField() {
+        guard keyboardField == nil else { return }
+        let field = SoftwareKeyboardField()
+        field.onKey = onKey
+        // isHidden yerine alpha — hidden view bazı iOS sürümlerinde first responder olamıyor
+        field.frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+        field.alpha = 0.01
+        addSubview(field)
+        keyboardField = field
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        // updateUIView timing'i güvenilmez — window'a eklenir eklenmez klavye odağı alınır.
+        if window != nil {
+            ensureKeyboardField()
+            becomeFirstResponder()
+        }
+    }
 
     func attachRenderer(_ renderer: MetalRenderer) {
         guard let metalLayer = layer as? CAMetalLayer else { return }
@@ -296,15 +341,6 @@ final class TouchCaptureView: UIView {
     // hardware keyboard — iPad klavye/trackpad kullanımı için uzak masaüstünde kritik.
     // first responder olmazsak press'ler bize ulaşmaz.
     override var canBecomeFirstResponder: Bool { true }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        // updateUIView timing'i güvenilmez — window'a eklenir eklenmez klavye odağı alınır.
-        if window != nil {
-            becomeFirstResponder()
-        }
-    }
-
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         var handled = false
         for press in presses {
@@ -358,4 +394,115 @@ final class TouchCaptureView: UIView {
         }
     }
 }
+
+
+// MARK: - Yazılım klavyesi giriş alanı
+
+/// iPhone/iPad yazılım klavyesinden gelen metni HID key event'lerine çeviren
+/// gizli text field. Standart teknik: alan hep tek sentinel karakter tutar,
+/// insertion/deletion delegate'te yakalanıp key event'e çevrilir — alan boş
+/// kalırsa backspace event'i üretilemez.
+final class SoftwareKeyboardField: UITextField, UITextFieldDelegate {
+    var onKey: (UInt32, Bool) -> Void = { _, _ in }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        delegate = self
+        text = " "
+        autocorrectionType = .no
+        spellCheckingType = .no
+        smartQuotesType = .no
+        smartDashesType = .no
+        smartInsertDeleteType = .no
+        keyboardType = .asciiCapable
+        returnKeyType = .default
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
+        if string.isEmpty {
+            // silme — backspace HID usage 0x2A
+            emitKey(0x2A)
+        } else {
+            for scalar in string {
+                emitChar(scalar)
+            }
+        }
+        // sentinel korunur — bir sonraki backspace'in üretilebilmesi için
+        DispatchQueue.main.async { [weak self] in
+            if self?.text != " " { self?.text = " " }
+        }
+        return false
+    }
+
+    private func emitKey(_ usage: UInt32, shift: Bool = false) {
+        // shift gerektiren karakterlerde sıra: shiftDown keyDown keyUp shiftUp —
+        // wire sıra garantili, host aynı sırayla inject eder
+        if shift { onKey(0xE1, true) }
+        onKey(usage, true)
+        onKey(usage, false)
+        if shift { onKey(0xE1, false) }
+    }
+
+    /// ASCII karakteri US-layout HID usage + shift durumuna çevirir.
+    /// Uluslararası karakterler taşınmaz — host kendi layout'unda çözer,
+    /// remote-desktop standardı budur.
+    private func emitChar(_ char: Character) {
+        if let (usage, shift) = SoftwareKeyboardField.hidUsage(for: char) {
+            emitKey(usage, shift: shift)
+        }
+    }
+
+    static func hidUsage(for char: Character) -> (UInt32, Bool)? {
+        switch char {
+        case "a"..."z":
+            return (0x04 + UInt32(char.asciiValue! - Character("a").asciiValue!), false)
+        case "A"..."Z":
+            return (0x04 + UInt32(char.asciiValue! - Character("A").asciiValue!), true)
+        case "1"..."9":
+            return (0x1E + UInt32(char.asciiValue! - Character("1").asciiValue!), false)
+        case "0": return (0x27, false)
+        case "\n": return (0x28, false)  // return
+        case "\t": return (0x2B, false)  // tab
+        case " ": return (0x2C, false)    // space
+        case "-": return (0x2D, false)
+        case "=": return (0x2E, false)
+        case "[": return (0x2F, false)
+        case "]": return (0x30, false)
+        case "\\": return (0x31, false)
+        case ";": return (0x33, false)
+        case "'": return (0x34, false)
+        case "`": return (0x35, false)
+        case ",": return (0x36, false)
+        case ".": return (0x37, false)
+        case "/": return (0x38, false)
+        // shift'li semboller — US layout
+        case "!": return (0x1E, true)
+        case "@": return (0x1F, true)
+        case "#": return (0x20, true)
+        case "$": return (0x21, true)
+        case "%": return (0x22, true)
+        case "^": return (0x23, true)
+        case "&": return (0x24, true)
+        case "*": return (0x25, true)
+        case "(": return (0x26, true)
+        case ")": return (0x27, true)
+        case "_": return (0x2D, true)
+        case "+": return (0x2E, true)
+        case "{": return (0x2F, true)
+        case "}": return (0x30, true)
+        case "|": return (0x31, true)
+        case ":": return (0x33, true)
+        case "\"": return (0x34, true)
+        case "~": return (0x35, true)
+        case "<": return (0x36, true)
+        case ">": return (0x37, true)
+        case "?": return (0x38, true)
+        default: return nil
+        }
+    }
+}
+
+
 #endif

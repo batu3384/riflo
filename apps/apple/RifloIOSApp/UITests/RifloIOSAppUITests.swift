@@ -96,5 +96,21 @@ final class RifloIOSAppUITests: XCTestCase {
         let cursor = app.images["riflo-remote-cursor"]
         XCTAssertTrue(cursor.waitForExistence(timeout: 8), "host imleci render edilmedi — cross-device cursor çalışmıyor")
 
+        // 10) yazılım klavyesi — toggle açılıp yazılan karakter host'a HID key
+        // event'i olarak ulaşmalı ('a' = usage 0x04). EN SONDA: klavye açıkken
+        // diğer assertion'lar etkilenmesin
+        try? "".write(toFile: "/tmp/riflo-host-input.log", atomically: true, encoding: .utf8)
+        app.buttons["riflo-keyboard-toggle"].tap()
+        Thread.sleep(forTimeInterval: 1.2)
+        app.typeText("a")
+        let keyDeadline = Date().addingTimeInterval(6)
+        var keyLog = ""
+        while Date() < keyDeadline {
+            keyLog = (try? String(contentsOfFile: "/tmp/riflo-host-input.log", encoding: .utf8)) ?? ""
+            if keyLog.contains("key(usageId: 4, down: true") { break }
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+        XCTAssertTrue(keyLog.contains("key(usageId: 4, down: true"), "yazılım klavyesi host'a ulaşmadı — key event yok: \(keyLog)")
+
     }
 }
