@@ -1,6 +1,6 @@
 # Riflo Mimari Şartnamesi
 
-Durum: Faz 1 taslağı / uygulama referansı  
+Durum: hedef şartname. 2026-11-26 uygulama: C ABI (`riflo-ffi`), UniFFI yok. Windows arayüzü `riflo-winapp` (tray + yerel pencere); WinUI 3 yok. `RifloService` yok. Oturum, pano ve dosya `riflo-net` içindedir. Güncel iş listesi `AGENTS.md`.  
 Kapsam: macOS, Windows ve iOS arasında yerel ağ öncelikli, düşük gecikmeli uzak masaüstü.
 
 ## 1. Mimari Hedefler

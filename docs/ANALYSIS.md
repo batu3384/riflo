@@ -1,6 +1,8 @@
 # Riflo Uçtan Uca Analiz ve Eksiklik Envanteri
 
-Tarih: Faz 2 kapanışı sonrası. Bu belge, şartnameye göre mevcut durumu, tüm eksikleri ve öncelikli uygulama sırasını tanımlar. Her madde tamamlandıkça işaretlenir.
+Bu dosya tarihçe günlüğüdür. Üstteki maddeler faz 2 anındaki eksikleri anlatır ve güncel durumu yansıtmaz. Güncel mimari `docs/ARCHITECTURE.md` başındaki uygulama notu, güvenlik `docs/SECURITY.md` §15, iş listesi `AGENTS.md`.
+
+Tarih: Faz 2 kapanışı sonrası. Bu belge, şartnameye göre o tarihteki durumu ve öncelikli uygulama sırasını tanımlar.
 
 ## Mevcut Durum (Doğrulanmış)
 
