@@ -283,7 +283,11 @@ public struct GestureEngine: Sendable {
     private func relativeOutput(dx: Double, dy: Double, dt: Double) -> [GestureOutput] {
         guard dx != 0 || dy != 0 else { return [] }
         let speed = hypot(dx, dy) / max(dt, 0.001)
-        let gain: Double = speed > Self.accelerationThreshold ? Self.accelerationGain : 1.0
+        // 180 pt/sn'ye kadar 1x, ~400 pt/sn'de 2.2x'e yumuşak çıkar. Üstü sabit.
+        let ceiling = Self.accelerationThreshold * 2.2
+        let t = min(max((speed - Self.accelerationThreshold) / (ceiling - Self.accelerationThreshold), 0), 1)
+        let smooth = t * t * (3 - 2 * t)
+        let gain = 1 + (Self.accelerationGain - 1) * smooth
         let outDx = Int32((dx * gain).rounded())
         let outDy = Int32((dy * gain).rounded())
         guard outDx != 0 || outDy != 0 else { return [] }

@@ -54,7 +54,7 @@ final class GestureEngineTests: XCTestCase {
         var engine = GestureEngine()
         _ = engine.handle(sample(1, .began, 100, 100, 0.0))
         _ = engine.handle(sample(1, .moved, 101, 100, 0.01))
-        // 16ms'de 20pt → 1250 pt/sn > 180 eşiği — 2.2x kazanç: 44
+        // 16ms'de 20pt → 1250 pt/sn, eğrinin tepesi 2.2x: 44
         let fast = engine.handle(sample(1, .moved, 121, 100, 0.026))
         XCTAssertEqual(fast, [.cursorRelative(dx: 44, dy: 0)])
     }
