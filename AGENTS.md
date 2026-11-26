@@ -45,6 +45,33 @@ Uçtan uca çalışıyor: protokol 0x09, FFI, client UI (iOS+macOS rozetli düğ
 menü çubuğu paneli. Windows host sessiz — bilinçli erteleme. ChatPanel RifloKit'te public,
 messages+onSend closure alıyor; host HostService.ChatStore + HostChatWindow NSPanel kullanıyor.
 
+## Faz durumu (2026-11-26, commit 32857c3 sonrası)
+
+TAMAMLANANLAR (hepsi derlenmiş/test edilmiş, çoğu TestFlight 202611261740 + dist'te):
+- P0 güvenlik üçlüsü, P1 tamamı (arka plan, PNG pano, sürükle-bırak, gizlilik modu, klavye kaydırma)
+- P2-10 120fps, P2-11 araştırması (4:4:4 yazılım encoder ister — karar ertelendi)
+- P3-13 sohbet uçtan uca (protokol 0x09 + FFI + iki platform UI + host panel; çift yön testli)
+- P3-14 bağlantı detay popover'ı
+- P3-16 kısmi: tray PNG simgesi+aktif nokta rozeti, QR pairing penceresi (qrwindow.rs owner-drawn),
+  PIN reuse (U4). KALDI: exe-ico gömme (llvm-rc gerek — brew llvm), installer, kod imzalama
+- P4-19 self-host relay: EndpointConfig.relay_url + RIFLO_RELAY_URL + docs/self-host-relay.md
+- P4-18 Windows client v1: riflo.exe pair/connect — decode/render/input/pano/ses hepsi kablolu.
+  HİÇ GERÇEK DONANIMDA ÇALIŞTIRILMADI. Bilinen v1 sınırları: cihaz listesi UI yok (peer id elle),
+  runtime mem::forget, LAN auto-discovery yok
+- MFT runtime bitrate + kesintisiz keyframe (ICodecAPI); fps runtime değişimi sınırı belgeli
+
+AÇIK BÜYÜK İŞLER (sıradaki oturumlar için implementasyon planı):
+- P4-22 çoklu oturum: mevcut yapı tek capture→tek encoder→tek session. Fan-out için:
+  encoder çıktısını session'lara çoğaltan broadcast katmanı gerekir (send_video_frame per-session,
+  kareler Arc<Bytes> ile paylaşılabilir). Mac'te HostController tek session alanını Vec'ye çevirmek
+  yetmez — EncodeEngine callback'i tek. Önce "ikinci bağlantı reddediliyor" UX'ini düzeltmek daha ucuz.
+- P4-20 Windows servisi: session-0 process + IPC (named pipe), kullanıcı oturumunda ajan.
+  UAC/kilit ekranı girdisi ancak servisten. Büyük iş — ayrı oturum.
+- P1-4 PC testi: kullanıcı dist/windows/riflo.exe'yi çalıştıracak — İLK testte beklenecekler:
+  SmartScreen uyarısı, tray simgesi, QR pairing akışı. Muhtemel sorunlar: COM init thread'leri,
+  mDNS Windows firewall izni (ilk çalıştırmada izin diyaloğu çıkar — kabul edilmeli)
+- iPad landscape + donanım klavye tekrar testi: fiziksel cihaz gerekir
+
 ## Doğrulama komutları
 
 - iOS uçtan uca XCUITest:
