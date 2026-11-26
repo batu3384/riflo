@@ -108,14 +108,18 @@ HostSession::new(connection: RifloConnection, encoder: Arc<dyn EncoderControl>,
 
 **Tray**: `tray-icon` crate (tauri projesi, aktif bakımı var). PIN gösterimi v1: MessageBoxW (windows crate zaten bağımlılık).
 
-## riflo-winapp devam noktası (session kesildiği yer)
+## riflo-winapp durum (güncel)
 
-Yapılanlar: crate scaffold + workspace kaydı + main.rs + host.rs (accept loop, session spawn, capture/pano zinciri) + tray.rs stub'ı yazıldı. COMMIT EDİLMEDİ henüz — commit at.
+✅ DOĞRULANDI: cargo-xwin zinciri çalışıyor; `cargo xwin build -p riflo-winapp --target x86_64-pc-windows-msvc --release` temiz derleniyor, statik CRT'li windows-subsystem riflo.exe üretiliyor (dist/windows/riflo.exe). Host daemon, mDNS duyurusu, tray menüsü (PIN göster/uzaktan erişim/çıkış), MessageBox PIN akışı, HKCU autostart hepsi yazılı ve derleniyor.
 
-Doğrulanmadı ve tahmini yazılan kısımlar (Windows makinesinde/cargo-xwin ile ilk derlemede düzeltilecek):
-- `HostSession::new` callback imzaları: input_callback'in `Box<dyn FnMut(InputMessage)+Send>` olup olmadığı — riflo-net/src/session.rs başındaki InputCallback/ClipboardCallback type alias'larına bak.
-- `candidate.into()` → RifloConnection dönüşümü: riflo-ffi'de riflo_host_accept_session (~lib.rs:514+) nasıl yapıyorsa aynen kopyala.
-- `session.is_alive()` var mı — yoksa alternatif canlılık kontrolü.
-- `hostname` crate bağımlılık listesinde YOK — ya ekle ya windows API ile al.
-- tray.rs gerçek tray-icon event loop'u içermiyor, placeholder.
-- KeyringIdentityStore/TrustedPeers::persistent/NetError::Identity varyantlarının varlığı doğrulanmadı.
+YAPILMAMIŞ / sonraki fazlar:
+- Gerçek Windows PC'de hiç ÇALIŞTIRILMADI — runtime davranışı doğrulanmadı (tray event loop, pairing akışı, capture). İlk PC testi kritik.
+- require-approval diyaloğu (şu an trusted peer'lar auto-accept; macOS varsayılanıyla aynı)
+- WoL MAC adresi duyuruda None
+- Gerçek .ico varlığı (şu an programatik düz kare)
+- QR gösterimi
+- Client (kontrol eden) fazı — hiç başlanmadı; D3D11Renderer hazır
+- Windows servisi (oturum açılmadan erişim, UAC/kilit ekranı) — ayrı büyük faz
+- Installer/imzalama — exe şu an imzasız, SmartScreen uyarısı çıkar
+
+Derleme komutu: cargo xwin build -p riflo-winapp --target x86_64-pc-windows-msvc --release

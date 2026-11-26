@@ -1,12 +1,16 @@
+#![windows_subsystem = "windows"]
+
 //! Riflo Windows uygulaması — sistem tepsisi host daemon'ı.
 //! Faz 1: kontrol edilen taraf (host). Kimlik, endpoint, eşleştirme, oturum kabulü.
 //! Faz 2 (sonra): kontrol eden taraf (client UI).
 //!
-//! DOĞRULAMA DURUMU: bu crate macOS'ta derlenemez (ring cross-compile engeli).
-//! Windows makinede `cargo build` ile doğrulanacak; derleme hataları orada giderilecek.
+//! cargo-xwin ile macOS'tan çapraz derlenir:
+//! `cargo xwin build -p riflo-winapp --target x86_64-pc-windows-msvc --release`
 
 #[cfg(windows)]
 mod host;
+#[cfg(windows)]
+mod autostart;
 #[cfg(windows)]
 mod tray;
 

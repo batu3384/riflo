@@ -2,7 +2,7 @@
 //! Rust-native portu. Güvenlik modeli birebir: yalnızca trusted peer'lar, PIN tek
 //! kullanımlık ve kısa ömürlü, require-approval politikası korunur.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use riflo_crypto::{DevicePublicKey, IdentityStore, KeyringIdentityStore, TrustedPeers};
 use riflo_host_win::{
@@ -18,11 +18,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub struct HostState {
     pub pairing: Arc<PairingState>,
     pub remote_access: AtomicBool,
-    pub require_approval: AtomicBool,
     pub stop: Arc<AtomicBool>,
 }
 
 pub fn run() {
+    crate::autostart::register();
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
     runtime.block_on(async {
         if let Err(err) = run_inner().await {
@@ -32,13 +32,13 @@ pub fn run() {
     });
 }
 
-async fn run_inner() -> riflo_net::Result<()> {
+async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
     // kimlik: Windows Credential Manager (keyring crate windows backend'i)
     let store = KeyringIdentityStore::new("ai.riflo", "device-identity")
-        .map_err(|e| riflo_net::NetError::Identity(e.to_string()))?;
+        .map_err(|e| format!("kimlik deposu açılamadı: {e}"))?;
     let identity = store
         .load_or_create()
-        .map_err(|e| riflo_net::NetError::Identity(e.to_string()))?;
+        .map_err(|e| format!("kimlik yüklenemedi: {e}"))?;
     let host_pub = *identity.public_key().as_bytes();
 
     // güven listesi rol bazlı ayrı — macOS'taki mimariyle aynı (bkz. AGENTS.md)
@@ -57,21 +57,26 @@ async fn run_inner() -> riflo_net::Result<()> {
     let config = EndpointConfig::new(identity.clone(), NetworkMode::Internet, policy);
     let endpoint = RifloEndpoint::bind(config).await?;
 
+    // yerel ağ duyurusu — aynı ağdaki istemciler cihazı görsün; WoL MAC'i faz 2'de
+    // advertiser drop'da duyuruyu durdurur — run_inner tray loop'tan hiç çıkmadığı için yaşar
+    let device_name =
+        std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into());
+    let _advertiser = endpoint.primary_udp_port().and_then(|port| {
+        riflo_net::MdnsPorts::single(port).ok().and_then(|ports| {
+            riflo_net::MdnsAdvertiser::start(endpoint.local_peer(), ports, &device_name, None).ok()
+        })
+    });
+
     let state = Arc::new(HostState {
         pairing: Arc::clone(&pairing),
         remote_access: AtomicBool::new(true),
-        require_approval: AtomicBool::new(false),
         stop: Arc::new(AtomicBool::new(false)),
     });
-
-    // mDNS duyurusu — yerel ağda keşif için; host adı cihaz adı olarak
-    let device_name = hostname::get()
-        .map(|h| h.to_string_lossy().into_owned())
-        .unwrap_or_else(|_| "Windows PC".into());
 
     // oturum kabul döngüsü — ffi lib.rs:391-470 kalıbının Rust-native portu
     let accept_state = Arc::clone(&state);
     let accept_trusted = Arc::clone(&trusted);
+    let accept_name = device_name.clone();
     tokio::spawn(async move {
         loop {
             if accept_state.stop.load(Ordering::Relaxed) {
@@ -91,7 +96,11 @@ async fn run_inner() -> riflo_net::Result<()> {
             if is_trusted {
                 // require-approval: v1'de tray üzerinden onay — faz 1'de AutoAccept,
                 // policy altyapısı korunur (SECURITY.md §7)
-                spawn_session(candidate.into(), accept_state.stop.clone());
+                // zehirli/bayat conn'leri atla — ffi riflo_host_accept ile aynı süzgeç
+                if candidate.is_closed() {
+                    continue;
+                }
+                spawn_session(candidate, accept_state.stop.clone());
                 continue;
             }
             if accept_state.pairing.is_armed() {
@@ -100,7 +109,7 @@ async fn run_inner() -> riflo_net::Result<()> {
                     &accept_state.pairing,
                     &accept_trusted,
                     &host_pub,
-                    &device_name,
+                    &accept_name,
                 )
                 .await;
                 continue;
@@ -109,9 +118,8 @@ async fn run_inner() -> riflo_net::Result<()> {
         }
     });
 
-    // tray + PIN gösterimi — ayrı modülde (tray.rs faz 1 devamında)
+    // tray mesaj pompası ana thread'i hiç bırakmaz; çıkış tray menüsünden process::exit ile
     crate::tray::run(state, device_name);
-    Ok(())
 }
 
 /// Kabul edilen bağlantı için HostSession + capture zinciri kurar.
@@ -135,7 +143,7 @@ fn spawn_session(connection: riflo_net::RifloConnection, stop: Arc<AtomicBool>) 
             control.clone(),
             input_callback,
             clipboard_callback,
-            1400,
+            1100,
             monitor_callback,
         )
         .await
@@ -173,7 +181,7 @@ fn spawn_session(connection: riflo_net::RifloConnection, stop: Arc<AtomicBool>) 
         });
 
         // oturum veya uygulama kapanana kadar bekle
-        while !stop.load(Ordering::Relaxed) && session.is_alive() {
+        while !stop.load(Ordering::Relaxed) && !session.connection().is_closed() {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
         capture_stop.store(true, Ordering::Relaxed);

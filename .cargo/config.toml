@@ -1,0 +1,3 @@
+# Windows hedefi için statik CRT — riflo.exe VC++ redist gerektirmeden tek başına çalışır
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
