@@ -515,7 +515,13 @@ private struct TrustedSection: View {
     private func trustedRow(_ peer: TrustedPeer) -> some View {
         VStack(spacing: 8) {
             HStack(spacing: 10) {
-                TrustedPreview(peerId: peer.id)
+                ZStack(alignment: .bottomTrailing) {
+                    TrustedPreview(peerId: peer.id)
+                    if appState.devices.contains(where: { $0.peerId == peer.id }) {
+                        RifloTheme.StatusDot(size: 7)
+                            .offset(x: 2, y: 2)
+                    }
+                }
                 Text(peer.name.isEmpty ? "İsimsiz cihaz" : peer.name)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(RifloTheme.textPrimary)
