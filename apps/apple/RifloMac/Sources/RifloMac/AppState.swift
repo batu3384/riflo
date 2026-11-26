@@ -218,6 +218,10 @@ final class AppState {
             host?.stop()
             host = nil
             hostEnabled = false
+            // host kapanınca pairing altyapısı da ölür — banner ölü PIN'le açık kalmasın
+            pairingPin = nil
+            pairingWatchTask?.cancel()
+            pairingWatchTask = nil
         } else {
             let controller = HostController()
             do {
