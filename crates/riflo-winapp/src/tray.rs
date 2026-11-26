@@ -64,10 +64,28 @@ pub fn run(state: Arc<HostState>, device_name: String) -> ! {
         // menü olaylarını işle — channel non-blocking; mesaj pompasıyla dönüşümlü
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             if event.id == pin_id {
-                // her basışta yeni PIN — diyalogda görünen her zaman geçerli koddur
-                // (arm eski PIN'i geçersiz kılar; PinStatus'tan PIN geri okunamaz)
-                let pin = state.pairing.arm(120).unwrap_or_else(|_| "kod üretilemedi".into());
-                show_pin_messagebox(&pin);
+                // geçerli PIN varken aynısı gösterilir — yenisi eskiyi geçersiz
+                // kılardı; kullanıcı ekrandaki kodu giremeden ezilmesin (U4)
+                let pin = {
+                    let mut cache = state.pin_cache.lock().unwrap();
+                    let fresh = cache
+                        .as_ref()
+                        .map(|(_, at)| at.elapsed() < std::time::Duration::from_secs(105))
+                        .unwrap_or(false);
+                    if fresh {
+                        cache.as_ref().unwrap().0.clone()
+                    } else {
+                        let pin = state.pairing.arm(120).unwrap_or_else(|_| "------".into());
+                        *cache = Some((pin.clone(), std::time::Instant::now()));
+                        pin
+                    }
+                };
+                let ip = lan_ipv4().unwrap_or_else(|| "0.0.0.0".into());
+                let payload = format!(
+                    "riflo://pair?v=1&id={}&pin={}&ip={}&port={}",
+                    state.self_peer_id, pin, ip, state.self_udp_port
+                );
+                crate::qrwindow::show(&pin, &payload);
             } else if event.id == kill_id {
                 state.terminate_all_sessions();
             } else if event.id == access_id {
@@ -221,4 +239,13 @@ pub fn show_pin_messagebox(pin: &str) {
 #[cfg(not(windows))]
 pub fn ask_approval_messagebox(_peer_label: &str) -> bool {
     false
+}
+
+/// UDP connect hilesiyle yerel IPv4 — trafik göndermez, yalnızca yönlendirme
+/// tablosundan çıkış arayüzünü öğrenir. QR payload'unun LAN ip alanı için.
+fn lan_ipv4() -> Option<String> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("8.8.8.8:80").ok()?;
+    let addr = socket.local_addr().ok()?;
+    Some(addr.ip().to_string())
 }

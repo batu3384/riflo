@@ -14,6 +14,8 @@ mod host;
 #[cfg(windows)]
 mod identity;
 #[cfg(windows)]
+mod qrwindow;
+#[cfg(windows)]
 mod tray;
 
 #[cfg(windows)]

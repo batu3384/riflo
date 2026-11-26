@@ -29,6 +29,11 @@ pub struct HostState {
     /// canlı oturumların kapatma bayrakları — liste uzunluğu aktif oturum sayısı;
     /// "tüm bağlantıları kes" hepsini set eder
     pub sessions: Mutex<Vec<Arc<AtomicBool>>>,
+    /// son arm edilen PIN + zamanı — geçerliliği bitmeden tekrar basılırsa aynı kod gösterilir
+    pub pin_cache: Mutex<Option<(String, std::time::Instant)>>,
+    /// QR payload için: kendi peer id'miz ve endpoint portu
+    pub self_peer_id: String,
+    pub self_udp_port: u16,
 }
 
 impl HostState {
@@ -101,6 +106,9 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
         require_approval: AtomicBool::new(false),
         stop: Arc::new(AtomicBool::new(false)),
         sessions: Mutex::new(Vec::new()),
+        pin_cache: Mutex::new(None),
+        self_peer_id: endpoint.local_peer().to_string(),
+        self_udp_port: endpoint.primary_udp_port().unwrap_or(0),
     });
 
     // oturum kabul döngüsü — ffi lib.rs:391-470 kalıbının Rust-native portu
