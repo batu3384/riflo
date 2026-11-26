@@ -61,6 +61,7 @@ public struct LibraryView: View {
                 VStack(alignment: .leading, spacing: 26) {
                     header
                     if let banner { banner }
+                    if directory.status == .ready { remoteEntry }
                     switch directory.status {
                     case .starting:
                         StartingView()
@@ -89,7 +90,8 @@ public struct LibraryView: View {
                 Button {
                     connectById = true
                 } label: {
-                    Label("Uzaktaki cihaza bağlan", systemImage: "globe")
+                    Label("Uzaktan bağlan", systemImage: "globe")
+                        .labelStyle(.titleAndIcon)
                 }
                 .help("Farklı ağdaki bir cihaza kimliğiyle bağlan")
             }
@@ -125,6 +127,32 @@ public struct LibraryView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Farklı ağdaki cihaza bağlanma girişi — araç çubuğundaki simge tek başına bulunmuyordu.
+    private var remoteEntry: some View {
+        Button {
+            connectById = true
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "globe")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(Riflo.brand)
+                    .frame(width: 40, height: 40)
+                    .glassEffect(.regular, in: .circle)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Başka ağdaki cihaza bağlan").font(.headline)
+                    Text("Evden uzaktayken veya hücresel veride — QR ya da kimlikle, uçtan uca şifreli")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.callout.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .padding(12)
+            .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityIdentifier("riflo-remote-entry")
     }
 
     private func summary(online: Int) -> String {

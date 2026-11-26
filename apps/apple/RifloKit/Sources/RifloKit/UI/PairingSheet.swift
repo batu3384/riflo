@@ -158,6 +158,7 @@ struct ConnectByIdSheet: View {
     @State private var code = ""
     @State private var working = false
     @State private var error: String?
+    @State private var scanning = false
     @FocusState private var codeFocused: Bool
 
     private var trimmedId: String { peerId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
@@ -177,6 +178,20 @@ struct ConnectByIdSheet: View {
                     Text("Farklı ağdaki cihazlar için — uçtan uca şifreli").font(.caption).foregroundStyle(.secondary)
                 }
             }
+            #if os(iOS)
+            Button {
+                scanning = true
+            } label: {
+                Label("Mac ekranındaki QR kodu tara", systemImage: "qrcode.viewfinder")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            .buttonStyle(.glassProminent)
+            .disabled(working)
+            .accessibilityIdentifier("riflo-remote-scan")
+            Text("ya da kimlikle").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+            #endif
             Text("Karşı Mac'te Riflo › Bu Mac'te görünen cihaz kimliğini yapıştırın. İlk bağlantıda orada \"Eşleştirme kodu göster\"e basıp kodu da girin; sonraki bağlantılarda kod gerekmez.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -216,6 +231,32 @@ struct ConnectByIdSheet: View {
         .frame(width: 480)
         #endif
         .presentationDetents([.large])
+        #if os(iOS)
+        .fullScreenCover(isPresented: $scanning) {
+            QrScannerView { payload in
+                scanning = false
+                scanned(payload)
+            } onDismiss: {
+                scanning = false
+            }
+            .ignoresSafeArea()
+        }
+        #endif
+    }
+
+    /// QR: kimlik + tek kullanımlık kod. Aynı ağda değilsek eşleşme internet yolundan yapılır.
+    private func scanned(_ payload: String) {
+        working = true
+        error = nil
+        Task {
+            do {
+                let device = try await directory.pair(qr: payload)
+                if let session = directory.connect(device) { onOpen(session) }
+            } catch {
+                self.error = error.localizedDescription
+            }
+            working = false
+        }
     }
 
     private func submit() {
