@@ -2,6 +2,7 @@
 import RifloCore
 import RifloMedia
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// iPhone/iPad oturumu: görüntü ekranın tamamında. Kontroller köşedeki küçük
@@ -13,6 +14,7 @@ public struct SessionScreen: View {
     @State private var controlsOpen = true
     @AppStorage("riflo.controlsHintShown") private var controlsHintShown = false
     @State private var keyboard = false
+    @State private var keyboardHeight: CGFloat = 0
     @State private var importing = false
     @State private var typing = false
     @State private var zoomReset = 0
@@ -35,6 +37,8 @@ public struct SessionScreen: View {
                 .allowsHitTesting(false)
             SessionStatusOverlay(session: session, onClose: onClose)
         }
+        .padding(.bottom, keyboard ? keyboardHeight : 0)
+        .animation(.snappy(duration: 0.25), value: keyboardHeight)
         .overlay(alignment: .topTrailing) {
             if session.state == .connected { controls.padding(10) }
         }
@@ -62,6 +66,13 @@ public struct SessionScreen: View {
         .statusBarHidden()
         .fileOfferAlert(session)
         .sheet(isPresented: $typing) { TypeTextSheet(session: session) }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            let screen = UIScreen.main.bounds
+            // klavye ekran dışına kaydıysa yükseklik sıfır
+            let visible = max(0, screen.maxY - frame.minY)
+            keyboardHeight = visible > 0 ? visible - 12 : 0
+        }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { result in
             if case .success(let url) = result { session.sendFile(url: url) }
         }

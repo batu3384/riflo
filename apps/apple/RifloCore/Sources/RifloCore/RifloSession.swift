@@ -442,7 +442,7 @@ extension RifloClientHandle {
         // | CAP_OPUS_AUDIO(512) | CAP_CLIPBOARD(1024) | CAP_FILE_TRANSFER(2048) = 3937
         // VideoToolbox her iki codec'i de decode eder; eksik bit ilanı host'un codec
         // negotiation'ını bozuyordu (H264 fallback kararı verilemezdi)
-        try? rifloSession.announceCapabilities(3937, maxFps: 60, maxWidth: 2560, maxHeight: 1440)
+        try? rifloSession.announceCapabilities(3937, maxFps: 120, maxWidth: 2560, maxHeight: 1440)
         return rifloSession
     }
 

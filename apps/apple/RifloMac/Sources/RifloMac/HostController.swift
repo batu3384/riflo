@@ -342,7 +342,9 @@ final class HostController: NSObject, @unchecked Sendable {
         }
         let peer = session?.peerCapabilities()
         let fpsCap = peer.map { Int(min($0.maxFps, 120)) } ?? 60
-        let targetFps = min(60, max(24, fpsCap))
+        // tavan 120: kalite profili çalışma zamanında fps'i kısar (Dengeli=60);
+        // Akıcı profilde ProMotion/144Hz istemciler tam akışkanlık alır
+        let targetFps = min(120, max(24, fpsCap))
         // en-boy oranını koruyarak client tavanına küçült
         var encWidth = display.width
         var encHeight = display.height
