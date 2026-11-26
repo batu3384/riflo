@@ -97,6 +97,7 @@ pub fn pair_and_save(peer_text: Option<&str>, pin: &str) -> Result<(), String> {
 
 /// setup'tan UI thread'e geçen kanal demeti.
 struct ClientChannels {
+    session: Arc<ClientSession>,
     input_tx: tokio_mpsc::UnboundedSender<InputMessage>,
     clip_tx: tokio_mpsc::UnboundedSender<ClipboardMessage>,
     frame_rx: std_mpsc::Receiver<Decoded>,
@@ -226,6 +227,7 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
     });
 
     Ok(ClientChannels {
+        session,
         input_tx,
         clip_tx: clip_out_tx,
         frame_rx,
@@ -234,6 +236,23 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
 }
 
 fn run_window(channels: ClientChannels) {
+    // bağlantı gözcüsü: hwnd henüz yok — kanalla alınır, kopma halinde pencere kapanır
+    let (hwnd_tx, hwnd_rx) = std_mpsc::channel::<usize>();
+    std::thread::spawn(move || {
+        let Ok(hwnd_raw) = hwnd_rx.recv() else { return };
+        let session = channels.session;
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            if session.connection().is_closed() {
+                unsafe {
+                    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+                    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+                    let _ = PostMessageW(Some(HWND(hwnd_raw as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                break;
+            }
+        }
+    });
     unsafe {
         let class_name = w!("RifloClientWindow");
         let wc = WNDCLASSW {
@@ -269,10 +288,14 @@ fn run_window(channels: ClientChannels) {
             None,
             Some(state_ptr as *const _),
         );
-        if hwnd.as_ref().map(|h| h.0.is_null()).unwrap_or(true) {
-            let _ = Box::from_raw(state_ptr);
-            return;
-        }
+        let hwnd = match hwnd {
+            Ok(hwnd) if !hwnd.0.is_null() => hwnd,
+            _ => {
+                let _ = Box::from_raw(state_ptr);
+                return;
+            }
+        };
+        let _ = hwnd_tx.send(hwnd.0 as usize);
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).into() {
