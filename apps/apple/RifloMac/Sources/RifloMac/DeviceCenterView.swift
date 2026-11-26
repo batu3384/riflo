@@ -58,8 +58,17 @@ struct DeviceCenterView: View {
                            pin.count == 6 {
                             appState.pair(device, pin: pin) { success in
                                 if success {
-                                    appState.connect(to: device) { peerId in
-                                        openWindow(id: "session", value: peerId)
+                                    // -uitest-remoteconnect: LAN pair ile trust kurulduktan sonra
+                                    // WAN/iroh yolu (0.0.0.0) doğrulanır — kullanıcının uzak cihaz
+                                    // input'u ile gittiği yolun aynısı
+                                    if CommandLine.arguments.contains("-uitest-remoteconnect") {
+                                        appState.connectRemote(peerId: device.peerId) { peerId in
+                                            openWindow(id: "session", value: peerId)
+                                        }
+                                    } else {
+                                        appState.connect(to: device) { peerId in
+                                            openWindow(id: "session", value: peerId)
+                                        }
                                     }
                                 }
                             }
