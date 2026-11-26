@@ -61,7 +61,13 @@ TAMAMLANANLAR (hepsi derlenmiş/test edilmiş, çoğu TestFlight 202611261740 + 
 - MFT runtime bitrate + kesintisiz keyframe (ICodecAPI); fps runtime değişimi sınırı belgeli
 
 AÇIK BÜYÜK İŞLER (sıradaki oturumlar için implementasyon planı):
-- P4-22 çoklu oturum: mevcut yapı tek capture→tek encoder→tek session. Fan-out için:
+- P4-22 çoklu oturum: AĞ KATMANI DOĞRULANDI — host_serves_two_concurrent_client_sessions
+  testi yeşil (tek endpoint, 2 eşzamanlı oturum, byte-exact). Kalan iş yalnızca uygulama
+  katmanı: Mac'te HostController.session→sessions[] fan-out (encoder callback'i tüm
+  oturumlara send_video_frame), Windows'ta capture/encoder tekilleştirme (şu an her oturum
+  kendi pipeline'ını kuruyor — 2× encode yükü). Tek capture+encoder → N session broadcast
+  yeterli; input her iki oturumdan da kabul edilebilir (tek kullanıcı). Eski davranış notu:
+  mevcut yapı tek capture→tek encoder→tek session. Fan-out için:
   encoder çıktısını session'lara çoğaltan broadcast katmanı gerekir (send_video_frame per-session,
   kareler Arc<Bytes> ile paylaşılabilir). Mac'te HostController tek session alanını Vec'ye çevirmek
   yetmez — EncodeEngine callback'i tek. Önce "ikinci bağlantı reddediliyor" UX'ini düzeltmek daha ucuz.
