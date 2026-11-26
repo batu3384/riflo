@@ -126,12 +126,12 @@ public struct SessionScreen: View {
                                 .glassEffect(.regular, in: .circle)
                                 .accessibilityIdentifier("riflo-audio-active")
                         }
-                        round("chevron.up", label: "Kontrolleri gizle") { controlsOpen = false }
+                        round("chevron.up", label: "Kontrolleri gizle", hint: "Kontrolleri gizler; geri getirmek için ekranın sağ üst köşesine dokunun") { controlsOpen = false }
                     }
                     HStack(spacing: 8) {
-                        round("keyboard", label: keyboard ? "Klavyeyi gizle" : "Klavyeyi göster", active: keyboard) { keyboard.toggle() }
+                        round("keyboard", label: keyboard ? "Klavyeyi gizle" : "Klavyeyi göster", active: keyboard, hint: "Yazılım klavyesini açar; yazdıklarınız uzak bilgisayara gider") { keyboard.toggle() }
                             .accessibilityIdentifier("riflo-keyboard-toggle")
-                        round("arrow.up.doc", label: "Dosya gönder") { importing = true }
+                        round("arrow.up.doc", label: "Dosya gönder", hint: "Bu cihazdan uzak bilgisayara dosya aktarır") { importing = true }
                             .accessibilityIdentifier("riflo-send-file-button")
                         round("bubble.left.and.bubble.right", label: "Sohbet") { chatOpen = true }
                             .overlay(alignment: .topTrailing) { ChatBadge(count: session.unreadChat).offset(x: 6, y: -6) }
@@ -164,7 +164,7 @@ public struct SessionScreen: View {
         }
     }
 
-    private func round(_ symbol: String, label: String, active: Bool = false, tint: Color? = nil, action: @escaping () -> Void) -> some View {
+    private func round(_ symbol: String, label: String, active: Bool = false, tint: Color? = nil, hint: String = "", action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.body.weight(.medium))
@@ -174,6 +174,7 @@ public struct SessionScreen: View {
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: .circle)
         .accessibilityLabel(label)
+        .accessibilityHint(hint)
     }
 }
 
