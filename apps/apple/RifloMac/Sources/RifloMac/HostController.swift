@@ -20,7 +20,11 @@ final class HostController: NSObject, @unchecked Sendable {
     private var cursorTracker: CursorTracker?
     private let injector = InputInjector()
     private var acceptThread: Thread?
-    private var session: RifloSession?
+    /// P4-22 çoklu oturum: tek capture+encoder pipeline'ı tüm oturumlara yayın yapar.
+    /// İlk oturum pipeline'ı kurar (caps'i belirler), sonrakiler aynı akışı paylaşır —
+    /// yeni katılan için keyframe zorlanır. Son oturum kapanınca pipeline yıkılır.
+    private var sessions: [RifloSession] = []
+    private var pipelineStarting = false
     private var clipboardSync: ClipboardSync?
     private var running = false
     private let lock = NSLock()
@@ -180,36 +184,42 @@ final class HostController: NSObject, @unchecked Sendable {
                         self?.clipboardSync?.applyRemote(content)
                     }
                 )
-                cursorTracker?.stop()
-                cursorTracker = nil
-                clipboardSync?.stop()
-                clipboardSync = nil
                 lock.lock()
-                let previous = self.session
-                self.session = session
+                sessions.append(session)
+                let isFirst = sessions.count == 1
                 lock.unlock()
-                previous?.close()
                 self.startSessionWatch(session)
-                let size = self.screenSize()
-                let tracker = CursorTracker(screenWidth: size.width, screenHeight: size.height) { [weak session] x, y in
-                    guard let session else { return }
-                    Task.detached {
-                        try? session.sendCursorPosition(x: x, y: y)
-                    }
-                }
-                self.cursorTracker = tracker
-                tracker.start()
-                let sync = ClipboardSync { [weak session] content in
-                    guard let session else { return }
-                    Task.detached {
-                        switch content {
-                        case .text(let text): try? session.sendClipboardText(text)
-                        case .png(let data): try? session.sendClipboardPng(data)
+                // cursor/pano host seviyesinde kaynaklar: ilk oturumda kurulur,
+                // yayın tüm oturumlara fan-out edilir
+                if isFirst {
+                    let size = self.screenSize()
+                    let tracker = CursorTracker(screenWidth: size.width, screenHeight: size.height) { [weak self] x, y in
+                        guard let self else { return }
+                        let targets = self.currentSessions()
+                        Task.detached {
+                            for target in targets { try? target.sendCursorPosition(x: x, y: y) }
                         }
                     }
+                    self.cursorTracker = tracker
+                    tracker.start()
+                    let sync = ClipboardSync { [weak self] content in
+                        guard let self else { return }
+                        let targets = self.currentSessions()
+                        Task.detached {
+                            for target in targets {
+                                switch content {
+                                case .text(let text): try? target.sendClipboardText(text)
+                                case .png(let data): try? target.sendClipboardPng(data)
+                                }
+                            }
+                        }
+                    }
+                    self.clipboardSync = sync
+                    sync.start()
+                } else {
+                    // paylaşılan akışa yeni katılan decode'a hemen başlayabilsin
+                    encoder?.requestKeyframe()
                 }
-                self.clipboardSync = sync
-                sync.start()
                 // Gelen dosya sessizce kabul edilmez: kullanıcı menü çubuğundan onaylar.
                 session.setFileOfferHandler { [weak self, weak session] offer in
                     guard let session else { return }
@@ -226,10 +236,13 @@ final class HostController: NSObject, @unchecked Sendable {
                     }
                 }
                 // gönderme yolu: store panelden çağırır; oturum bitince sıfırlanır
-                Task { @MainActor [weak self, weak session] in
+                Task { @MainActor [weak self] in
                     self?.service?.chat.send = { text in
-                        guard let session else { return }
-                        Task.detached { try? session.sendChat(text) }
+                        guard let self else { return }
+                        let targets = self.currentSessions()
+                        Task.detached {
+                            for target in targets { try? target.sendChat(text) }
+                        }
                         Task { @MainActor [weak self] in self?.service?.chat.appendSent(text) }
                     }
                     self?.service?.chat.markRead()
@@ -238,7 +251,9 @@ final class HostController: NSObject, @unchecked Sendable {
                     let list = self.monitorInfoList(displays)
                     Task.detached { try? session.sendMonitors(list) }
                 }
-                if capture == nil {
+                // capture nil ama kurulumu sürüyor olabilir (async Task) — çift pipeline'ı önle
+                if capture == nil && !pipelineStarting {
+                    pipelineStarting = true
                     startMediaPipeline()
                 } else {
                     encoder?.requestKeyframe()
@@ -255,6 +270,7 @@ final class HostController: NSObject, @unchecked Sendable {
     private func startMediaPipeline() {
         Task { [weak self] in
             guard let self else { return }
+            defer { self.pipelineStarting = false }
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
                 guard let display = content.displays.first else { return }
@@ -262,7 +278,7 @@ final class HostController: NSObject, @unchecked Sendable {
                 self.activeDisplayIndex = 0
                 try await self.startCapturePipeline(display: display)
                 // oturum varsa monitör listesini gönder
-                if let session = self.session, content.displays.count > 0 {
+                for session in self.currentSessions() where content.displays.count > 0 {
                     let list = self.monitorInfoList(content.displays)
                     Task.detached { try? session.sendMonitors(list) }
                 }
@@ -298,26 +314,33 @@ final class HostController: NSObject, @unchecked Sendable {
         }
     }
 
-    private var sessionWatchTask: Task<Void, Never>?
+    /// Lock altında oturum listesinin kopyası — fan-out noktaları bunu kullanır.
+    func currentSessions() -> [RifloSession] {
+        lock.lock()
+        let copy = sessions
+        lock.unlock()
+        return copy
+    }
 
-    /// Oturum koptuğunda medya hattını durdur — bağlantısız host'un 60fps
-    /// capture+encode ile CPU/pil yakmasını önler. Pipeline yeni oturumda
-    /// acceptLoop'un capture==nil dalıyla yeniden kurulur.
+    /// Oturum koptuğunda listeden düşer; son oturum koptuğunda medya hattı yıkılır —
+    /// bağlantısız host'un capture+encode ile CPU/pil yakmasını önler.
+    /// Pipeline yeni ilk-oturumda acceptLoop'un capture==nil dalıyla yeniden kurulur.
     private func startSessionWatch(_ session: RifloSession) {
-        sessionWatchTask?.cancel()
-        sessionWatchTask = Task.detached { [weak self] in
+        // watch task oturum kapanınca kendiliğinden çıkar — ayrıca iptal/takip gerekmez
+        Task.detached { [weak self] in
             while !Task.isCancelled {
                 if session.isClosed {
                     await MainActor.run { [weak self] in
                         guard let self else { return }
                         self.lock.lock()
-                        let current = self.session
+                        self.sessions.removeAll { $0 === session }
+                        let remaining = self.sessions.count
                         self.lock.unlock()
-                        // yalnızca hâlâ aynı oturumsa durdur — yeni oturum kurulduysa dokunma
-                        guard current === session else { return }
-                        self.lock.lock()
-                        self.session = nil
-                        self.lock.unlock()
+                        // başka oturumlar akışı kullanmaya devam ediyor — pipeline'a dokunma
+                        guard remaining == 0 else {
+                            self.service?.sessionEnded()
+                            return
+                        }
                         Task {
                             await self.capture?.stop()
                             self.capture = nil
@@ -351,11 +374,11 @@ final class HostController: NSObject, @unchecked Sendable {
         // ilan ettiği fps/çözünürlük tavanları encode yapılandırmasını sınırlar:
         // 5K host → 1440p client senaryosunda bant/CPU israfı önlenir.
         var capsWaited = 0
-        while session?.peerCapabilities() == nil && capsWaited < 20 {
+        while currentSessions().first?.peerCapabilities() == nil && capsWaited < 20 {
             try? await Task.sleep(for: .milliseconds(25))
             capsWaited += 1
         }
-        let peer = session?.peerCapabilities()
+        let peer = currentSessions().first?.peerCapabilities()
         let fpsCap = peer.map { Int(min($0.maxFps, 120)) } ?? 60
         // tavan 120: kalite profili çalışma zamanında fps'i kısar (Dengeli=60);
         // Akıcı profilde ProMotion/144Hz istemciler tam akışkanlık alır
@@ -405,10 +428,7 @@ final class HostController: NSObject, @unchecked Sendable {
     /// Peer capabilities'e göre codec seçimi — caps bitleri riflo-protocol ile aynı:
     /// HEVC_DECODE=1<<0, H264_DECODE=1<<4.
     private func negotiatedCodec() -> VideoCodec {
-        lock.lock()
-        let session = self.session
-        lock.unlock()
-        guard let session, let peer = session.peerCapabilities() else { return .hevc }
+        guard let session = currentSessions().first, let peer = session.peerCapabilities() else { return .hevc }
         let hevcDecode: UInt32 = 1 << 0
         let h264Decode: UInt32 = 1 << 4
         if peer.caps & hevcDecode != 0 { return .hevc }
@@ -485,8 +505,8 @@ final class HostController: NSObject, @unchecked Sendable {
         cursorTracker = nil
         clipboardSync?.stop()
         clipboardSync = nil
-        session?.close()
-        session = nil
+        for session in sessions { session.close() }
+        sessions = []
         let capture = self.capture
         self.capture = nil
         Task {
@@ -524,35 +544,35 @@ extension HostController: CaptureAudioOutput {
         guard let converter = pcmConverter else { return }
         let frames = converter.convert(sampleBuffer: sampleBuffer)
         guard !frames.isEmpty else { return }
-        lock.lock()
-        let session = self.session
-        lock.unlock()
-        guard let session else { return }
+        let targets = currentSessions()
+        guard !targets.isEmpty else { return }
         for frame in frames {
-            try? session.sendAudioPcm(frame)
+            for target in targets {
+                try? target.sendAudioPcm(frame)
+            }
         }
     }
 }
 
 extension HostController: EncodeOutput {
     func encodeEngine(_ engine: EncodeEngine, didProduce accessUnit: EncodedAccessUnit) {
-        lock.lock()
-        let session = self.session
-        lock.unlock()
-        guard let session else { return }
+        let targets = currentSessions()
+        guard !targets.isEmpty else { return }
         // VideoToolbox AVCC/hvcC üretir; parametre setleri örnek verisinde bulunmaz.
         // Wire formatı kendi kendine yeterli olmalı: keyframe başına VPS/SPS/PPS
         // 4 bayt big-endian uzunluk önekli NAL olarak gömülür.
         let wireData = HevcWireFormat.embedParameterSets(accessUnit: accessUnit)
         wireData.withUnsafeBytes { buffer in
             guard let base = buffer.baseAddress else { return }
-            try? session.sendVideo(
-                data: base,
-                length: buffer.count,
-                ptsNs: RifloSession.wireDomainPts(accessUnit.presentationTimeNs),
-                codec: accessUnit.codecWireValue,
-                keyframe: accessUnit.isKeyframe
-            )
+            for target in targets {
+                try? target.sendVideo(
+                    data: base,
+                    length: buffer.count,
+                    ptsNs: RifloSession.wireDomainPts(accessUnit.presentationTimeNs),
+                    codec: accessUnit.codecWireValue,
+                    keyframe: accessUnit.isKeyframe
+                )
+            }
         }
     }
 }
