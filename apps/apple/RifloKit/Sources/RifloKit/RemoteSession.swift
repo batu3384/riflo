@@ -48,6 +48,7 @@ public final class RemoteSession: Identifiable {
     public nonisolated let id: String
     public let device: Device
     public let renderer: MetalRenderer?
+    private var videoPause: VideoPause?
     public private(set) var state: State = .connecting
     public private(set) var stats = Stats()
     public private(set) var hasVideo = false
@@ -88,12 +89,34 @@ public final class RemoteSession: Identifiable {
     public func typeText(_ text: String) {
         send(KeyText.events(for: text))
     }
+
+    /// iOS: uygulama arka plana geçince video çözümü duraklatılır (arka planda
+    /// Metal çizimi uygulamayı öldürür); ses ve bağlantı canlı kalır. Öne gelince
+    /// anahtar kare istenip görüntü hızla toparlanır.
+    public func setVideoPaused(_ paused: Bool) {
+        videoPause?.set(paused)
+        if !paused {
+            sink.requestKeyframeNow()
+        }
+    }
     public var path: String { device.isOnline ? "Yerel ağ" : "İnternet" }
 
     private let client: RifloClientHandle
     private let onClose: (String) -> Void
     private let box = SessionBox()
     private let decoder = DecodeEngine()
+    /// Arka plan video duraklatması — ağ thread'inden okunur, kilitli.
+    final class VideoPause: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var isPaused: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return value
+        }
+        func set(_ newValue: Bool) {
+            lock.lock(); value = newValue; lock.unlock()
+        }
+    }
     private let audio = AudioPlaybackEngine()
     private let sink: FrameSink
     /// Girdi sırası korunur: olay başına `Task.detached` tuş/tık sırasını karıştırabiliyordu.
@@ -147,6 +170,8 @@ public final class RemoteSession: Identifiable {
         let audio = audio
         let box = box
         let sink = sink
+        let pause = VideoPause()
+        self.videoPause = pause
         Task.detached(priority: .userInitiated) { [weak self] in
             do {
                 let session = try client.connect(
@@ -160,7 +185,11 @@ public final class RemoteSession: Identifiable {
                             sink.codec = videoCodec == .hevc ? "HEVC" : "H.264"
                         }
                         if decoder.isReady {
-                            decoder.decode(accessUnit: data, presentationTimeNs: pts)
+                            // arka planda Metal'e çizmek iOS'un uygulamayı öldürmesine yol açar:
+                            // çözme atlanır ama akış canlı kalır; öne dönünce keyframe ile toparlanır
+                            if !pause.isPaused {
+                                decoder.decode(accessUnit: data, presentationTimeNs: pts)
+                            }
                         } else {
                             // ilk anahtar kare kaçtıysa decoder hiç hazır olmaz: yenisini iste
                             sink.requestKeyframeThrottled()
@@ -652,5 +681,14 @@ final class FrameSink: DecodeOutput, @unchecked Sendable {
         lock.unlock()
         let box = session
         DispatchQueue.global(qos: .userInitiated).async { try? box?.session?.requestKeyframe() }
+    }
+
+    /// Throttle sayacını atlayan zorunlu istek — duraklatmadan dönüşte
+    /// P-kare zinciri kırık olduğu için toparlanma anahtar kareye bağlı.
+    func requestKeyframeNow() {
+        lock.lock()
+        lastKeyframeRequest = 0
+        lock.unlock()
+        requestKeyframeThrottled()
     }
 }

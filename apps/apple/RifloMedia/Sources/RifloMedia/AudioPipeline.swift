@@ -167,6 +167,13 @@ public final class AudioPlaybackEngine: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard !started, let format else { return }
+        #if os(iOS)
+        // .playback: sessiz anahtarında bile duyulur ve oturum sürerken uygulama
+        // arka planda yaşar — Jump Desktop'ın "background sessions" karşılığı.
+        // Meşru kullanım: uzak bilgisayarın sesi gerçekten çalınıyor.
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        #endif
         engine.attach(player)
         engine.connect(player, to: engine.mainMixerNode, format: format)
         do {
@@ -233,5 +240,8 @@ public final class AudioPlaybackEngine: @unchecked Sendable {
         lock.unlock()
         player.stop()
         engine.stop()
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
     }
 }

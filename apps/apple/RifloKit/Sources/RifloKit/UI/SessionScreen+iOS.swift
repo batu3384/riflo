@@ -78,7 +78,13 @@ public struct SessionScreen: View {
             if !Task.isCancelled { controlsOpen = false }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { session.syncClipboardToHost() }
+            if phase == .active {
+                session.syncClipboardToHost()
+                session.setVideoPaused(false)
+            } else if phase == .background {
+                // arka planda Metal çizimi uygulamayı öldürür — ses ve bağlantı canlı kalır
+                session.setVideoPaused(true)
+            }
         }
     }
 
