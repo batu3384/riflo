@@ -24,7 +24,6 @@ struct MenuBarContent: View {
             model.host.beginPairing()
             showMain(thisMac: true)
         }
-        .disabled(!model.host.running)
         Divider()
         let paired = model.directory.pairedDevices
         if !paired.isEmpty {

@@ -13,6 +13,7 @@ struct RifloMacApp: App {
                 .frame(minWidth: 760, minHeight: 500)
                 .tint(Riflo.accent)
         }
+        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1080, height: 700)
         .commands {
             CommandGroup(replacing: .newItem) {}

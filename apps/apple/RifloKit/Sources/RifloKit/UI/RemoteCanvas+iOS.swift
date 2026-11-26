@@ -69,10 +69,14 @@ struct RemoteCanvas: UIViewRepresentable {
             }
             if filtered.contains(where: { if case .click = $0 { true } else { false } }) { haptic.impactOccurred() }
             let events = filtered.flatMap { translator.events(for: $0) }
-            if !events.isEmpty { session?.send(events) }
+            if !events.isEmpty {
+                session?.predictCursor(from: events)
+                session?.send(events)
+            }
         }
         view.onDirect = { [weak session] events, click in
             if click { haptic.impactOccurred() }
+            session?.predictCursor(from: events)
             session?.send(events)
         }
         view.onKey = { [weak session] usage, down in
@@ -140,7 +144,9 @@ final class TouchCaptureView: UIView {
             if let move = remotePoint(point) { onDirect([move], false) }
         case .moved:
             guard let start = directStart, start.id == ObjectIdentifier(touch), let move = remotePoint(point) else { return }
-            if !directDragging, hypot(point.x - start.point.x, point.y - start.point.y) > 10 {
+            let travel = hypot(point.x - start.point.x, point.y - start.point.y)
+            if travel > 6 { longPressTimer?.invalidate() }
+            if !directDragging, travel > 6 {
                 directDragging = true
                 onDirect([.mouseButton(button: 0, down: true), move], false)
             } else if directDragging {
@@ -182,6 +188,9 @@ final class TouchCaptureView: UIView {
         let center = recognizer.location(in: container)
         switch recognizer.state {
         case .began:
+            if directDragging { onDirect([.mouseButton(button: 0, down: false)], false) }
+            directDragging = false
+            directStart = nil
             pinching = true
             engine.reset()
             longPressTimer?.invalidate()
@@ -280,27 +289,48 @@ final class TouchCaptureView: UIView {
 
     // hardware keyboard — iPad klavye/trackpad kullanımı için uzak masaüstünde kritik.
     // first responder olmazsak press'ler bize ulaşmaz.
+    private var heldHardwareKeys: Set<UInt32> = []
+
     override var canBecomeFirstResponder: Bool { true }
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         var handled = false
         for press in presses {
-            if let key = press.key {
-                onKey(UInt32(key.keyCode.rawValue), true)
-                handled = true
-            }
+            guard let key = press.key else { continue }
+            let code = UInt32(key.keyCode.rawValue)
+            if heldHardwareKeys.insert(code).inserted { onKey(code, true) }
+            handled = true
         }
         if !handled { super.pressesBegan(presses, with: event) }
     }
 
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if !releaseHardware(presses) { super.pressesEnded(presses, with: event) }
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if !releaseHardware(presses) { super.pressesCancelled(presses, with: event) }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        releaseAllHardwareKeys()
+        return super.resignFirstResponder()
+    }
+
+    @discardableResult
+    private func releaseHardware(_ presses: Set<UIPress>) -> Bool {
         var handled = false
         for press in presses {
-            if let key = press.key {
-                onKey(UInt32(key.keyCode.rawValue), false)
-                handled = true
-            }
+            guard let key = press.key else { continue }
+            let code = UInt32(key.keyCode.rawValue)
+            if heldHardwareKeys.remove(code) != nil { onKey(code, false) }
+            handled = true
         }
-        if !handled { super.pressesEnded(presses, with: event) }
+        return handled
+    }
+
+    private func releaseAllHardwareKeys() {
+        for code in heldHardwareKeys { onKey(code, false) }
+        heldHardwareKeys.removeAll()
     }
 
     private func forward(_ touches: Set<UITouch>, phase: TouchSample.Phase, event: UIEvent?) {
@@ -313,8 +343,10 @@ final class TouchCaptureView: UIView {
             return
         }
         let now = ProcessInfo.processInfo.systemUptime
-        // bu olaydaki tüm parmaklar (biten dahil): 1'den fazlaysa iki parmak jesti
-        handleDirect(touches, phase: phase, totalTouches: event?.allTouches?.count ?? touches.count)
+        let total = event?.allTouches?.count ?? touches.count
+        handleDirect(touches, phase: phase, totalTouches: total)
+        // tek parmak dokunmatik modda hareketi handleDirect götürür; motor her karede dönmez
+        if directTouch && total <= 1 && phase == .moved { return }
         for touch in touches {
             let key = ObjectIdentifier(touch)
             if phase == .began, touchIds[key] == nil {
@@ -339,8 +371,19 @@ final class TouchCaptureView: UIView {
         guard let deadline = engine.longPressDeadline else { return }
         let delay = max(0.0, deadline - ProcessInfo.processInfo.systemUptime)
         longPressTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
-            guard let self else { return }
-            self.onOutputs(self.engine.longPressFired())
+            Task { @MainActor in
+                guard let self else { return }
+                let outputs = self.engine.longPressFired()
+                if self.directTouch {
+                    let held = outputs.contains { if case .buttonDown = $0 { true } else { false } }
+                    if held, !self.directDragging {
+                        self.directDragging = true
+                        self.onDirect([.mouseButton(button: 0, down: true)], false)
+                    }
+                } else {
+                    self.onOutputs(outputs)
+                }
+            }
         }
     }
 }

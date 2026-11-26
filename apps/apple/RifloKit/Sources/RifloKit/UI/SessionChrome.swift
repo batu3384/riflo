@@ -11,6 +11,11 @@ struct SessionStatusOverlay: View {
         switch session.state {
         case .connecting:
             card {
+                Image(systemName: session.device.symbol)
+                    .font(.title2.weight(.medium))
+                    .foregroundStyle(Riflo.brand)
+                    .frame(width: 52, height: 52)
+                    .glassEffect(.regular, in: .circle)
                 ProgressView().controlSize(.large)
                 Text("\(session.device.displayName) bağlanıyor…").font(.headline)
                 Text(session.device.isOnline ? "Yerel ağ" : "İnternet üzerinden — biraz sürebilir")
@@ -116,15 +121,43 @@ struct TransferToast: View {
     let session: RemoteSession
     var body: some View {
         if let text = session.transferText {
-            HStack(spacing: 10) {
-                if session.transferActive { ProgressView().controlSize(.small) }
-                else { Image(systemName: "checkmark.circle.fill").foregroundStyle(Riflo.online) }
-                Text(text).font(.callout).lineLimit(1)
-                    .accessibilityIdentifier("riflo-transfer-progress")
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    transferMark
+                    Text(text).font(.callout.weight(.medium)).lineLimit(1)
+                        .accessibilityIdentifier("riflo-transfer-progress")
+                }
+                if session.transferTone == .active, let fraction = session.transferFraction {
+                    Capsule()
+                        .fill(.white.opacity(0.16))
+                        .frame(width: 240, height: 4)
+                        .overlay(alignment: .leading) {
+                            Capsule()
+                                .fill(Riflo.brand)
+                                .frame(width: max(4, 240 * fraction), height: 4)
+                        }
+                        .clipShape(Capsule())
+                        .accessibilityLabel("Aktarım ilerlemesi")
+                        .accessibilityValue("\(Int((fraction * 100).rounded())) yüzde")
+                }
             }
-            .padding(.horizontal, 16).padding(.vertical, 10)
-            .glassEffect(.regular, in: .capsule)
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .frame(minWidth: 240, alignment: .leading)
+            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    @ViewBuilder private var transferMark: some View {
+        switch session.transferTone {
+        case .active:
+            ProgressView().controlSize(.small)
+        case .success:
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(Riflo.online)
+        case .failed:
+            Image(systemName: "xmark.circle.fill").foregroundStyle(Riflo.danger)
+        case .cancelled:
+            Image(systemName: "minus.circle.fill").foregroundStyle(Riflo.warning)
         }
     }
 }
@@ -195,15 +228,60 @@ struct TypeTextSheet: View {
     }
 }
 
-/// Kalite ve ekran seçimi menüsü — iki platformda aynı içerik.
+/// Görüntü kalitesi — menüye gömülü değil; oturum açıkken tek dokunuş.
+struct QualitySwitch: View {
+    @Bindable var session: RemoteSession
+    var embedded = false
+    var onPick: () -> Void = {}
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(RemoteSession.Quality.allCases) { item in
+                let on = session.quality == item
+                Button {
+                    session.quality = item
+                    onPick()
+                } label: {
+                    Text(item.label)
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: embedded ? nil : .infinity, minHeight: embedded ? 28 : 44)
+                        .padding(.horizontal, embedded ? 8 : 2)
+                        .foregroundStyle(on ? Color.white : Color.white.opacity(0.72))
+                }
+                .buttonStyle(.plain)
+                .background { if on { Capsule().fill(Riflo.brand) } }
+                .accessibilityLabel(item.label)
+                .accessibilityHint(item.hint)
+                .accessibilityAddTraits(on ? .isSelected : AccessibilityTraits())
+            }
+        }
+        .padding(embedded ? 2 : 3)
+        .modifier(QualityChrome(embedded: embedded))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Görüntü kalitesi")
+        .animation(.snappy(duration: 0.18), value: session.quality)
+    }
+}
+
+private struct QualityChrome: ViewModifier {
+    var embedded: Bool
+    func body(content: Content) -> some View {
+        if embedded {
+            content
+        } else {
+            content.glassEffect(.regular, in: Capsule())
+        }
+    }
+}
+
+/// Ekran ve oturum seçenekleri. Kalite ayrı durur; burada yalnızca ekran, ses ve izleme kalır.
 struct SessionOptionsMenu: View {
     @Bindable var session: RemoteSession
 
     var body: some View {
         Menu {
-            Picker("Görüntü kalitesi", selection: $session.quality) {
-                ForEach(RemoteSession.Quality.allCases) { Text($0.label).tag($0) }
-            }
             if session.monitors.count > 1 {
                 Picker("Ekran", selection: Binding(get: { session.activeMonitor }, set: { session.selectMonitor($0) })) {
                     ForEach(session.monitors, id: \.monitor_id) { monitor in
@@ -219,6 +297,11 @@ struct SessionOptionsMenu: View {
         .accessibilityLabel("Oturum seçenekleri")
         .accessibilityIdentifier("riflo-quality-menu")
     }
+}
+
+func isUserCancellation(_ error: Error) -> Bool {
+    let ns = error as NSError
+    return ns.domain == NSCocoaErrorDomain && ns.code == NSUserCancelledError
 }
 
 extension View {
@@ -298,10 +381,11 @@ struct ConnectionDetailPanel: View {
 
 /// Oturum içi sohbet paneli — iki platformda aynı.
 public struct ChatMessageItem: Identifiable {
-    public let id = UUID()
+    public let id: UUID
     public let text: String
     public let fromMe: Bool
-    public init(text: String, fromMe: Bool) {
+    public init(id: UUID = UUID(), text: String, fromMe: Bool) {
+        self.id = id
         self.text = text
         self.fromMe = fromMe
     }
@@ -321,62 +405,98 @@ public struct ChatPanel: View {
         self.onAppearAction = onAppearAction
     }
 
+    private var canSend: Bool {
+        !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         if messages.isEmpty {
-                            Text("Karşı tarafla yazışın — mesajlar uçtan uca şifreli gider.")
-                                .font(.callout).foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .center)
-                                .padding(.top, 30)
+                            VStack(spacing: 8) {
+                                Image(systemName: "bubble.left.and.bubble.right")
+                                    .font(.title2)
+                                    .foregroundStyle(Riflo.brand)
+                                Text("Karşı tarafla yazışın").font(.headline)
+                                Text("Mesajlar uçtan uca şifreli gider.")
+                                    .font(.callout).foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.center)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 36)
+                            .padding(.horizontal, 24)
                         }
                         ForEach(messages) { message in
-                            HStack {
-                                if message.fromMe { Spacer(minLength: 40) }
+                            HStack(alignment: .bottom, spacing: 0) {
+                                if message.fromMe { Spacer(minLength: 48) }
                                 Text(message.text)
-                                    .font(.callout)
-                                    .padding(.horizontal, 12).padding(.vertical, 8)
-                                    .background(message.fromMe ? Riflo.accent.opacity(0.85) : Color.secondary.opacity(0.18),
-                                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                    .foregroundStyle(message.fromMe ? .white : .primary)
+                                    .font(.body)
                                     .textSelection(.enabled)
-                                if !message.fromMe { Spacer(minLength: 40) }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 10)
+                                    .foregroundStyle(.white)
+                                    .background {
+                                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                            .fill(message.fromMe ? AnyShapeStyle(Riflo.brand) : AnyShapeStyle(Color.white.opacity(0.10)))
+                                            .overlay {
+                                                if !message.fromMe {
+                                                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                                        .strokeBorder(.white.opacity(0.08))
+                                                }
+                                            }
+                                    }
+                                if !message.fromMe { Spacer(minLength: 48) }
                             }
                             .id(message.id)
                         }
                     }
-                    .padding(12)
+                    .padding(14)
+                    .animation(.snappy(duration: 0.22), value: messages.count)
                 }
+                .rifloHideScrollLine()
                 .onChange(of: messages.count) {
-                    // panel açıkken gelen mesajlar okunmuş sayılır — rozet şişmez
                     onAppearAction()
                     if let last = messages.last {
-                        withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                        withAnimation(.snappy(duration: 0.22)) { proxy.scrollTo(last.id, anchor: .bottom) }
+                    }
+                }
+                .onAppear {
+                    if let last = messages.last {
+                        proxy.scrollTo(last.id, anchor: .bottom)
                     }
                 }
             }
-            Divider()
             HStack(spacing: 8) {
-                TextField("Mesaj", text: $draft)
-                    .textFieldStyle(.roundedBorder)
+                TextField("Mesaj", text: $draft, axis: .vertical)
+                    .lineLimit(1...4)
+                    .textFieldStyle(.plain)
                     .focused($focused)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(.white.opacity(0.08), in: Capsule())
                     #if os(iOS)
                     .textInputAutocapitalization(.sentences)
+                    .submitLabel(.send)
                     #endif
                     .onSubmit(send)
                     .accessibilityIdentifier("riflo-chat-input")
                 Button(action: send) {
-                    Image(systemName: "arrow.up.circle.fill").font(.title2)
+                    Image(systemName: "arrow.up")
+                        .font(.body.weight(.bold))
+                        .foregroundStyle(canSend ? Color.white : Color.white.opacity(0.35))
+                        .frame(width: 44, height: 44)
+                        .background(canSend ? AnyShapeStyle(Riflo.brand) : AnyShapeStyle(Color.white.opacity(0.10)), in: Circle())
                 }
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .buttonStyle(.plain)
+                .disabled(!canSend)
                 .accessibilityLabel("Gönder")
                 .accessibilityIdentifier("riflo-chat-send")
             }
-            .padding(10)
+            .padding(12)
         }
-        .frame(minWidth: 300, minHeight: 320)
+        .frame(minWidth: 320, minHeight: 360)
         .onAppear {
             onAppearAction()
             focused = true
@@ -384,7 +504,9 @@ public struct ChatPanel: View {
     }
 
     private func send() {
-        onSend(draft)
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        onSend(text)
         draft = ""
     }
 }

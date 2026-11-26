@@ -16,6 +16,7 @@ public struct SessionWindowView: View {
     @State private var chatOpen = false
     @State private var importing = false
     @State private var typing = false
+    @State private var fileError: String?
 
     public init(session: RemoteSession, onClose: @escaping () -> Void) {
         self.session = session
@@ -28,6 +29,8 @@ public struct SessionWindowView: View {
             RemoteCanvasMac(session: session) { location in
                 pointerMoved(location)
             }
+            .opacity(session.hasVideo ? 1 : 0)
+            .animation(.smooth(duration: 0.28), value: session.hasVideo)
             .accessibilityIdentifier("riflo-session-surface")
             .onDrop(of: [.fileURL], isTargeted: $dropTargeted, perform: drop)
             .overlay {
@@ -49,24 +52,39 @@ public struct SessionWindowView: View {
             SessionStatusOverlay(session: session, onClose: onClose)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if chromeVisible && session.state == .connected || session.state == .connected && typing {
-                toolbar
-                    .padding(.top, 10)
-                    .transition(.move(edge: .top).combined(with: .opacity))
+            Group {
+                if session.state == .connected && (chromeVisible || typing) {
+                    toolbar
+                        .padding(.top, 10)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
             }
+            .animation(.snappy(duration: 0.22), value: chromeVisible)
+            .animation(.snappy(duration: 0.22), value: typing)
 
             VStack {
                 Spacer()
                 TransferToast(session: session).padding(.bottom, 18)
             }
+            .animation(.snappy, value: session.transferText)
         }
-        .animation(.snappy(duration: 0.22), value: chromeVisible)
-        .animation(.snappy, value: session.transferText)
         .ignoresSafeArea()
         .navigationTitle(session.device.displayName)
         .fileOfferAlert(session)
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
-            if case .success(let urls) = result { urls.forEach(session.sendFile) }
+            switch result {
+            case .success(let urls): urls.forEach(session.sendFile)
+            case .failure(let error):
+                if !isUserCancellation(error) { fileError = "Dosya seçilemedi. Tekrar deneyin." }
+            }
+        }
+        .alert("Dosya gönderilemedi", isPresented: Binding(
+            get: { fileError != nil },
+            set: { if !$0 { fileError = nil } }
+        )) {
+            Button("Tamam", role: .cancel) { fileError = nil }
+        } message: {
+            Text(fileError ?? "")
         }
         .sheet(isPresented: $typing) { TypeTextSheet(session: session) }
         .onAppear { scheduleHide() }
@@ -85,22 +103,28 @@ public struct SessionWindowView: View {
                         .help("Farklı ağ üzerinden uçtan uca şifreli bağlantı")
                 }
                 SessionStatsLabel(session: session)
-                if session.receivingAudio && !session.audioMuted {
-                    Image(systemName: "speaker.wave.2.fill")
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("riflo-audio-active")
+                QualitySwitch(session: session, embedded: true)
+                if session.receivingAudio {
+                    Button { session.audioMuted.toggle() } label: {
+                        Image(systemName: session.audioMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .accessibilityIdentifier("riflo-audio-active")
+                    }
+                    .accessibilityLabel(session.audioMuted ? "Sesi aç" : "Sesi kapat")
+                    .help(session.audioMuted ? "Sesi aç" : "Sesi kapat")
                 }
                 Divider().frame(height: 16)
                 Button { importing = true } label: { Image(systemName: "arrow.up.doc") }
+                    .accessibilityLabel("Dosya gönder")
                     .help("Dosya gönder (ya da dosyayı görüntünün üstüne bırakın)")
                 Button { chatOpen = true } label: {
                     Image(systemName: "bubble.left.and.bubble.right")
                         .overlay(alignment: .topTrailing) { ChatBadge(count: session.unreadChat).offset(x: 8, y: -6) }
                 }
+                .accessibilityLabel("Sohbet")
                 .help("Sohbet")
                 .accessibilityIdentifier("riflo-chat-button")
                 .popover(isPresented: $chatOpen, arrowEdge: .bottom) {
-                    ChatPanel(messages: session.chatMessages.map { ChatMessageItem(text: $0.text, fromMe: $0.fromMe) }, onSend: { session.sendChat($0) }, onAppearAction: { session.markChatRead() })
+                    ChatPanel(messages: session.chatMessages.map { ChatMessageItem(id: $0.id, text: $0.text, fromMe: $0.fromMe) }, onSend: { session.sendChat($0) }, onAppearAction: { session.markChatRead() })
                 }
                 ShortcutsMenu(session: session) { typing = true }
                     .menuIndicator(.hidden)
@@ -114,10 +138,12 @@ public struct SessionWindowView: View {
                 } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                 }
+                .accessibilityLabel("Tam ekran")
                 .help("Tam ekran (⌃⌘F)")
                 Button(role: .destructive, action: onClose) {
                     Image(systemName: "xmark")
                 }
+                .accessibilityLabel("Bağlantıyı kes")
                 .help("Bağlantıyı kes")
                 .accessibilityIdentifier("riflo-disconnect-button")
             }
@@ -144,7 +170,7 @@ public struct SessionWindowView: View {
     private func scheduleHide() {
         hideTask?.cancel()
         hideTask = Task {
-            try? await Task.sleep(for: .seconds(2.5))
+            try? await Task.sleep(for: .seconds(4))
             guard !Task.isCancelled else { return }
             chromeVisible = false
         }
@@ -268,18 +294,35 @@ final class RemoteInputView: NSView {
         sendPosition(event)
         session?.send(.mouseButton(button: 0, down: true))
     }
-    override func mouseUp(with event: NSEvent) { session?.send(.mouseButton(button: 0, down: false)) }
+    override func mouseUp(with event: NSEvent) {
+        sendPosition(event)
+        session?.send(.mouseButton(button: 0, down: false))
+    }
     override func rightMouseDown(with event: NSEvent) {
         sendPosition(event)
         session?.send(.mouseButton(button: 1, down: true))
     }
-    override func rightMouseUp(with event: NSEvent) { session?.send(.mouseButton(button: 1, down: false)) }
-    override func otherMouseDown(with event: NSEvent) { session?.send(.mouseButton(button: 2, down: true)) }
-    override func otherMouseUp(with event: NSEvent) { session?.send(.mouseButton(button: 2, down: false)) }
+    override func rightMouseUp(with event: NSEvent) {
+        sendPosition(event)
+        session?.send(.mouseButton(button: 1, down: false))
+    }
+    override func otherMouseDown(with event: NSEvent) {
+        sendPosition(event)
+        session?.send(.mouseButton(button: 2, down: true))
+    }
+    override func otherMouseUp(with event: NSEvent) {
+        sendPosition(event)
+        session?.send(.mouseButton(button: 2, down: false))
+    }
 
     override func scrollWheel(with event: NSEvent) {
         // protokol birimi satırın 1/10'u ≈ 1 pt: trackpad pikselleri doğrudan, tekerlek ×10
-        let scale: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 10
+        let precise = event.hasPreciseScrollingDeltas
+        var scale: CGFloat = precise ? 1 : 10
+        if precise {
+            let speed = hypot(event.scrollingDeltaX, event.scrollingDeltaY)
+            if speed > 12 { scale = 1 + min((speed - 12) / 40, 1.1) }
+        }
         scrollRemainder.x += event.scrollingDeltaX * scale
         scrollRemainder.y += event.scrollingDeltaY * scale
         let dx = Int(scrollRemainder.x.rounded(.towardZero))
@@ -294,6 +337,9 @@ final class RemoteInputView: NSView {
 
     /// Unicode olarak gönderilen tuşların bırakma olayı ayrıca gönderilmez.
     private var textKeys: Set<UInt16> = []
+    /// HID olarak basılı tutulan tuşlar. Tekrar olayında yeniden "bas" gönderilmez;
+    /// uzak sistem kendi tekrarını üretir. Odak düşünce hepsi bırakılır.
+    private var heldKeys: Set<UInt16> = []
 
     /// Kısayol değilse (⌘/⌃ yok) yazılan karakter Unicode gider: iki Mac'in klavye
     /// düzeni farklı olsa da ⌥ ile yazılan @ # { } ve ı ş ğ doğru çıkar. Ölü tuşlar
@@ -310,11 +356,14 @@ final class RemoteInputView: NSView {
             textKeys.insert(event.keyCode) // ölü tuş
             return
         }
+        if event.isARepeat { return }
+        heldKeys.insert(event.keyCode)
         sendKey(event.keyCode, down: true)
     }
 
     override func keyUp(with event: NSEvent) {
         if textKeys.remove(event.keyCode) != nil { return }
+        heldKeys.remove(event.keyCode)
         sendKey(event.keyCode, down: false)
     }
 
@@ -349,9 +398,10 @@ final class RemoteInputView: NSView {
     }
 
     override func resignFirstResponder() -> Bool {
-        // pencere odağı kaybolunca uzakta basılı modifier kalmasın
         for code in pressedModifiers { sendKey(code, down: false) }
         pressedModifiers.removeAll()
+        for code in heldKeys { sendKey(code, down: false) }
+        heldKeys.removeAll()
         return super.resignFirstResponder()
     }
 

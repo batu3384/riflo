@@ -99,7 +99,7 @@ final class RifloIOSAppUITests: XCTestCase {
 
         // 8) cross-device ses — harness PCM akışı client playback'e ulaşmalı
         openControls(app)
-        let audioIndicator = app.images["riflo-audio-active"]
+        let audioIndicator = app.descendants(matching: .any)["riflo-audio-active"]
         XCTAssertTrue(audioIndicator.waitForExistence(timeout: 8), "ses frame'leri client'a ulaşmadı — cross-device ses çalışmıyor")
 
         // 9) cross-device imleç — harness periyodik cursor pozisyonu gönderiyor;

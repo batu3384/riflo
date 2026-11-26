@@ -245,10 +245,17 @@ public final class DeviceDirectory {
         refreshTrusted()
     }
 
-    public func wake(_ device: Device) {
+    /// Paket gittiyse true. MAC veya yayın adresi yoksa false; çağıran bunu söyler.
+    @discardableResult
+    public func wake(_ device: Device) -> Bool {
         guard let mac = RifloHostHandle.cachedWolMac(peerId: device.id),
-              let broadcast = RifloHostHandle.lanBroadcastIpv4() else { return }
-        try? RifloHostHandle.sendWakeOnLan(macHex: mac, broadcastIpv4: broadcast)
+              let broadcast = RifloHostHandle.lanBroadcastIpv4() else { return false }
+        do {
+            try RifloHostHandle.sendWakeOnLan(macHex: mac, broadcastIpv4: broadcast)
+            return true
+        } catch {
+            return false
+        }
     }
 
     /// Bu cihaz için açık oturumu döndürür ya da yenisini başlatır.

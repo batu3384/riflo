@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 /// Riflo görsel dili — uygulama ikonundan türetildi: grafit zemin, camgöbeği/mavi
 /// cam vurgu. Cam yalnızca etkileşimli yüzeylerde; renk yalnızca marka ve durum için.
@@ -51,36 +54,59 @@ extension Image {
 }
 
 /// Uygulamanın arka planı: grafit zemin üzerinde marka renklerinde çok hafif,
-/// yavaş hareket eden ışık. Okunabilirliği bozmaz; boş ekranları canlı tutar.
+/// yavaş hareket eden ışık. Drift 9–13 saniye sürdüğü için 4 kare/sn yeter;
+/// uygulama önde değilken veya azaltılmış harekette sabit durur.
 public struct AmbientBackground: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+
     public init() {}
 
     public var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
-            let drift = Float(sin(t / 9) * 0.08)
-            let drift2 = Float(cos(t / 11) * 0.08)
-            MeshGradient(
-                width: 3, height: 3,
-                points: [
-                    [0, 0], [0.5 + drift, 0], [1, 0],
-                    [0, 0.5 - drift2], [0.5 + drift2, 0.5 + drift], [1, 0.5 + drift2],
-                    [0, 1], [0.5 - drift, 1], [1, 1]
-                ],
-                colors: [
-                    Color(white: 0.07), Color(red: 0.05, green: 0.12, blue: 0.20), Color(white: 0.07),
-                    Color(red: 0.04, green: 0.10, blue: 0.16), Color(white: 0.06), Color(red: 0.03, green: 0.14, blue: 0.18),
-                    Color(white: 0.05), Color(red: 0.05, green: 0.09, blue: 0.15), Color(white: 0.05)
-                ]
-            )
+        let living = !reduceMotion && scenePhase == .active
+        Group {
+            if living {
+                TimelineView(.animation(minimumInterval: 0.25)) { context in
+                    mesh(at: context.date.timeIntervalSinceReferenceDate)
+                }
+            } else {
+                mesh(at: 0)
+            }
         }
         .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+
+    private func mesh(at time: TimeInterval) -> some View {
+        let drift = Float(sin(time / 9) * 0.08)
+        let drift2 = Float(cos(time / 11) * 0.08)
+        let glow = (sin(time / 13) + 1) / 2
+        return MeshGradient(
+            width: 3, height: 3,
+            points: [
+                [0, 0], [0.5 + drift, 0], [1, 0],
+                [0, 0.5 - drift2], [0.5 + drift2, 0.5 + drift], [1, 0.5 + drift2],
+                [0, 1], [0.5 - drift, 1], [1, 1]
+            ],
+            colors: [
+                Color(white: 0.07),
+                Color(red: 0.04 + 0.05 * glow, green: 0.10 + 0.06 * glow, blue: 0.20 + 0.08 * glow),
+                Color(white: 0.07),
+                Color(red: 0.04, green: 0.10, blue: 0.16),
+                Color(white: 0.06),
+                Color(red: 0.03, green: 0.12 + 0.06 * glow, blue: 0.20),
+                Color(white: 0.05),
+                Color(red: 0.05, green: 0.09, blue: 0.16),
+                Color(white: 0.05)
+            ]
+        )
     }
 }
 
 /// Parlayan durum noktası — çevrimiçi cihazlarda hafifçe nefes alır.
 struct StatusDot: View {
     let online: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pulse = false
 
     var body: some View {
@@ -98,11 +124,17 @@ struct StatusDot: View {
                 .shadow(color: online ? Riflo.online.opacity(0.8) : .clear, radius: 4)
         }
         .frame(width: 14, height: 14)
-        .onAppear {
-            guard online else { return }
-            withAnimation(.easeOut(duration: 1.8).repeatForever(autoreverses: false)) { pulse = true }
-        }
+        .onAppear { startPulse() }
+        .onChange(of: online) { _, _ in startPulse() }
         .accessibilityLabel(online ? "Çevrimiçi" : "Çevrimdışı")
+    }
+
+    private func startPulse() {
+        guard online, !reduceMotion else {
+            pulse = false
+            return
+        }
+        withAnimation(.easeOut(duration: 1.8).repeatForever(autoreverses: false)) { pulse = true }
     }
 }
 
@@ -186,12 +218,49 @@ struct GlassChip: View {
     }
 }
 
-/// Marka işareti: uygulama ikonu varsa o, yoksa gradyanlı "R".
+extension View {
+    /// macOS kaydırınca üst kenarda çizgi bırakır. Keskin kenar yetmez; çizginin kendisi kapanır.
+    @ViewBuilder public func rifloHideScrollLine() -> some View {
+        #if os(macOS)
+        self.scrollEdgeEffectStyle(.hard, for: .top)
+            .scrollEdgeEffectHidden(true, for: .top)
+            .scrollIndicators(.hidden)
+        #else
+        self
+        #endif
+    }
+}
+
+/// Marka işareti. Paketlenmiş uygulamada dock ikonunun kendisi; ikon yoksa gradyanlı "R".
 public struct BrandMark: View {
     var size: CGFloat
     public init(size: CGFloat = 28) { self.size = size }
 
     public var body: some View {
+        mark
+            .frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
+            .shadow(color: Riflo.accent.opacity(0.35), radius: size * 0.25)
+            .accessibilityLabel("Riflo")
+    }
+
+    @ViewBuilder private var mark: some View {
+        #if os(macOS)
+        if let icon = NSApp.applicationIconImage, icon.size.width > 1 {
+            Image(nsImage: icon)
+                .resizable()
+                .interpolation(.high)
+                .antialiased(true)
+                .scaleEffect(1.22)
+        } else {
+            letter
+        }
+        #else
+        letter
+        #endif
+    }
+
+    private var letter: some View {
         RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
             .fill(Color(white: 0.16))
             .overlay {
@@ -203,7 +272,5 @@ public struct BrandMark: View {
                 RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
                     .strokeBorder(.white.opacity(0.12), lineWidth: 1)
             }
-            .frame(width: size, height: size)
-            .shadow(color: Riflo.accent.opacity(0.35), radius: size * 0.3)
     }
 }

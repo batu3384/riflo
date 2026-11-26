@@ -12,6 +12,8 @@ public struct SessionScreen: View {
     let onClose: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @State private var controlsOpen = true
+    @State private var idleTick = 0
+    @State private var hintSticky = false
     @AppStorage("riflo.controlsHintShown") private var controlsHintShown = false
     @State private var chatOpen = false
     @State private var keyboard = false
@@ -32,6 +34,8 @@ public struct SessionScreen: View {
             Color.black.ignoresSafeArea()
             RemoteCanvas(session: session, keyboardVisible: keyboard, zoomResetToken: zoomReset, directTouch: preferences.directTouch)
                 .ignoresSafeArea()
+                .opacity(session.hasVideo ? 1 : 0)
+                .animation(.smooth(duration: 0.28), value: session.hasVideo)
                 .accessibilityIdentifier("riflo-session-surface")
             RemoteCursorOverlay(session: session)
                 .ignoresSafeArea()
@@ -41,7 +45,12 @@ public struct SessionScreen: View {
         .padding(.bottom, keyboard ? keyboardHeight : 0)
         .animation(.snappy(duration: 0.25), value: keyboardHeight)
         .overlay(alignment: .topTrailing) {
-            if session.state == .connected { controls.padding(10) }
+            Group {
+                if session.state == .connected {
+                    controls.padding(10).frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+            .animation(.snappy(duration: 0.22), value: controlsOpen)
         }
         .overlay(alignment: .bottom) {
             VStack(spacing: 10) {
@@ -52,6 +61,7 @@ public struct SessionScreen: View {
                         .glassEffect(.regular, in: .capsule)
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                         .task(id: hint) {
+                            guard !hintSticky else { return }
                             try? await Task.sleep(for: .seconds(2))
                             withAnimation { self.hint = nil }
                         }
@@ -60,16 +70,16 @@ public struct SessionScreen: View {
                 if keyboard { KeyBar(session: session) }
             }
             .padding(.bottom, 8)
+            .animation(.snappy, value: session.transferText)
+            .animation(.snappy, value: hint)
         }
-        .animation(.snappy, value: controlsOpen)
-        .animation(.snappy, value: session.transferText)
         .persistentSystemOverlays(.hidden)
         .statusBarHidden()
         .fileOfferAlert(session)
         .sheet(isPresented: $typing) { TypeTextSheet(session: session) }
         .sheet(isPresented: $chatOpen) {
             NavigationStack {
-                ChatPanel(messages: session.chatMessages.map { ChatMessageItem(text: $0.text, fromMe: $0.fromMe) }, onSend: { session.sendChat($0) }, onAppearAction: { session.markChatRead() })
+                ChatPanel(messages: session.chatMessages.map { ChatMessageItem(id: $0.id, text: $0.text, fromMe: $0.fromMe) }, onSend: { session.sendChat($0) }, onAppearAction: { session.markChatRead() })
                     .navigationTitle("Sohbet")
                     #if os(iOS)
                     .navigationBarTitleDisplayMode(.inline)
@@ -79,25 +89,33 @@ public struct SessionScreen: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-            let screen = UIScreen.main.bounds
-            // klavye ekran dışına kaydıysa yükseklik sıfır
-            let visible = max(0, screen.maxY - frame.minY)
-            keyboardHeight = visible > 0 ? visible - 12 : 0
+            let overlap = keyboardOverlap(frame)
+            if keyboard, overlap == 0, keyboardHeight > 0 { keyboard = false }
+            keyboardHeight = overlap
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { result in
-            if case .success(let url) = result { session.sendFile(url: url) }
+            switch result {
+            case .success(let url): session.sendFile(url: url)
+            case .failure(let error):
+                if !isUserCancellation(error) { hint = "Dosya seçilemedi. Tekrar deneyin." }
+            }
         }
         .onAppear {
             if !controlsHintShown {
-                controlsHintShown = true
+                hintSticky = true
                 hint = "Tutamaç: kontrolleri açıp kapatır"
             }
         }
-        .task(id: controlsOpen) {
-            // açık kontroller görüntüyü kapatmasın: birkaç saniye sonra tutamağa döner
-            guard controlsOpen else { return }
+        .task(id: ControlIdle(open: controlsOpen, tick: idleTick, hold: controlsHold)) {
+            guard controlsOpen, !controlsHold else { return }
             try? await Task.sleep(for: .seconds(5))
-            if !Task.isCancelled { controlsOpen = false }
+            guard !Task.isCancelled, !controlsHold else { return }
+            if hintSticky {
+                controlsHintShown = true
+                hintSticky = false
+                hint = nil
+            }
+            controlsOpen = false
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -115,20 +133,26 @@ public struct SessionScreen: View {
         GlassEffectContainer(spacing: 8) {
             if controlsOpen {
                 VStack(alignment: .trailing, spacing: 8) {
+                    QualitySwitch(session: session, onPick: noteActivity)
+                        .frame(width: 220)
                     HStack(spacing: 8) {
                         SessionStatsLabel(session: session)
                             .padding(.horizontal, 12).padding(.vertical, 8)
                             .glassEffect(.regular, in: .capsule)
                         if session.receivingAudio {
-                            Image(systemName: session.audioMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                                .font(.caption)
-                                .padding(9)
-                                .glassEffect(.regular, in: .circle)
-                                .accessibilityIdentifier("riflo-audio-active")
+                            Button { noteActivity(); session.audioMuted.toggle() } label: {
+                                Image(systemName: session.audioMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                    .font(.caption)
+                                    .frame(width: 44, height: 44)
+                                    .accessibilityIdentifier("riflo-audio-active")
+                            }
+                            .buttonStyle(.plain)
+                            .glassEffect(.regular.interactive(), in: .circle)
+                            .accessibilityLabel(session.audioMuted ? "Sesi aç" : "Sesi kapat")
                         }
                         round("chevron.up", label: "Kontrolleri gizle", hint: "Kontrolleri gizler; geri getirmek için ekranın sağ üst köşesine dokunun") { controlsOpen = false }
                     }
-                    HStack(spacing: 8) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 44, maximum: 44), spacing: 8)], alignment: .trailing, spacing: 8) {
                         round("keyboard", label: keyboard ? "Klavyeyi gizle" : "Klavyeyi göster", active: keyboard, hint: "Yazılım klavyesini açar; yazdıklarınız uzak bilgisayara gider") { keyboard.toggle() }
                             .accessibilityIdentifier("riflo-keyboard-toggle")
                         round("arrow.up.doc", label: "Dosya gönder", hint: "Bu cihazdan uzak bilgisayara dosya aktarır") { importing = true }
@@ -143,8 +167,9 @@ public struct SessionScreen: View {
                         round("arrow.down.right.and.arrow.up.left", label: "Ekrana sığdır") { zoomReset += 1 }
                         round(preferences.directTouch ? "hand.tap" : "rectangle.and.hand.point.up.left",
                               label: preferences.directTouch ? "Dokunmatik mod (trackpad'e geç)" : "Trackpad modu (dokunmatiğe geç)",
-                              active: true) {
+                              active: preferences.directTouch) {
                             preferences.directTouch.toggle()
+                            hintSticky = false
                             hint = preferences.directTouch ? "Dokunmatik: dokunduğunuz yere tıklanır" : "Trackpad: parmağınızla imleci kaydırın"
                         }
                         .accessibilityIdentifier("riflo-pointer-mode")
@@ -155,6 +180,8 @@ public struct SessionScreen: View {
                         round("xmark", label: "Bağlantıyı kes", tint: Riflo.danger, action: onClose)
                             .accessibilityIdentifier("riflo-disconnect-button")
                     }
+                    .frame(width: 220)
+                    .simultaneousGesture(TapGesture().onEnded { noteActivity() })
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .topTrailing)))
             } else {
@@ -164,12 +191,32 @@ public struct SessionScreen: View {
         }
     }
 
+    private var controlsHold: Bool { keyboard || chatOpen || typing || importing }
+
+    /// Klavye çerçevesi ekran koordinatında. Aktif pencereyle kesişimi, Stage Manager'da UIScreen.main'den doğru.
+    private func keyboardOverlap(_ frame: CGRect) -> CGFloat {
+        let scene = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }
+        let windowFrame = scene?.windows.first(where: \.isKeyWindow)?.frame ?? scene?.screen.bounds ?? frame
+        let overlap = windowFrame.intersection(frame)
+        guard !overlap.isNull, overlap.height > 1 else { return 0 }
+        return max(0, overlap.height - 12)
+    }
+
+    private func noteActivity() { idleTick &+= 1 }
+
     private func round(_ symbol: String, label: String, active: Bool = false, tint: Color? = nil, hint: String = "", action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            noteActivity()
+            action()
+        } label: {
             Image(systemName: symbol)
                 .font(.body.weight(.medium))
                 .frame(width: 44, height: 44)
                 .foregroundStyle(active ? Riflo.accent : (tint ?? .primary))
+                .contentTransition(.symbolEffect(.replace))
+                .symbolEffect(.bounce, value: active)
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: .circle)
@@ -186,10 +233,11 @@ private struct RemoteCursorOverlay: View {
             if let cursor = session.cursor {
                 let fit = MetalRenderer.fittedRect(video: session.stats.videoSize, in: geometry.size)
                 Image(systemName: "cursorarrow")
-                    .font(.system(size: 18))
+                    .font(.system(size: 22, weight: .semibold))
                     .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.7), radius: 1.5)
-                    .position(x: fit.minX + cursor.x * fit.width + 5, y: fit.minY + cursor.y * fit.height + 8)
+                    .shadow(color: .black, radius: 0, x: 1, y: 1)
+                    .shadow(color: .black.opacity(0.85), radius: 1.5, y: 1)
+                    .position(x: fit.minX + cursor.x * fit.width + 6, y: fit.minY + cursor.y * fit.height + 8)
                     .accessibilityIdentifier("riflo-remote-cursor")
             }
         }
@@ -198,39 +246,56 @@ private struct RemoteCursorOverlay: View {
 
 /// Yazılım klavyesinde olmayan tuşlar. Modifier'lar yapışkandır: bir kez dokunup
 /// sonraki tuşla birleşir, tekrar dokununca bırakılır.
+private struct ControlIdle: Equatable {
+    var open: Bool
+    var tick: Int
+    var hold: Bool
+}
+
 private struct KeyBar: View {
     let session: RemoteSession
+    @Environment(\.scenePhase) private var scenePhase
     @State private var held: Set<UInt32> = []
 
-    private let modifiers: [(String, UInt32)] = [("⌃", 0xE0), ("⌥", 0xE2), ("⌘", 0xE3), ("⇧", 0xE1)]
-    private let keys: [(String, UInt32)] = [("esc", 0x29), ("tab", 0x2B), ("←", 0x50), ("↑", 0x52), ("↓", 0x51), ("→", 0x4F), ("⌦", 0x4C)]
+    private let modifiers: [(String, String, UInt32)] = [
+        ("⌃", "Control", 0xE0), ("⌥", "Option", 0xE2), ("⌘", "Command", 0xE3), ("⇧", "Shift", 0xE1)
+    ]
+    private let keys: [(String, String, UInt32)] = [
+        ("esc", "Escape", 0x29), ("tab", "Tab", 0x2B), ("←", "Sol ok", 0x50), ("↑", "Yukarı ok", 0x52),
+        ("↓", "Aşağı ok", 0x51), ("→", "Sağ ok", 0x4F), ("⌦", "Enter", 0x4C)
+    ]
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(modifiers, id: \.1) { label, usage in
-                    key(label, active: held.contains(usage)) { toggle(usage) }
+            HStack(spacing: 8) {
+                ForEach(modifiers, id: \.2) { label, name, usage in
+                    key(label, name: name, active: held.contains(usage)) { toggle(usage) }
                 }
                 Divider().frame(height: 22)
-                ForEach(keys, id: \.1) { label, usage in
-                    key(label) { tap(usage) }
+                ForEach(keys, id: \.2) { label, name, usage in
+                    key(label, name: name) { tap(usage) }
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
         }
         .glassEffect(.regular, in: .capsule)
         .padding(.horizontal, 10)
+        .onDisappear { releaseHeld() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { releaseHeld() }
+        }
     }
 
-    private func key(_ label: String, active: Bool = false, action: @escaping () -> Void) -> some View {
+    private func key(_ label: String, name: String, active: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(label)
                 .font(.callout.weight(.medium))
-                .frame(minWidth: 34, minHeight: 32)
+                .frame(minWidth: 44, minHeight: 44)
                 .padding(.horizontal, 4)
-                .background(active ? Riflo.accent.opacity(0.35) : .white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
+        .glassEffect(active ? .regular.tint(Riflo.accent.opacity(0.55)).interactive() : .regular.interactive(), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityLabel(name)
     }
 
     private func toggle(_ usage: UInt32) {

@@ -43,6 +43,14 @@ public final class RemoteSession: Identifiable {
             case .sharp: "Keskin"
             }
         }
+
+        public var hint: String {
+            switch self {
+            case .smooth: "Daha düşük gecikme, daha yumuşak görüntü"
+            case .balanced: "Günlük kullanım"
+            case .sharp: "Daha keskin görüntü, daha yüksek bant genişliği"
+            }
+        }
     }
 
     public nonisolated let id: String
@@ -63,12 +71,21 @@ public final class RemoteSession: Identifiable {
     public private(set) var monitors: [RifloMonitorInfo] = []
     public private(set) var activeMonitor: UInt8 = 0
     public private(set) var cursor: CGPoint?
+    /// Yerel dokunuş imleci, host yankısı gelene kadar ekranda kalır.
+    private var localCursorUntil = Date.distantPast
     public private(set) var chatMessages: [ChatMessage] = []
     /// panel kapalıyken gelen mesaj sayısı — rozet
     public private(set) var unreadChat = 0
     public var incomingOffer: RifloSession.IncomingFileOffer?
     public private(set) var transferText: String?
     public private(set) var transferActive = false
+    public private(set) var transferFraction: Double?
+    public private(set) var transferTone: TransferTone = .success
+    private var lastProgressPaint = Date.distantPast
+
+    public enum TransferTone: Equatable {
+        case active, success, failed, cancelled
+    }
     public var audioMuted = false {
         didSet { audio.setMuted(audioMuted) }
     }
@@ -183,6 +200,18 @@ public final class RemoteSession: Identifiable {
         let sink = sink
         let pause = VideoPause()
         self.videoPause = pause
+        let cursors = CursorCoalescer { [weak self] point in
+            Task { @MainActor in
+                guard let self else { return }
+                if Date() < self.localCursorUntil, let point, let current = self.cursor {
+                    let dx = point.x - current.x
+                    let dy = point.y - current.y
+                    // parmak basılıyken eski yankı imleci geri zıplatmasın; aynı nokta kabul
+                    if dx * dx + dy * dy > 0.0009 { return }
+                }
+                self.cursor = point
+            }
+        }
         Task.detached(priority: .userInitiated) { [weak self] in
             do {
                 let session = try client.connect(
@@ -209,7 +238,7 @@ public final class RemoteSession: Identifiable {
                     onCursor: { event in
                         guard case .cursorPosition(let x, let y) = event else { return }
                         let point: CGPoint? = x >= 0 && y >= 0 ? CGPoint(x: Double(x) / 65535, y: Double(y) / 65535) : nil
-                        Task { @MainActor [weak self] in self?.cursor = point }
+                        cursors.push(point)
                     },
                     onClipboard: { text in
                         Task { @MainActor [weak self] in self?.applyRemoteClipboard(text) }
@@ -385,12 +414,23 @@ public final class RemoteSession: Identifiable {
 
     // MARK: Girdi
 
+    /// Dokunulan noktayı host yankısını beklemeden çizer. Yalnızca izlemede çizilmez.
+    /// Yakın yankı kabul edilir; uzak eski yankı parmak kalkana kadar yok sayılır.
+    public func predictCursor(from events: [InputEvent]) {
+        guard !viewOnly else { return }
+        guard let move = events.last(where: { if case .mouseMoveAbsolute = $0 { return true } else { return false } }),
+              case .mouseMoveAbsolute(let x, let y) = move, x >= 0, y >= 0 else { return }
+        cursor = CGPoint(x: Double(x) / 65535, y: Double(y) / 65535)
+        localCursorUntil = Date().addingTimeInterval(0.2)
+    }
+
     /// Sıralı, ana thread'i bekletmeyen girdi gönderimi.
     ///
     /// Fare hareketleri birleştirilir: ağ yavaşken saniyede 120 hareket olayı kuyrukta
     /// birikip imleci saniyelerce geride bırakıyordu. Bekleyen hareket varsa yalnızca
     /// en sonuncusu gönderilir; tık/tuş olayları sırayı korumak için önce bekleyen
     /// hareketi yollar.
+
     public nonisolated func send(_ event: InputEvent) {
         send([event])
     }
@@ -516,9 +556,11 @@ public final class RemoteSession: Identifiable {
         do {
             try session.acceptFile(transferId: offer.transferId, destPath: dest.path)
             transferActive = true
+            transferTone = .active
+            transferFraction = nil
             transferText = "\(dest.lastPathComponent) alınıyor…"
         } catch {
-            finishTransfer("Dosya alınamadı")
+            finishTransfer("Dosya alınamadı", tone: .failed)
         }
     }
 
@@ -532,6 +574,9 @@ public final class RemoteSession: Identifiable {
         guard let session = box.session else { return }
         let scoped = url.startAccessingSecurityScopedResource()
         transferActive = true
+        transferTone = .active
+        transferFraction = nil
+        lastProgressPaint = .distantPast
         transferText = "\(url.lastPathComponent) gönderiliyor…"
         let path = url.path
         let name = url.lastPathComponent
@@ -541,10 +586,12 @@ public final class RemoteSession: Identifiable {
                 try session.sendFile(path: path) { done, total in
                     Task { @MainActor [weak self] in self?.progress(name: name, done: done, total: total, verb: "gönderiliyor") }
                 } done: { status in
-                    Task { @MainActor [weak self] in self?.finishTransfer(status == 0 ? "\(name) gönderildi" : "Gönderilemedi: \(name)") }
+                    Task { @MainActor [weak self] in
+                        self?.finishTransfer(status == 0 ? "\(name) gönderildi" : "Gönderilemedi: \(name)", tone: status == 0 ? .success : .failed)
+                    }
                 }
             } catch {
-                await self?.finishTransfer("Gönderilemedi: \(name)")
+                await self?.finishTransfer("Gönderilemedi: \(name)", tone: .failed)
             }
         }
     }
@@ -553,8 +600,8 @@ public final class RemoteSession: Identifiable {
         switch status {
         case 0: progress(name: nil, done: done, total: total, verb: "alınıyor")
         case 1: finishTransfer(downloadsLabel)
-        case -2: finishTransfer("Aktarım iptal edildi")
-        default: finishTransfer("Dosya alınamadı")
+        case -2: finishTransfer("Aktarım iptal edildi", tone: .cancelled)
+        default: finishTransfer("Dosya alınamadı", tone: .failed)
         }
     }
 
@@ -568,13 +615,23 @@ public final class RemoteSession: Identifiable {
 
     private func progress(name: String?, done: UInt64, total: UInt64, verb: String) {
         guard total > 0 else { return }
+        let fraction = min(1, Double(done) / Double(total))
+        let now = Date()
+        // Parça başına çizim video karesini böler; saniyede en fazla on güncelleme.
+        if transferFraction != nil, fraction < 1, now.timeIntervalSince(lastProgressPaint) < 0.1 { return }
+        lastProgressPaint = now
         transferActive = true
-        let percent = Int(Double(done) / Double(total) * 100)
+        transferTone = .active
+        let percent = Int((fraction * 100).rounded())
+        transferFraction = fraction
         transferText = "\(name.map { "\($0) " } ?? "Dosya ")\(verb) · %\(percent)"
     }
 
-    private func finishTransfer(_ text: String) {
+    private func finishTransfer(_ text: String, tone: TransferTone = .success) {
         transferActive = false
+        transferFraction = nil
+        transferTone = tone
+        lastProgressPaint = .distantPast
         transferText = text
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(4))
@@ -632,6 +689,40 @@ final class SessionBox: @unchecked Sendable {
 }
 
 /// Gönderilmeyi bekleyen tek fare hareketi (mutlak) ya da birikmiş göreli delta.
+/// İmleç paketlerini tek ana-thread çizimine indirger; aradaki konumlar düşmez, sonuncusu kalır.
+final class CursorCoalescer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var latest: CGPoint?
+    private var fresh = false
+    private var scheduled = false
+    private let apply: @Sendable (CGPoint?) -> Void
+
+    init(apply: @escaping @Sendable (CGPoint?) -> Void) {
+        self.apply = apply
+    }
+
+    func push(_ point: CGPoint?) {
+        lock.lock()
+        latest = point
+        fresh = true
+        if scheduled {
+            lock.unlock()
+            return
+        }
+        scheduled = true
+        lock.unlock()
+        DispatchQueue.main.async { [self] in
+            self.lock.lock()
+            let point = self.latest
+            let fresh = self.fresh
+            self.fresh = false
+            self.scheduled = false
+            self.lock.unlock()
+            if fresh { self.apply(point) }
+        }
+    }
+}
+
 final class MoveMailbox: @unchecked Sendable {
     private let lock = NSLock()
     private var pending: InputEvent?

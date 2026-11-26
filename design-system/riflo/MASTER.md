@@ -72,4 +72,5 @@ v4'teki AnyDesk tarzı "kimlik + peer id alanı + ayarlar ana ekranda" yaklaşı
 
 - macOS: kenar çubuğu (Cihazlar / Bu Mac / Ayarlar). "Bu Mac" tek akış: uzaktan erişim anahtarı → izinler → yeni cihaz ekle (QR + kod) → bu Mac'e erişebilen cihazlar → seçenekler. Menü çubuğu ajanı pencere kapalıyken de çalışır.
 - Oturum: görüntü tüm alanda; kontroller Liquid Glass. macOS'ta üst kenara yaklaşınca belirir, iOS'ta köşedeki tutamaktan açılıp 5 sn sonra kapanır.
-- Renk: tek vurgu `Riflo.accent`, durum renkleri yalnızca durum bildirir. Kartlar `background.secondary`; cam yalnızca kontrollerde.
+- Renk: tek vurgu `Riflo.accent`, durum renkleri yalnızca durum bildirir. Kartlar `background.secondary`; cam kontrollerde ve kartlarda.
+- Hareket, cam, hover parlaması, kart gölgesi ve yaşayan zemin (`AmbientBackground`) bu ürünün dili. Sadeleştirme bahanesiyle kaldırılmaz.

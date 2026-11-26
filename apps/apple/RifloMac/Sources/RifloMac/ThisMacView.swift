@@ -7,12 +7,15 @@ import SwiftUI
 /// erişimi aç → izinleri ver → yeni cihaz ekle.
 struct ThisMacView: View {
     @Bindable var host: HostService
+    var showsBackdrop: Bool = true
     @Bindable private var preferences = Preferences.shared
     @State private var copied = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
+                Text("Bu Mac")
+                    .font(.system(size: 40, weight: .bold, design: .rounded))
                 if host.activeSessions > 0 { activeBanner }
                 hero
                 if host.running && !host.permissionsReady { permissions }
@@ -25,7 +28,9 @@ struct ThisMacView: View {
             .frame(maxWidth: 760, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
-        .background(AmbientBackground())
+        .scrollEdgeEffectStyle(.hard, for: .top)
+        .rifloHideScrollLine()
+        .background { if showsBackdrop { AmbientBackground() } }
         .navigationTitle("Bu Mac")
         .onAppear { host.refreshPermissions(); host.refreshClients() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in

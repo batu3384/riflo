@@ -6,6 +6,7 @@ public struct LibraryView: View {
     @Bindable var directory: DeviceDirectory
     let banner: AnyView?
     let onOpen: (RemoteSession) -> Void
+    var showsBackdrop: Bool = true
     @State private var filter: Filter = .all
     @State private var pairing: Device?
     @State private var connectById = false
@@ -24,9 +25,10 @@ public struct LibraryView: View {
         }
     }
 
-    public init(directory: DeviceDirectory, banner: AnyView? = nil, onOpen: @escaping (RemoteSession) -> Void) {
+    public init(directory: DeviceDirectory, banner: AnyView? = nil, showsBackdrop: Bool = true, onOpen: @escaping (RemoteSession) -> Void) {
         self.directory = directory
         self.banner = banner
+        self.showsBackdrop = showsBackdrop
         self.onOpen = onOpen
     }
 
@@ -51,7 +53,7 @@ public struct LibraryView: View {
 
     public var body: some View {
         ZStack {
-            AmbientBackground()
+            if showsBackdrop { AmbientBackground() }
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
                     header
@@ -78,6 +80,8 @@ public struct LibraryView: View {
                 .frame(maxWidth: .infinity)
             }
             .scrollIndicators(.hidden)
+            .scrollEdgeEffectStyle(.hard, for: .top)
+            .rifloHideScrollLine()
         }
         .preferredColorScheme(.dark)
         .alert("Cihaz unutulsun mu?", isPresented: Binding(
@@ -91,6 +95,14 @@ public struct LibraryView: View {
             }
         } message: {
             Text("\(forgetting?.displayName ?? "") ile eşleşme kaldırılır. Tekrar bağlanmak için karşı cihazda yeni bir eşleştirme kodu gerekir.")
+        }
+        .alert("Uyandırma", isPresented: Binding(
+            get: { wakeNotice != nil },
+            set: { if !$0 { wakeNotice = nil } }
+        )) {
+            Button("Tamam", role: .cancel) { wakeNotice = nil }
+        } message: {
+            Text(wakeNotice ?? "")
         }
         .sheet(item: $pairing) { device in
             PairingSheet(directory: directory, device: device) { paired in
@@ -191,14 +203,20 @@ public struct LibraryView: View {
                 }
             }
             if paired.isEmpty {
-                Text("Bu filtrede cihaz yok.")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 160)
+                VStack(spacing: 12) {
+                    Text("Bu filtrede cihaz yok.")
+                        .foregroundStyle(.secondary)
+                    Button("Tüm cihazları göster") {
+                        withAnimation(.snappy) { filter = .all }
+                    }
+                    .buttonStyle(.glass)
+                }
+                .frame(maxWidth: .infinity, minHeight: 160)
             } else {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
                     ForEach(paired) { device in
                         DeviceCard(device: device, session: directory.sessions[device.id], compact: compact, action: { open(device) }, cardMenu: { menu(for: device) })
-                        .contextMenu { menu(for: device) }
+                            .contextMenu { menu(for: device) }
                     }
                 }
             }
@@ -220,6 +238,7 @@ public struct LibraryView: View {
                             .padding(.horizontal, 11).padding(.vertical, 6)
                     }
                     .buttonStyle(.plain)
+                    .frame(minHeight: 44)
                     .foregroundStyle(filter == item ? .white : .secondary)
                     .glassEffect(filter == item ? .regular.tint(Riflo.accent.opacity(0.55)).interactive() : .regular.interactive(), in: .capsule)
                 }
@@ -231,13 +250,18 @@ public struct LibraryView: View {
     private func menu(for device: Device) -> some View {
         Button("Bağlan", systemImage: "play.fill") { open(device) }
         if device.canWake && !device.isOnline {
-            Button("Uyandır", systemImage: "power") { directory.wake(device) }
+            Button("Uyandır", systemImage: "power") {
+                wakeNotice = directory.wake(device)
+                    ? "Uyandırma paketi gönderildi. Cihaz açılırsa listede belirir."
+                    : "Bu cihaz uzaktan uyandırılamıyor. Karşı Mac'te Riflo bir kez açıkken eşleşmiş olmalı."
+            }
         }
         Divider()
         Button("Cihazı unut", systemImage: "trash", role: .destructive) { forgetting = device }
     }
 
     @State private var forgetting: Device?
+    @State private var wakeNotice: String?
 
     private var forgetAlert: some View {
         EmptyView()
@@ -263,85 +287,88 @@ struct DeviceCard<CardMenu: View>: View {
     @State private var hovering = false
 
     var body: some View {
-        Button(action: action) {
-            ZStack(alignment: .bottomLeading) {
-                // çevrimdışı cihaz soluk: durum ilk bakışta okunur
-                DevicePreview(device: device)
-                    .saturation(device.isOnline ? 1 : 0.25)
-                    .brightness(device.isOnline ? 0 : -0.08)
-                LinearGradient(
-                    colors: [.clear, .black.opacity(0.15), .black.opacity(0.78)],
-                    startPoint: .center, endPoint: .bottom
-                )
-                VStack(alignment: .leading) {
-                    HStack {
-                        Image(systemName: device.symbol)
-                            .font(.callout.weight(.semibold))
-                            .frame(width: 32, height: 32)
-                            .foregroundStyle(.white)
-                            .glassEffect(.regular, in: .circle)
-                        Spacer()
-                        if session?.isAlive == true {
-                            GlassChip(text: "Açık", symbol: "play.fill", tint: Riflo.accent)
-                        } else if device.isOnline {
-                            GlassChip(text: "Çevrimiçi", symbol: "circle.fill", tint: Riflo.online)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                    HStack(alignment: .bottom, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(device.displayName)
-                                .font(.system(compact ? .title3 : .headline, design: .rounded).weight(.bold))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                            Text(device.statusText)
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.72))
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 0)
-                        Menu {
-                            cardMenu
-                        } label: {
-                            Image(systemName: "ellipsis")
-                                .font(.callout.weight(.bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 44, height: 44)
-                                .glassEffect(.regular.interactive(), in: .circle)
-                        }
-                        .menuIndicator(.hidden)
-                        .accessibilityLabel("Cihaz eylemleri")
-                        .accessibilityIdentifier("device-menu-\(device.id)")
-                        Image(systemName: "play.fill")
-                            .font(.callout.weight(.bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
-                            .glassEffect(.regular.tint(Riflo.accent.opacity(0.75)).interactive(), in: .circle)
-                            .opacity(hovering || compact ? 1 : 0)
-                            .scaleEffect(hovering || compact ? 1 : 0.7)
+        ZStack(alignment: .bottomTrailing) {
+            Button(action: action) { face }
+                .buttonStyle(PressableStyle())
+                .accessibilityLabel(device.displayName)
+                .accessibilityValue(device.statusText)
+                .accessibilityHint("Bağlanır")
+                .accessibilityIdentifier("device-\(device.id)")
+            Menu { cardMenu } label: {
+                Image(systemName: "ellipsis")
+                    .font(.callout.weight(.bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .glassEffect(.regular.interactive(), in: .circle)
+            }
+            .menuIndicator(.hidden)
+            .padding(.trailing, 70)
+            .padding(.bottom, 14)
+            .accessibilityLabel("Cihaz eylemleri")
+            .accessibilityIdentifier("device-menu-\(device.id)")
+        }
+        .scaleEffect(hovering ? 1.02 : 1)
+        .onHover { value in withAnimation(.spring(duration: 0.28, bounce: 0.25)) { hovering = value } }
+    }
+
+    private var face: some View {
+        ZStack(alignment: .bottomLeading) {
+            DevicePreview(device: device)
+                .saturation(device.isOnline ? 1 : 0.25)
+                .brightness(device.isOnline ? 0 : -0.08)
+            LinearGradient(
+                colors: [.clear, .black.opacity(0.15), .black.opacity(0.78)],
+                startPoint: .center, endPoint: .bottom
+            )
+            VStack(alignment: .leading) {
+                HStack {
+                    Image(systemName: device.symbol)
+                        .font(.callout.weight(.semibold))
+                        .frame(width: 32, height: 32)
+                        .foregroundStyle(.white)
+                        .glassEffect(.regular, in: .circle)
+                    Spacer()
+                    if session?.isAlive == true {
+                        GlassChip(text: "Açık", symbol: "play.fill", tint: Riflo.accent)
+                    } else if device.isOnline {
+                        GlassChip(text: "Çevrimiçi", symbol: "circle.fill", tint: Riflo.online)
                     }
                 }
-                .padding(14)
+                Spacer(minLength: 0)
+                HStack(alignment: .bottom, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(device.displayName)
+                            .font(.system(compact ? .title3 : .headline, design: .rounded).weight(.bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(device.statusText)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.72))
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    Color.clear.frame(width: 44, height: 44)
+                    Image(systemName: "play.fill")
+                        .font(.callout.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .glassEffect(.regular.tint(Riflo.accent.opacity(0.75)).interactive(), in: .circle)
+                        .opacity(hovering || compact ? 1 : 0)
+                        .scaleEffect(hovering || compact ? 1 : 0.7)
+                }
             }
-            .clipShape(RoundedRectangle(cornerRadius: Riflo.cardRadius, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: Riflo.cardRadius, style: .continuous)
-                    .strokeBorder(
-                        hovering ? AnyShapeStyle(Riflo.brand) : AnyShapeStyle(Color.white.opacity(0.09)),
-                        lineWidth: hovering ? 1.5 : 1
-                    )
-            }
-            .shadow(color: hovering ? Riflo.accent.opacity(0.35) : .black.opacity(0.35), radius: hovering ? 24 : 12, y: hovering ? 10 : 6)
-            .scaleEffect(hovering ? 1.02 : 1)
-            .contentShape(RoundedRectangle(cornerRadius: Riflo.cardRadius))
+            .padding(14)
         }
-        .buttonStyle(PressableStyle())
-        .onHover { value in withAnimation(.spring(duration: 0.28, bounce: 0.25)) { hovering = value } }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(device.displayName)
-        .accessibilityValue(device.statusText)
-        .accessibilityHint("Bağlanır")
-        .accessibilityIdentifier("device-\(device.id)")
+        .clipShape(RoundedRectangle(cornerRadius: Riflo.cardRadius, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: Riflo.cardRadius, style: .continuous)
+                .strokeBorder(
+                    hovering ? AnyShapeStyle(Riflo.brand) : AnyShapeStyle(Color.white.opacity(0.09)),
+                    lineWidth: hovering ? 1.5 : 1
+                )
+        }
+        .shadow(color: hovering ? Riflo.accent.opacity(0.35) : .black.opacity(0.35), radius: hovering ? 24 : 12, y: hovering ? 10 : 6)
+        .contentShape(RoundedRectangle(cornerRadius: Riflo.cardRadius))
     }
 }
 
@@ -390,6 +417,7 @@ struct PressableStyle: ButtonStyle {
 
 /// Yayılan halkalarla tarama simgesi.
 struct RadarIcon: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var phase = false
     var body: some View {
         ZStack {
@@ -402,7 +430,7 @@ struct RadarIcon: View {
             }
             Circle().fill(Riflo.cyan).frame(width: 6, height: 6)
         }
-        .onAppear { phase = true }
+        .onAppear { if !reduceMotion { phase = true } }
     }
 }
 
