@@ -5,6 +5,7 @@ import SwiftUI
 public struct LibraryView: View {
     @Bindable var directory: DeviceDirectory
     @Binding var query: String
+    let banner: AnyView?
     let onOpen: (RemoteSession) -> Void
     @State private var filter: Filter = .all
     @State private var pairing: Device?
@@ -24,9 +25,10 @@ public struct LibraryView: View {
         }
     }
 
-    public init(directory: DeviceDirectory, query: Binding<String>, onOpen: @escaping (RemoteSession) -> Void) {
+    public init(directory: DeviceDirectory, query: Binding<String>, banner: AnyView? = nil, onOpen: @escaping (RemoteSession) -> Void) {
         self.directory = directory
         self._query = query
+        self.banner = banner
         self.onOpen = onOpen
     }
 
@@ -58,6 +60,7 @@ public struct LibraryView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
                     header
+                    if let banner { banner }
                     switch directory.status {
                     case .starting:
                         StartingView()
@@ -421,7 +424,7 @@ private struct EmptyLibrary: View {
             }
             VStack(spacing: 8) {
                 Text("Cihazlar aranıyor").font(.system(.title2, design: .rounded).weight(.bold))
-                Text("Kontrol etmek istediğiniz Mac'te Riflo'yu açıp uzaktan erişimi etkinleştirin. Aynı ağdaysa burada kendiliğinden belirir.")
+                Text(hint)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: 440)
@@ -438,8 +441,16 @@ private struct EmptyLibrary: View {
         .frame(maxWidth: .infinity, minHeight: 360 * unit)
     }
 
+    private var hint: String {
+        #if os(iOS)
+        "Mac'te Riflo'yu açıp \"Uzaktan erişimi aç\"a basın; aynı Wi-Fi'deyse burada belirir. iPhone kontrol eden taraftır — Mac'in listesinde iPhone görünmez."
+        #else
+        "Kontrol etmek istediğiniz diğer Mac'te Riflo'yu açıp uzaktan erişimi etkinleştirin. Aynı ağdaysa burada kendiliğinden belirir."
+        #endif
+    }
+
     @ViewBuilder private var steps: some View {
-        Step(number: 1, symbol: "macmini", text: "Mac'te Riflo › Bu Mac › Uzaktan erişim")
+        Step(number: 1, symbol: "macmini", text: "Mac'te Riflo › \"Uzaktan erişimi aç\"")
         Step(number: 2, symbol: "qrcode", text: "\"Yeni cihaz ekle\" ile kodu gösterin")
         Step(number: 3, symbol: "hand.tap", text: "Burada cihaza dokunup kodu girin")
     }

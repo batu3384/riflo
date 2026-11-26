@@ -44,7 +44,10 @@ struct MainWindow: View {
         } detail: {
             switch section ?? .devices {
             case .devices:
-                LibraryView(directory: model.directory, query: $query) { session in
+                LibraryView(
+                    directory: model.directory, query: $query,
+                    banner: model.host.running ? nil : AnyView(SharingPrompt(host: model.host))
+                ) { session in
                     openWindow(id: "session", value: session.id)
                 }
                 .searchable(text: $query, placement: .toolbar, prompt: "Cihaz ara")
@@ -62,6 +65,37 @@ struct MainWindow: View {
         .onReceive(NotificationCenter.default.publisher(for: .rifloOpenSession)) { note in
             if let id = note.object as? String { openWindow(id: "session", value: id) }
         }
+    }
+}
+
+/// Uzaktan erişim kapalıyken: iPhone'un bu Mac'i bulabilmesi için tek tık.
+private struct SharingPrompt: View {
+    let host: HostService
+
+    var body: some View {
+        HStack(spacing: 16) {
+            Image(systemName: "iphone.and.arrow.forward")
+                .font(.system(size: 26, weight: .medium))
+                .foregroundStyle(Riflo.brand)
+                .frame(width: 52, height: 52)
+                .glassEffect(.regular, in: .circle)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Bu Mac'i iPhone'dan kontrol edin").font(.headline)
+                Text("Uzaktan erişim kapalı — iPhone ve diğer cihazlar bu Mac'i göremez. Açtığınızda yalnızca eşleştirdiğiniz cihazlar bağlanabilir.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 12)
+            Button("Uzaktan erişimi aç") {
+                host.setEnabled(true)
+                NotificationCenter.default.post(name: .rifloShowThisMac, object: nil)
+            }
+            .buttonStyle(.glassProminent)
+            .controlSize(.large)
+            .accessibilityIdentifier("riflo-enable-sharing")
+        }
+        .padding(18)
+        .glassEffect(.regular.tint(Riflo.accent.opacity(0.18)), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 }
 
