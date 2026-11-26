@@ -1,0 +1,25 @@
+[package]
+name = "riflo-winapp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Riflo Windows application: tray host daemon (controlled) and client (controller)"
+
+[[bin]]
+name = "riflo"
+path = "src/main.rs"
+
+[dependencies]
+riflo-net = { path = "../riflo-net" }
+riflo-crypto = { path = "../riflo-crypto" }
+riflo-protocol = { path = "../riflo-protocol" }
+riflo-host-win = { path = "../riflo-host-win", features = ["net-session"] }
+tokio = { workspace = true, features = ["full"] }
+tray-icon = "0.21"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }

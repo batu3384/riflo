@@ -59,3 +59,63 @@ Kullanıcı onaylı öncelik sırası (rapor: Windows hem kontrol edilen hem kon
 Commit bekleyen Apple değişiklikleri: PairingSheet/LibraryView metinleri, DeviceCard ⋯ menüsü + unut onayı (LibraryView), BonjourDiscovery restartBrowser+NWPathMonitor, SessionScreen+iOS 44pt+hint+AppStorage, MainWindow openWindow yorumu.
 
 Doğrulama standardı: iOS build + swift test + mümkünse simülatör e2e. Sonra: commit → package-macos-app.sh → testflight-ios.sh upload. Kullanıcı Türkçe, terse cevap ister.
+
+## Windows uygulaması implementasyon planı (continuation için)
+
+**Hedef**: `crates/riflo-winapp` binary crate — hem host (kontrol edilen) hem client (kontrol eden). Kişisel kullanım, performans öncelikli.
+
+**Mevcut hazır altyapı**:
+- `riflo-host-win/src/session.rs`: capture→encode→net zinciri HAZIR (`run_capture_loop`, `InjectionBridge`, `MftEncoderControl`, `run_clipboard_loop`, `clipboard_apply_callback`). `net-session` feature'ı ile.
+- `riflo-net`: `RifloEndpoint` (NetworkMode::Internet = iroh n0 relay), `PairingState::arm(ttl)` → PIN, `MdnsAdvertiser::start`, `HostSession::new`, trust policy.
+- **Referans implementasyon**: `crates/riflo-ffi/src/` — macOS'un kullandığı host+client accept/connect akışının birebir aynısı Windows'ta Rust-native yazılacak (FFI katmanı gereksiz). Önce ffi'nin host.rs/client.rs akışını oku.
+
+**Yapılacaklar sırası**:
+1. `riflo-winapp` binary crate: identity yükle/üret (%APPDATA%/Riflo), endpoint kur (internet mode), mDNS advertise, pairing responder, accept loop → HostSession + run_capture_loop. UI'sız daemon olarak önce bu çalışmalı.
+2. Tray: `tray-icon` crate. Menü: "Eşleştirme kodu göster" (PIN arm + MessageBoxW ile göster — windows-sys zaten bağımlılık), "Uzak erişim açık/kapalı", "Çıkış". QR sonradan.
+3. Client tarafı (kontrol eden): ayrı pencere, video decode render — `D3D11Renderer` hazır. Bu büyük faz; host'tan sonra.
+4. Derleme doğrulaması macOS'ta İMKANSIZ (ring cross-compile engeli — Cargo.toml'daki nota bak). Gerçek Windows makinede `cargo build --features net-session` ile doğrulanacak. Kullanıcının Windows PC'sinde Rust kurulumu gerekecek ya da cross-compile zinciri (cargo-xwin önerilir).
+5. Kilit ekranı/UAC: SendInput ulaşamaz — Windows servisi ayrı faz. Ctrl+Alt+Del butonunu servis olmadan aktif etme.
+
+**ÖNEMLİ**: TestFlight'taki build 2026112614xx, `directTouch` ayar toggle'ını İÇERMİYOR (commit sonrası yüklendi). Bir sonraki upload'a dahil olacak. i5 (klavye kaydırma) ve M2 (host ikinci-bağlantı bildirimi) hâlâ açık.
+
+## riflo-winapp için toplanmış kesin API bilgisi (yeniden okumaya gerek yok)
+
+**Host accept-loop kalıbı** (crates/riflo-ffi/src/lib.rs:372-470'ten birebir):
+```
+loop { endpoint.accept().await -> candidate
+  peer = candidate.remote_peer()
+  is_trusted = DevicePublicKey::from_bytes(peer.as_bytes()) -> trusted.contains(&key)
+  trusted ise: require-approval politikası (oneshot channel, 30s timeout, policy AutoAccept|RequireApproval), onay sonrası conn_tx.send(candidate)
+  değilse pairing.is_armed() ise: handle_pairing_connection(&candidate, &pairing, &trusted, &host_pub, &device_name).await
+  ikisi de değilse candidate.close(1, b"untrusted")
+}
+```
+
+**endpoint_with_identity** (ffi lib.rs:314-370): DeviceIdentity keyring'den (Windows'ta keyring crate Credential Manager'ı destekler — aynen kullanılabilir, service "ai.riflo", account "device-identity"). TrustedPeers::persistent rol başına ayrı: client "{account}-trusted", host "{account}-trusted-host" + tek seferlik legacy migration. PairingState::new(). TrustPolicy closure: trusted.contains || pairing.is_armed(). EndpointConfig::new(identity, network_mode, policy) → RifloEndpoint::bind (async).
+
+**HostSession::new** (crates/riflo-net/src/session.rs:47) imzası:
+```
+HostSession::new(connection: RifloConnection, encoder: Arc<dyn EncoderControl>,
+  input_callback: InputCallback, clipboard_callback: ClipboardCallback,
+  fragment_payload: usize, monitor_callback: Box<dyn FnMut(u8) + Send>) -> Result<Self>
+```
+- candidate'dan RifloConnection'a nasıl geçildiği riflo-ffi'deki session accept kısmında (lib.rs ~514 sonrası, riflo_host_accept_session) — continuation'da orayı oku.
+- encoder: Arc<MftEncoderControl> (riflo-host-win hazır); input_callback: InjectionBridge::handle'a bağlanır; clipboard_callback: clipboard_apply_callback(); capture: run_capture_loop(session, control, CaptureLoopConfig{output_index:0, initial_bitrate, initial_fps}, stop).
+
+**InputCallback/ClipboardCallback tipleri**: riflo-net/src/session.rs başında tanımlı.
+
+**Derleme**: cargo-xwin önerilir (`cargo install cargo-xwin`, sonra `cargo xwin check --target x86_64-pc-windows-msvc`). ring nedeniyle plain check çalışmaz. Alternatif: brew mingw-w64 + x86_64-pc-windows-gnu target.
+
+**Tray**: `tray-icon` crate (tauri projesi, aktif bakımı var). PIN gösterimi v1: MessageBoxW (windows crate zaten bağımlılık).
+
+## riflo-winapp devam noktası (session kesildiği yer)
+
+Yapılanlar: crate scaffold + workspace kaydı + main.rs + host.rs (accept loop, session spawn, capture/pano zinciri) + tray.rs stub'ı yazıldı. COMMIT EDİLMEDİ henüz — commit at.
+
+Doğrulanmadı ve tahmini yazılan kısımlar (Windows makinesinde/cargo-xwin ile ilk derlemede düzeltilecek):
+- `HostSession::new` callback imzaları: input_callback'in `Box<dyn FnMut(InputMessage)+Send>` olup olmadığı — riflo-net/src/session.rs başındaki InputCallback/ClipboardCallback type alias'larına bak.
+- `candidate.into()` → RifloConnection dönüşümü: riflo-ffi'de riflo_host_accept_session (~lib.rs:514+) nasıl yapıyorsa aynen kopyala.
+- `session.is_alive()` var mı — yoksa alternatif canlılık kontrolü.
+- `hostname` crate bağımlılık listesinde YOK — ya ekle ya windows API ile al.
+- tray.rs gerçek tray-icon event loop'u içermiyor, placeholder.
+- KeyringIdentityStore/TrustedPeers::persistent/NetError::Identity varyantlarının varlığı doğrulanmadı.
