@@ -7,6 +7,7 @@ import RifloMedia
 import RifloTouch
 import UIKit
 import Network
+import CoreVideo
 
 private final class LastFramePtsBox: @unchecked Sendable {
     private let lock = NSLock()
@@ -22,6 +23,43 @@ private final class LastFramePtsBox: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return pts
+    }
+}
+
+private final class PixelBufferBox: @unchecked Sendable {
+    let buffer: CVPixelBuffer
+
+    init(_ buffer: CVPixelBuffer) {
+        self.buffer = buffer
+    }
+}
+
+private final class PreviewCaptureCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    func shouldCapture(every interval: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        count += 1
+        return count == 15 || count % interval == 0
+    }
+}
+
+private final class PreviewPeerIdBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var peerId = ""
+
+    func set(_ value: String) {
+        lock.lock()
+        peerId = value
+        lock.unlock()
+    }
+
+    func get() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return peerId
     }
 }
 
@@ -42,6 +80,16 @@ public final class ClientSessionController: ObservableObject {
     @Published public private(set) var codecText = "HEVC"
     @Published public private(set) var connectionKind = "LAN"
     @Published public private(set) var audioMuted = false
+    @Published public private(set) var previewRevision = 0
+    @Published public var storeSessionPreviews: Bool = UserDefaults.standard.object(forKey: "riflo.storeSessionPreviews") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(storeSessionPreviews, forKey: "riflo.storeSessionPreviews")
+            if !storeSessionPreviews {
+                SessionPreviewStore.removeAll()
+                previewRevision += 1
+            }
+        }
+    }
     @Published public var incomingOffer: RifloSession.IncomingFileOffer?
     @Published public private(set) var transferProgressText: String?
     @Published public private(set) var transferActive = false
@@ -77,6 +125,8 @@ public final class ClientSessionController: ObservableObject {
     private var telemetryTask: Task<Void, Never>?
     private var telemetryLastFrameCount = 0
     private let lastFramePts = LastFramePtsBox()
+    private let previewCounter = PreviewCaptureCounter()
+    private let previewPeerId = PreviewPeerIdBox()
     public let metalRenderer: MetalRenderer
 
     public init() throws {
@@ -169,6 +219,7 @@ public final class ClientSessionController: ObservableObject {
         state = .connecting
         errorMessage = nil
         connectionKind = device.ip == "0.0.0.0" ? "WAN" : "LAN"
+        previewPeerId.set(device.peerId)
         rttText = nil
         rttMs = nil
         latencyText = nil
@@ -426,6 +477,7 @@ public final class ClientSessionController: ObservableObject {
         disconnectWatchTask?.cancel()
         session = nil
         state = .idle
+        previewRevision += 1
     }
 }
 
@@ -434,6 +486,13 @@ extension ClientSessionController: DecodeOutput {
     nonisolated public func decodeEngine(_ engine: DecodeEngine, didDecode pixelBuffer: CVPixelBuffer, presentationTimeNs: UInt64) {
         lastFramePts.set(presentationTimeNs)
         metalRenderer.render(pixelBuffer: pixelBuffer)
+        if previewCounter.shouldCapture(every: 90) {
+            let peerId = previewPeerId.get()
+            let bufferBox = PixelBufferBox(pixelBuffer)
+            DispatchQueue.global(qos: .utility).async {
+                SessionPreviewStore.save(pixelBuffer: bufferBox.buffer, peerId: peerId)
+            }
+        }
         Task { @MainActor [weak self] in
             self?.decodedFrameCount += 1
         }

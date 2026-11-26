@@ -64,4 +64,4 @@ Muadil seti AnyDesk+RustDesk olarak düzeltildi. v4 tasarım yönü:
 - **Cihaz kartlarında canlı/son-görülen ekran önizlemesi** (RustDesk favorileri gibi)
 - Bilgi yoğunluğu > minimalizm; uzak masaüstü kullanıcısı hız ister
 
-Durum (v4): macOS tek-ekran konsolidasyonu, iOS hero parity, macOS+iOS canlı oturum HUD'u ve macOS son-görülen önizleme cache'i implemente edildi. Canlı önizleme için protokol seviyesinde ayrı thumbnail servisi hâlâ backlog'dadır.
+Durum (v4): macOS tek-ekran konsolidasyonu, iOS hero parity, macOS+iOS canlı oturum HUD'u ve macOS+iOS son-görülen önizleme cache'i implemente edildi. Canlı önizleme için protokol seviyesinde ayrı thumbnail servisi güvenlik modeli nedeniyle bilinçli olarak backlog'dadır; gizli ekran capture anlamına gelmemelidir.

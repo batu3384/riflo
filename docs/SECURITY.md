@@ -164,6 +164,7 @@ Cihaz kartlarında gösterilen son-oturum önizlemeleri yalnızca istemci cihazd
 - Önizlemeler hiçbir zaman relay'e, log'a, telemetriye veya başka bir ağ ucuna gönderilmez.
 - Kullanıcı ayarlardan kapattığında yeni önizleme yazılmaz ve mevcut cache silinir.
 - Önizleme cache'i oturum videosunun tam kopyası değildir; yalnızca düşük çözünürlüklü son-görülen karelerdir.
+- iOS'ta önizleme dosyaları complete file protection ile yazılır ve yedeklemeye dahil edilmez.
 
 ## 14. Platform Notları
 

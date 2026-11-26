@@ -15,6 +15,7 @@ public struct DeviceListView: View {
     @State private var showQrScanner = false
     @State private var qrError = false
     @State private var showTrustedSheet = false
+    @State private var showSettingsSheet = false
 
     public init(controller: ClientSessionController) {
         self.controller = controller
@@ -95,6 +96,10 @@ public struct DeviceListView: View {
                 TrustedPeersSheet(controller: controller)
                     .presentationDetents([.medium])
             }
+            .sheet(isPresented: $showSettingsSheet) {
+                SettingsSheet(controller: controller)
+                    .presentationDetents([.medium])
+            }
             .alert("Geçersiz QR", isPresented: $qrError) {
                 Button("Tamam", role: .cancel) {}
             } message: {
@@ -122,6 +127,21 @@ public struct DeviceListView: View {
                 .foregroundStyle(RifloTheme.textPrimary)
             Spacer()
             // nav bar gizli — aksiyonlar custom header'da yaşar
+            Button {
+                showSettingsSheet = true
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(RifloTheme.textSecondary)
+                    .frame(width: 36, height: 36)
+                    .background {
+                        Circle()
+                            .fill(RifloTheme.card)
+                            .overlay(Circle().strokeBorder(RifloTheme.hairlineStrong, lineWidth: 1))
+                    }
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("riflo-settings-button")
             Button {
                 controller.refreshTrustedPeers()
                 showTrustedSheet = true
@@ -214,7 +234,19 @@ public struct DeviceListView: View {
         } label: {
             HStack(spacing: 12) {
                 ZStack(alignment: .bottomTrailing) {
-                    RifloTheme.IconTile(systemName: device.platformIcon, size: 44)
+                    if let preview = SessionPreviewStore.image(peerId: device.peerId) {
+                        Image(uiImage: preview)
+                            .resizable()
+                            .aspectRatio(contentMode: .fill)
+                            .frame(width: 68, height: 40)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 7)
+                                    .strokeBorder(RifloTheme.hairlineStrong, lineWidth: 1)
+                            }
+                    } else {
+                        RifloTheme.IconTile(systemName: device.platformIcon, size: 44)
+                    }
                     RifloTheme.StatusDot(size: 9)
                         .offset(x: 2, y: 2)
                 }
@@ -326,6 +358,29 @@ private struct CopyButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Kimliği kopyala")
+    }
+}
+
+private struct SettingsSheet: View {
+    @ObservedObject var controller: ClientSessionController
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Toggle("Oturum önizlemelerini sakla", isOn: $controller.storeSessionPreviews)
+                } footer: {
+                    Text("Cihaz kartlarında son görülen ekran gösterilir. Kapatıldığında mevcut önizleme cache'i silinir.")
+                }
+            }
+            .navigationTitle("Ayarlar")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Kapat") { dismiss() }
+                }
+            }
+        }
     }
 }
 
