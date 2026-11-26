@@ -3,6 +3,14 @@
 # Xcode build phase'den çağrılır; çıktı ${DERIVED_FILE_DIR}/rustlibs altında.
 set -euo pipefail
 
+# Xcode arayüzü betikleri kısıtlı PATH ile çalıştırır (yalnızca /usr/bin:/bin...);
+# rustup/Homebrew kurulumlarındaki cargo bu yüzden bulunamıyordu.
+export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+if ! command -v cargo >/dev/null 2>&1; then
+    echo "error: cargo bulunamadı. Rust'ı https://rustup.rs ile kurun." >&2
+    exit 1
+fi
+
 REPO_ROOT="${PROJECT_DIR}/../../.."
 OUT_DIR="${DERIVED_FILE_DIR}/rustlibs"
 mkdir -p "$OUT_DIR"

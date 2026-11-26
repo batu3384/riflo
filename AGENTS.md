@@ -42,3 +42,5 @@
 - Bundle kimlikleri: iOS `com.batuhanyuksel.riflo`, macOS `com.batuhanyuksel.riflo.mac`. Takım `7YVWLQPCG4` (otomatik imza). Paket betiği Developer ID sertifikası varsa onunla imzalar (`RIFLO_SIGN_IDENTITY` ile değiştirilebilir).
 - Tasarım incelemesi için DEBUG `-uitest-demo` örnek cihazlar yükler (iki platform).
 - iOS Info.plist anahtarları `project.yml` › `info.properties` içinde tutulur; xcodegen `Support/Info.plist`'i her üretimde yeniden yazar (elle eklenen anahtar kaybolur).
+- iOS TestFlight: `scripts/testflight-ios.sh` (yalnızca .ipa → `dist/ios/Riflo.ipa`), `scripts/testflight-ios.sh upload` (App Store Connect'e yükler). Build numarası zaman damgası.
+- Xcode arayüzü betikleri kısıtlı PATH ile çalıştırır; `Support/build-rust.sh` `~/.cargo/bin`'i kendisi ekler. GUI ortamını taklit: `env -i HOME="$HOME" PATH=/usr/bin:/bin xcodebuild …`
