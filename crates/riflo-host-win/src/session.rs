@@ -141,6 +141,10 @@ pub struct CaptureLoopConfig {
     pub output_index: u32,
     pub initial_bitrate: u32,
     pub initial_fps: u16,
+    /// istemcinin monitör seçimi buraya yazılır — döngü değişimi görünce
+    /// duplication'ı ve encoder'ı yeni çıkışta yeniden kurar; geçersiz index
+    /// denemesi başarısız olursa mevcut çıkışa geri yazılır
+    pub active_output: Arc<AtomicU32>,
 }
 
 /// Capture→encode→session besleme döngüsü — ayrı thread'de çalışır.
@@ -153,8 +157,9 @@ pub fn run_capture_loop(
     config: CaptureLoopConfig,
     stop: Arc<AtomicBool>,
 ) -> Result<()> {
-    let mut capture = DxgiCapture::new(config.output_index)?;
-    let (width, height) = capture.dimensions();
+    let mut output_index = config.output_index;
+    let mut capture = DxgiCapture::new(output_index)?;
+    let (mut width, mut height) = capture.dimensions();
     let mut encoder = MftEncoder::new(control.current_config(width, height))?;
     let frame_duration = MftEncoder::frame_duration_hns(config.initial_fps.into());
     let mut timestamp: i64 = 0;
@@ -171,6 +176,28 @@ pub fn run_capture_loop(
         if !has_viewers {
             std::thread::sleep(std::time::Duration::from_millis(200));
             continue;
+        }
+        // monitör seçimi: istemci başka çıkış istediyse duplication + encoder
+        // yeni monitörde kurulur — çözünürlük değişimi decoder'a yeni parametre
+        // setleriyle taşınır (keyframe zorlanır)
+        let wanted = config.active_output.load(Ordering::Relaxed);
+        if wanted != output_index {
+            match DxgiCapture::new(wanted) {
+                Ok(new_capture) => {
+                    capture = new_capture;
+                    output_index = wanted;
+                    let dims = capture.dimensions();
+                    width = dims.0;
+                    height = dims.1;
+                    encoder = MftEncoder::new(control.current_config(width, height))?;
+                    let _ = encoder.force_keyframe();
+                }
+                Err(_) => {
+                    // geçersiz index (monitör yok/takılı değil) — istemciye mevcut
+                    // çıkış geri yansıtılır, bir daha denenmez
+                    config.active_output.store(output_index, Ordering::Relaxed);
+                }
+            }
         }
         let frame = match capture.acquire_frame(33) {
             Ok(frame) => frame,

@@ -43,6 +43,29 @@ fn main() {
                 Err(err) => fatal(&err),
             }
         }
+        Some("browse") => {
+            if let Err(err) = client::browse_command(args.get(2).map(String::as_str), args.get(3).map(String::as_str)) {
+                fatal(&err);
+            }
+        }
+        Some("pull") => {
+            let Some(remote) = args.get(2) else {
+                fatal("kullanım: riflo.exe pull <uzak-dosya-yolu> [peer-id]");
+                return;
+            };
+            if let Err(err) = client::pull_command(remote, args.get(3).map(String::as_str)) {
+                fatal(&err);
+            }
+        }
+        Some("push") => {
+            let Some(local) = args.get(2) else {
+                fatal("kullanım: riflo.exe push <yerel-dosya> [uzak-dizin] [peer-id]");
+                return;
+            };
+            if let Err(err) = client::push_command(local, args.get(3).map(String::as_str), args.get(4).map(String::as_str)) {
+                fatal(&err);
+            }
+        }
         _ => host::run(),
     }
 }

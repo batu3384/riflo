@@ -60,6 +60,21 @@ pub fn run(state: Arc<HostState>, device_name: String) -> ! {
         let count = state.active_session_count();
         if count != shown_session_count {
             shown_session_count = count;
+            // kontrol edilirken ekran uyanık kalsın — uyuyan ekran DXGI duplication'ı
+            // dondurur ve uzaktan kilitli/kapalı ekran görünür; oturum bitince sistem
+            // güç politikası normale döner
+            unsafe {
+                use windows::Win32::System::Power::{
+                    ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, EXECUTION_STATE,
+                    SetThreadExecutionState,
+                };
+                let flags: EXECUTION_STATE = if count > 0 {
+                    EXECUTION_STATE(ES_CONTINUOUS.0 | ES_DISPLAY_REQUIRED.0 | ES_SYSTEM_REQUIRED.0)
+                } else {
+                    ES_CONTINUOUS
+                };
+                let _ = SetThreadExecutionState(flags);
+            }
             status.set_text(if count == 0 {
                 crate::l10n::s("Kontrol eden yok")
             } else {

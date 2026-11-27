@@ -18,7 +18,7 @@ use riflo_net::{ClientMediaPipeline, ClientSession, DatagramDispatcher, Discover
 use riflo_protocol::{ClipboardMessage, InputMessage, KeyAction, MouseButton, MouseMoveMode};
 use tokio::sync::mpsc as tokio_mpsc;
 use windows::Win32::Foundation::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_F8};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
@@ -41,6 +41,9 @@ struct Decoded {
 /// WndProc'un eriştiği paylaşılan durum — CreateWindowExW lparam üzerinden taşınır.
 struct WindowState {
     input_tx: tokio_mpsc::UnboundedSender<InputMessage>,
+    monitor_tx: tokio_mpsc::UnboundedSender<u8>,
+    monitor_count: Arc<std::sync::atomic::AtomicU32>,
+    monitor_current: std::sync::atomic::AtomicU32,
     clip_tx: tokio_mpsc::UnboundedSender<ClipboardMessage>,
     frame_rx: std_mpsc::Receiver<Decoded>,
     remote_clip_rx: std_mpsc::Receiver<ClipboardMessage>,
@@ -99,6 +102,8 @@ pub fn pair_and_save(peer_text: Option<&str>, pin: &str) -> Result<(), String> {
 struct ClientChannels {
     session: Arc<ClientSession>,
     input_tx: tokio_mpsc::UnboundedSender<InputMessage>,
+    monitor_tx: tokio_mpsc::UnboundedSender<u8>,
+    monitor_count: Arc<std::sync::atomic::AtomicU32>,
     clip_tx: tokio_mpsc::UnboundedSender<ClipboardMessage>,
     frame_rx: std_mpsc::Receiver<Decoded>,
     remote_clip_rx: std_mpsc::Receiver<ClipboardMessage>,
@@ -171,6 +176,7 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
         let _ = remote_clip_tx.send(message);
     });
 
+    let monitor_count = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let session = Arc::new(ClientSession::new(
         connection,
         Arc::clone(&dispatcher),
@@ -188,7 +194,12 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
                     }
                 })
             },
-            monitor_list_callback: Box::new(|_| {}),
+            monitor_list_callback: {
+                let count = Arc::clone(&monitor_count);
+                Box::new(move |monitors: Vec<riflo_protocol::MonitorInfo>| {
+                    count.store(monitors.len() as u32, std::sync::atomic::Ordering::Relaxed);
+                })
+            },
         },
         ReassemblerConfig::default(),
     )
@@ -226,9 +237,53 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
         }
     });
 
+
+    // sohbet: stdin satirlari karsiya gider, gelen mesajlar konsola yazilir.
+    // windows-subsystem uygulamasi terminalden baslatildiginda stdin/stdout
+    // devralinir; cift tikla baslatilirsa okuma thread'i sessizce cikar.
+    session.set_chat_callback(Box::new(|text| {
+        println!("uzaktan: {text}");
+    }));
+    let (chat_tx, mut chat_rx) = tokio_mpsc::unbounded_channel::<String>();
+    tokio::spawn({
+        let session = Arc::clone(&session);
+        async move {
+            while let Some(text) = chat_rx.recv().await {
+                if session.send_chat(text).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        let stdin = std::io::stdin();
+        for line in stdin.lock().lines() {
+            let Ok(line) = line else { break };
+            let text = line.trim().to_string();
+            if !text.is_empty() && chat_tx.send(text).is_err() {
+                break;
+            }
+        }
+    });
+
+    let (monitor_tx, mut monitor_rx) = tokio_mpsc::unbounded_channel::<u8>();
+    tokio::spawn({
+        let session = Arc::clone(&session);
+        async move {
+            while let Some(index) = monitor_rx.recv().await {
+                if session.select_monitor(index).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+
     Ok(ClientChannels {
         session,
         input_tx,
+        monitor_tx,
+        monitor_count,
         clip_tx: clip_out_tx,
         frame_rx,
         remote_clip_rx,
@@ -265,6 +320,9 @@ fn run_window(channels: ClientChannels) {
 
         let state = Box::new(WindowState {
             input_tx: channels.input_tx,
+            monitor_tx: channels.monitor_tx,
+            monitor_count: channels.monitor_count,
+            monitor_current: std::sync::atomic::AtomicU32::new(0),
             clip_tx: channels.clip_tx,
             frame_rx: channels.frame_rx,
             remote_clip_rx: channels.remote_clip_rx,
@@ -406,6 +464,16 @@ unsafe extern "system" fn wndproc(
             }
             WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP => {
                 let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+                // F8: sonraki monitöre geç — host'un yayınladığı çıkışlar arasında döner
+                if down && wparam.0 == VK_F8.0 as usize {
+                    let count = state.monitor_count.load(std::sync::atomic::Ordering::Relaxed);
+                    if count > 1 {
+                        let next = (state.monitor_current.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1) % count;
+                        let _ = state.monitor_tx.send(next as u8);
+                        println!("monitör {next}/{count}");
+                    }
+                    return LRESULT(0);
+                }
                 if let Some(input) = key_input(lparam, down) {
                     let _ = state.input_tx.send(input);
                 }
@@ -462,4 +530,118 @@ unsafe extern "system" fn wndproc(
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
     }
+}
+
+// ---------- uzak dosya gezgini CLI ----------
+
+async fn connect_raw(peer_text: Option<&str>) -> Result<riflo_net::RifloConnection, String> {
+    let (endpoint, _identity, _trusted) = crate::identity::client_endpoint().await?;
+    let discovered = match peer_text {
+        Some(text) => {
+            let peer = text
+                .parse::<PeerId>()
+                .map_err(|_| format!("geçersiz peer id: {text}"))?;
+            DiscoveredPeer::remote(peer)
+        }
+        None => discover_host(8).await?,
+    };
+    endpoint
+        .connect(&discovered)
+        .await
+        .map_err(|e| format!("bağlantı kurulamadı: {e}"))
+}
+
+/// `riflo.exe browse [path] [peer]` — uzak klasörü listeler.
+pub fn browse_command(path: Option<&str>, peer_text: Option<&str>) -> Result<(), String> {
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    runtime.block_on(async {
+        let conn = connect_raw(peer_text).await?;
+        let (path, entries) = riflo_net::request_directory(&conn, path.unwrap_or(""))
+            .await
+            .map_err(|e| format!("klasör listelenemedi: {e}"))?;
+        println!("{path}");
+        for entry in &entries {
+            let kind = if entry.is_dir { "<dizin>" } else { "        " };
+            println!("{kind} {:>12} {}", entry.size, entry.name);
+        }
+        Ok(())
+    })
+}
+
+/// `riflo.exe pull <remote-path> [peer]` — uzak dosyayı geçerli klasöre indirir.
+pub fn pull_command(remote: &str, peer_text: Option<&str>) -> Result<(), String> {
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    runtime.block_on(async {
+        let conn = connect_raw(peer_text).await?;
+        let name = std::path::Path::new(remote)
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .ok_or_else(|| "geçersiz uzak yol".to_string())?;
+        let dest = std::env::current_dir().map_err(|e| e.to_string())?.join(&name);
+        // pull yanıtı yeni bir offer stream'i olarak gelir — kendi accept
+        // döngümüz hedefe otomatik kabul eder (test deseniyle aynı)
+        let dest_for_offer = dest.clone();
+        let pull_conn = conn.clone();
+        let accept = tokio::spawn(async move {
+            let offer: riflo_net::OfferCallback = Arc::new(move |incoming| {
+                let target = dest_for_offer.clone();
+                tokio::spawn(async move {
+                    incoming.accept(target).await;
+                });
+            });
+            let progress: riflo_net::RecvProgressCallback = Arc::new(|_, _, _, _| {});
+            riflo_net::file_accept_loop(conn, offer, progress).await;
+        });
+        riflo_net::request_pull(&pull_conn, remote)
+            .await
+            .map_err(|e| format!("indirme isteği başarısız: {e}"))?;
+        // dosya diske yazılana kadar bekle — boyut bilinmediği için içerik
+        // yerine dosyanın var olup büyümesinin durmasına bakılır (30 sn üst sınır)
+        let mut stable = 0;
+        let mut last_len = u64::MAX;
+        for _ in 0..300 {
+            let len = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(u64::MAX);
+            if len == last_len && len != u64::MAX {
+                stable += 1;
+                if stable >= 5 {
+                    break;
+                }
+            } else {
+                stable = 0;
+                last_len = len;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        accept.abort();
+        if dest.exists() {
+            println!("indi: {}", dest.display());
+            Ok(())
+        } else {
+            Err("dosya alınamadı — uzak yol doğru mu?".to_string())
+        }
+    })
+}
+
+/// `riflo.exe push <local-file> [remote-dir] [peer]` — dosyayı uzak cihaza gönderir.
+pub fn push_command(local: &str, dir: Option<&str>, peer_text: Option<&str>) -> Result<(), String> {
+    let path = std::path::PathBuf::from(local);
+    if !path.is_file() {
+        return Err(format!("dosya yok: {local}"));
+    }
+    let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    runtime.block_on(async {
+        let conn = connect_raw(peer_text).await?;
+        riflo_net::send_file_into(
+            &conn,
+            &path,
+            dir.unwrap_or(""),
+            1,
+            riflo_net::DEFAULT_RATE_LIMIT_BYTES_PER_SEC,
+            None,
+        )
+        .await
+        .map_err(|e| format!("gönderim başarısız: {e}"))?;
+        println!("gönderildi: {local}");
+        Ok(())
+    })
 }

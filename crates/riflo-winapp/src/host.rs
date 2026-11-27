@@ -2,7 +2,7 @@
 //! Rust-native portu. Güvenlik modeli birebir: yalnızca trusted peer'lar, PIN tek
 //! kullanımlık ve kısa ömürlü, require-approval politikası korunur.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use riflo_crypto::{DevicePublicKey, IdentityStore, KeyringIdentityStore, TrustedPeers};
@@ -35,6 +35,8 @@ pub struct HostState {
     pub encoder_control: Arc<riflo_host_win::MftEncoderControl>,
     /// son arm edilen PIN + zamanı — geçerliliği bitmeden tekrar basılırsa aynı kod gösterilir
     pub pin_cache: Mutex<Option<(String, std::time::Instant)>>,
+    /// istemcinin seçtiği monitör — capture döngüsü okur
+    pub active_output: Arc<AtomicU32>,
     /// QR payload için: kendi peer id'miz ve endpoint portu
     pub self_peer_id: String,
     pub self_udp_port: u16,
@@ -112,6 +114,7 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
         sessions: Mutex::new(Vec::new()),
         media_sessions: Arc::new(Mutex::new(Vec::new())),
         encoder_control: Arc::new(riflo_host_win::MftEncoderControl::new(INITIAL_BITRATE, INITIAL_FPS)),
+        active_output: Arc::new(AtomicU32::new(0)),
         pin_cache: Mutex::new(None),
         self_peer_id: endpoint.local_peer().to_string(),
         self_udp_port: endpoint.primary_udp_port().unwrap_or(0),
@@ -121,6 +124,7 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
     // oturum yoksa acquire atlanır, yayın kayıt dolunca kendiliğinden başlar
     {
         let media = Arc::clone(&state.media_sessions);
+        let media_output = Arc::clone(&state.active_output);
         let control = Arc::clone(&state.encoder_control);
         let capture_stop = Arc::clone(&state.stop);
         std::thread::spawn(move || {
@@ -132,6 +136,7 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
                     output_index: 0,
                     initial_bitrate: INITIAL_BITRATE,
                     initial_fps: INITIAL_FPS,
+                    active_output: Arc::clone(&media_output),
                 };
                 if let Err(err) = riflo_host_win::run_capture_loop(
                     Arc::clone(&media),
@@ -141,6 +146,48 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
                 ) {
                     eprintln!("capture döngüsü bitti, yeniden kuruluyor: {err}");
                     std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+            }
+        });
+    }
+
+    // sistem sesi akışı: loopback capture → tüm oturumlara fan-out.
+    // video pipeline'ından bağımsız thread — ses hatası görüntüyü etkilemez
+    {
+        let media = Arc::clone(&state.media_sessions);
+        let audio_stop = Arc::clone(&state.stop);
+        std::thread::spawn(move || {
+            struct SendCapture(riflo_host_win::WasapiLoopbackCapture);
+            // WASAPI loopback client'i free-threaded COM nesnesidir; okuma tek
+            // thread'den seri yapılır
+            unsafe impl Send for SendCapture {}
+            let capture = match riflo_host_win::WasapiLoopbackCapture::new() {
+                Ok(c) => SendCapture(c),
+                Err(err) => {
+                    eprintln!("sistem sesi yakalama açılamadı: {err}");
+                    return;
+                }
+            };
+            while !audio_stop.load(Ordering::Relaxed) {
+                let targets: Vec<Arc<HostSession>> = {
+                    match media.lock() {
+                        Ok(guard) => guard.iter().filter_map(std::sync::Weak::upgrade).collect(),
+                        Err(_) => Vec::new(),
+                    }
+                };
+                if targets.is_empty() {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    continue;
+                }
+                match capture.0.read_pending() {
+                    Ok(pcm) if !pcm.is_empty() => {
+                        for target in &targets {
+                            let _ = target.send_audio_pcm(&pcm);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Ok(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
                 }
             }
         });
@@ -247,7 +294,10 @@ fn spawn_session(connection: riflo_net::RifloConnection, state: Arc<HostState>) 
         };
         let clipboard_callback = Box::new(clipboard_apply_callback())
             as Box<dyn FnMut(riflo_protocol::ClipboardMessage) + Send>;
-        let monitor_callback = Box::new(|_monitor: u8| {}) as Box<dyn FnMut(u8) + Send>;
+        let output = Arc::clone(&state.active_output);
+        let monitor_callback = Box::new(move |monitor: u8| {
+            output.store(u32::from(monitor), Ordering::Relaxed);
+        }) as Box<dyn FnMut(u8) + Send>;
 
         let session = match HostSession::new(
             connection,
@@ -266,6 +316,45 @@ fn spawn_session(connection: riflo_net::RifloConnection, state: Arc<HostState>) 
                 return;
             }
         };
+
+
+        // gelen sohbet mesajları kullanıcıya görünür kılınır — MessageBox kendi
+        // thread'inde blokladığı için accept döngüsü ve tray pump etkilenmez
+        session.set_chat_callback(Box::new(|text| {
+            std::thread::spawn(move || unsafe {
+                use windows::Win32::UI::WindowsAndMessaging::{
+                    MB_ICONINFORMATION, MB_OK, MessageBoxW,
+                };
+                use windows::core::HSTRING;
+                let _ = MessageBoxW(
+                    None,
+                    &HSTRING::from(text),
+                    &HSTRING::from("Riflo — Sohbet"),
+                    MB_OK | MB_ICONINFORMATION,
+                );
+            });
+        }));
+
+        // uzak dosya gezgini + aktarım: eşleşmiş cihaz listeleyebilir, çekebilir
+        // ve Downloads altına bırakabilir (SECURITY.md'deki bilinçli gevşetme —
+        // macOS host ile aynı güven modeli)
+        {
+            let conn = session.connection().clone();
+            tokio::spawn(async move {
+                let offer: riflo_net::OfferCallback = Arc::new(|incoming| {
+                    let dir = std::env::var_os("USERPROFILE")
+                        .map(std::path::PathBuf::from)
+                        .map(|p| p.join("Downloads"))
+                        .unwrap_or_else(|| std::path::PathBuf::from("."));
+                    let dest = dir.join(&incoming.name);
+                    tokio::spawn(async move {
+                        incoming.accept(dest).await;
+                    });
+                });
+                let progress: riflo_net::RecvProgressCallback = Arc::new(|_, _, _, _| {});
+                riflo_net::file_accept_loop(conn, offer, progress).await;
+            });
+        }
 
         // paylaşılan pipeline'a kaydet — capture loop yayına kendiliğinden başlar
         if let Ok(mut guard) = state.media_sessions.lock() {
