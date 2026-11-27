@@ -299,6 +299,12 @@ public enum L10n {
         "Keskin mod işlemciyi aştı. Dengeli görüntüye dönüldü.": "Sharp mode exceeded the processor budget. Switched back to balanced video.",
         "Ekran değiştirilemedi: %@": "The display could not be changed: %@",
         "host başlatılmadı": "host not started",
+        "Bağlantı kurulamadı": "Connection failed",
+        "Cihaz eylemleri": "Device actions",
+        "Görüntü kalitesi": "Video quality",
+        "Oturum seçenekleri": "Session options",
+        "Mac": "Mac",
+        "Windows": "Windows",
     ]
 }
 
