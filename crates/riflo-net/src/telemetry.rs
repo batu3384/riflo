@@ -128,6 +128,6 @@ pub fn quality_caps(profile: riflo_protocol::Quality) -> (u32, u16) {
     match profile {
         riflo_protocol::Quality::Fluent => (8_000_000, u16::MAX),
         riflo_protocol::Quality::Balanced => (20_000_000, 60),
-        riflo_protocol::Quality::Sharp => (u32::MAX, 60),
+        riflo_protocol::Quality::Sharp => (u32::MAX, 30),
     }
 }

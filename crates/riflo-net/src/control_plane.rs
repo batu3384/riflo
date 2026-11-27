@@ -23,6 +23,8 @@ pub trait EncoderControl: Send + Sync {
     fn set_target_bitrate(&self, bitrate: u32);
     fn set_target_fps(&self, fps: u16);
     fn request_keyframe(&self);
+    /// 0 akıcı, 1 dengeli, 2 keskin. Varsayılan yok sayar.
+    fn set_quality(&self, _profile: u8) {}
 }
 
 pub struct NoopEncoderControl;

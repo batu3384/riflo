@@ -91,6 +91,37 @@ pub async fn send_file(
     rate_limit_bytes_per_sec: u64,
     progress: Option<ProgressCallback>,
 ) -> Result<TransferOutcome> {
+    send_file_inner(connection, path, None, transfer_id, rate_limit_bytes_per_sec, progress).await
+}
+
+/// Dosyayı karşı tarafın seçtiği klasöre yazar. Alıcı onay sormaz.
+pub async fn send_file_into(
+    connection: &RifloConnection,
+    path: &Path,
+    directory: &str,
+    transfer_id: u32,
+    rate_limit_bytes_per_sec: u64,
+    progress: Option<ProgressCallback>,
+) -> Result<TransferOutcome> {
+    send_file_inner(
+        connection,
+        path,
+        Some(directory),
+        transfer_id,
+        rate_limit_bytes_per_sec,
+        progress,
+    )
+    .await
+}
+
+async fn send_file_inner(
+    connection: &RifloConnection,
+    path: &Path,
+    directory: Option<&str>,
+    transfer_id: u32,
+    rate_limit_bytes_per_sec: u64,
+    progress: Option<ProgressCallback>,
+) -> Result<TransferOutcome> {
     let metadata = tokio::fs::metadata(path)
         .await
         .map_err(|err| NetError::InvalidConfig(format!("file metadata: {err}")))?;
@@ -102,15 +133,21 @@ pub async fn send_file(
         .to_string();
 
     let (mut send, mut recv) = connection.open_bi_stream(StreamKind::FileTransfer).await?;
-    write_message(
-        &mut send,
-        &FileTransferMessage::Offer {
+    let opening = if let Some(directory) = directory {
+        FileTransferMessage::Place {
+            transfer_id,
+            directory: directory.to_string(),
+            name,
+            size,
+        }
+    } else {
+        FileTransferMessage::Offer {
             transfer_id,
             name,
             size,
-        },
-    )
-    .await?;
+        }
+    };
+    write_message(&mut send, &opening).await?;
 
     let response = tokio::time::timeout(TRANSFER_RESPONSE_TIMEOUT, read_message(&mut recv))
         .await
@@ -222,6 +259,8 @@ pub enum ReceiveOutcome {
     Completed { path: PathBuf, size: u64 },
     Rejected,
     Cancelled,
+    Listed,
+    Pull(PathBuf),
 }
 
 /// Tek bir gelen transfer akışını işler (kabul edilmiş stream üzerinde).
@@ -236,38 +275,65 @@ pub async fn receive_file(
     offer_callback: &OfferCallback,
     progress_callback: &RecvProgressCallback,
 ) -> Result<ReceiveOutcome> {
-    let offer = match read_message(recv).await? {
+    let first = read_message(recv).await?;
+    if let FileTransferMessage::List { request_id, path } = &first {
+        let listing = build_listing(*request_id, path).await;
+        write_message(send, &listing).await?;
+        let _ = send.finish();
+        return Ok(ReceiveOutcome::Listed);
+    }
+    if let FileTransferMessage::Pull { request_id, path } = &first {
+        let file = safe_existing_file(path);
+        let status = u8::from(file.is_err());
+        write_message(
+            send,
+            &FileTransferMessage::PullResult {
+                request_id: *request_id,
+                status,
+            },
+        )
+        .await?;
+        let _ = send.finish();
+        return match file {
+            Ok(path) => Ok(ReceiveOutcome::Pull(path)),
+            Err(_) => Ok(ReceiveOutcome::Listed),
+        };
+    }
+    let (transfer_id, size, dest_path) = match first {
+        FileTransferMessage::Place {
+            transfer_id,
+            directory,
+            name,
+            size,
+        } => {
+            let dest = match place_destination(&directory, &name) {
+                Ok(path) => path,
+                Err(reason) => {
+                    write_message(send, &FileTransferMessage::Reject { transfer_id }).await?;
+                    let _ = send.finish();
+                    return Err(NetError::InvalidConfig(reason));
+                }
+            };
+            (transfer_id, size, dest)
+        }
         FileTransferMessage::Offer {
             transfer_id,
             name,
             size,
-        } => (transfer_id, name, size),
+        } => {
+            let dest = decide_offer(transfer_id, name, size, offer_callback).await?;
+            let Some(dest) = dest else {
+                write_message(send, &FileTransferMessage::Reject { transfer_id }).await?;
+                let _ = send.finish();
+                return Ok(ReceiveOutcome::Rejected);
+            };
+            (transfer_id, size, dest)
+        }
         _ => {
             return Err(NetError::StreamOpen(
                 "expected file offer first".to_string(),
             ));
         }
-    };
-    let (transfer_id, name, size) = offer;
-
-    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
-    let incoming = IncomingOffer {
-        transfer_id,
-        name: name.clone(),
-        size,
-        reply: Arc::new(tokio::sync::Mutex::new(Some(reply_tx))),
-    };
-    offer_callback(incoming);
-
-    let decision = tokio::time::timeout(Duration::from_secs(120), reply_rx)
-        .await
-        .map_err(|_| NetError::StreamOpen("offer decision timeout".to_string()))?
-        .map_err(|_| NetError::EndpointClosed)?;
-
-    let Some(dest_path) = decision else {
-        write_message(send, &FileTransferMessage::Reject { transfer_id }).await?;
-        let _ = send.finish();
-        return Ok(ReceiveOutcome::Rejected);
     };
 
     // §10 symlink overwrite koruması: hedef symlink ise yazım reddedilir —
@@ -430,15 +496,222 @@ pub async fn file_accept_loop(
         }
         let callback = Arc::clone(&offer_callback);
         let progress = Arc::clone(&progress_callback);
+        let connection = connection.clone();
         tokio::spawn(async move {
             let id_hint = progress.clone();
-            if let Err(err) = receive_file(&mut send, &mut recv, &callback, &progress).await {
-                // stream/IO hatası — transfer id elimizde yok; receive_file içinden
-                // bildirilemeyen erken hatalar sessiz kalmasın diye log'a düşer
-                let _ = id_hint;
-                eprintln!("riflo-net: receive_file hatası: {err}");
+            match receive_file(&mut send, &mut recv, &callback, &progress).await {
+                Ok(ReceiveOutcome::Pull(path)) => {
+                    let id = next_transfer_id();
+                    if let Err(err) = send_file(
+                        &connection,
+                        &path,
+                        id,
+                        DEFAULT_RATE_LIMIT_BYTES_PER_SEC,
+                        None,
+                    )
+                    .await
+                    {
+                        eprintln!("riflo-net: çekilen dosya gönderilemedi: {err}");
+                    }
+                }
+                Err(err) => {
+                    let _ = id_hint;
+                    eprintln!("riflo-net: receive_file hatası: {err}");
+                }
+                _ => {}
             }
         });
+    }
+}
+
+pub async fn request_directory(connection: &RifloConnection, path: &str) -> Result<(String, Vec<riflo_protocol::file_transfer::DirEntry>)> {
+    let (mut send, mut recv) = connection.open_bi_stream(StreamKind::FileTransfer).await?;
+    write_message(
+        &mut send,
+        &FileTransferMessage::List {
+            request_id: next_transfer_id(),
+            path: path.to_string(),
+        },
+    )
+    .await?;
+    match read_message(&mut recv).await? {
+        FileTransferMessage::Listing {
+            status: 0,
+            path,
+            entries,
+            ..
+        } => Ok((path, entries)),
+        FileTransferMessage::Listing { .. } => Err(NetError::InvalidConfig("klasör açılamadı".to_string())),
+        _ => Err(NetError::StreamOpen("beklenmeyen klasör yanıtı".to_string())),
+    }
+}
+
+pub async fn request_pull(connection: &RifloConnection, path: &str) -> Result<()> {
+    let (mut send, mut recv) = connection.open_bi_stream(StreamKind::FileTransfer).await?;
+    write_message(
+        &mut send,
+        &FileTransferMessage::Pull {
+            request_id: next_transfer_id(),
+            path: path.to_string(),
+        },
+    )
+    .await?;
+    match read_message(&mut recv).await? {
+        FileTransferMessage::PullResult { status: 0, .. } => Ok(()),
+        FileTransferMessage::PullResult { .. } => {
+            Err(NetError::InvalidConfig("dosya bulunamadı".to_string()))
+        }
+        _ => Err(NetError::StreamOpen("beklenmeyen indirme yanıtı".to_string())),
+    }
+}
+
+fn next_transfer_id() -> u32 {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+async fn decide_offer(
+    transfer_id: u32,
+    name: String,
+    size: u64,
+    offer_callback: &OfferCallback,
+) -> Result<Option<PathBuf>> {
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    let incoming = IncomingOffer {
+        transfer_id,
+        name,
+        size,
+        reply: Arc::new(tokio::sync::Mutex::new(Some(reply_tx))),
+    };
+    offer_callback(incoming);
+    tokio::time::timeout(Duration::from_secs(120), reply_rx)
+        .await
+        .map_err(|_| NetError::StreamOpen("offer decision timeout".to_string()))?
+        .map_err(|_| NetError::EndpointClosed)
+}
+
+fn home_dir() -> std::result::Result<PathBuf, String> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .ok_or_else(|| "ev klasörü yok".to_string())
+}
+
+fn open_directory(raw: &str) -> std::result::Result<PathBuf, String> {
+    let path = if raw.is_empty() {
+        home_dir()?
+    } else {
+        PathBuf::from(raw)
+    };
+    let canon = std::fs::canonicalize(&path).map_err(|err| err.to_string())?;
+    if !canon.is_dir() {
+        return Err("klasör değil".to_string());
+    }
+    Ok(canon)
+}
+
+fn safe_existing_file(raw: &str) -> std::result::Result<PathBuf, String> {
+    let canon = std::fs::canonicalize(raw).map_err(|err| err.to_string())?;
+    if !canon.is_file() {
+        return Err("dosya değil".to_string());
+    }
+    Ok(canon)
+}
+
+fn place_destination(directory: &str, name: &str) -> std::result::Result<PathBuf, String> {
+    let dir = open_directory(directory)?;
+    if std::fs::symlink_metadata(&dir)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err("klasör symlink".to_string());
+    }
+    let base = Path::new(name)
+        .file_name()
+        .and_then(|item| item.to_str())
+        .filter(|item| !item.is_empty() && *item != "." && *item != ".." && !item.contains('\0'))
+        .ok_or_else(|| "geçersiz dosya adı".to_string())?;
+    let mut dest = dir.join(base);
+    if dest.exists() {
+        let stem = dest.file_stem().and_then(|s| s.to_str()).unwrap_or(base);
+        let ext = dest.extension().and_then(|s| s.to_str());
+        let mut counter = 2;
+        loop {
+            let candidate = match ext {
+                Some(ext) => dir.join(format!("{stem} {counter}.{ext}")),
+                None => dir.join(format!("{stem} {counter}")),
+            };
+            if !candidate.exists() {
+                dest = candidate;
+                break;
+            }
+            counter += 1;
+            if counter > 1000 {
+                return Err("ad çakışması".to_string());
+            }
+        }
+    }
+    if std::fs::symlink_metadata(&dest)
+        .map(|meta| meta.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err("hedef symlink".to_string());
+    }
+    Ok(dest)
+}
+
+async fn build_listing(request_id: u32, raw: &str) -> FileTransferMessage {
+    let Ok(dir) = open_directory(raw) else {
+        return FileTransferMessage::Listing {
+            request_id,
+            status: 1,
+            path: raw.to_string(),
+            entries: Vec::new(),
+        };
+    };
+    let mut entries = Vec::new();
+    if let Ok(mut read) = tokio::fs::read_dir(&dir).await {
+        while let Ok(Some(item)) = read.next_entry().await {
+            if entries.len() >= riflo_protocol::file_transfer::FILE_LIST_MAX_ENTRIES {
+                break;
+            }
+            let name = item.file_name().to_string_lossy().into_owned();
+            if name.is_empty() || name.len() > 255 {
+                continue;
+            }
+            let meta = item.metadata().await.ok();
+            entries.push(riflo_protocol::file_transfer::DirEntry {
+                is_dir: meta.as_ref().is_some_and(|meta| meta.is_dir()),
+                size: meta.as_ref().map(|meta| meta.len()).unwrap_or(0),
+                name,
+            });
+        }
+    }
+    entries.sort_by(|left, right| {
+        right
+            .is_dir
+            .cmp(&left.is_dir)
+            .then(left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+    });
+    FileTransferMessage::Listing {
+        request_id,
+        status: 0,
+        path: dir.to_string_lossy().into_owned(),
+        entries,
+    }
+}
+
+#[cfg(test)]
+mod browser_tests {
+    use super::place_destination;
+
+    #[test]
+    fn place_strips_parent_segments() {
+        let dir = std::env::temp_dir();
+        let dest = place_destination(dir.to_str().unwrap(), "../gizli.txt").expect("ad");
+        assert_eq!(dest.parent().unwrap(), std::fs::canonicalize(&dir).unwrap());
+        assert_eq!(dest.file_name().unwrap(), "gizli.txt");
     }
 }
 

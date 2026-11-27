@@ -624,7 +624,7 @@ async fn full_session_video_input_cursor_and_telemetry() {
     let host_conn = accept_task.await.expect("accept join").expect("accept");
 
     let (hv_tx, _hv_rx) = mpsc::channel(64);
-    let (ha_tx, _ha_rx) = mpsc::channel(64);
+    let (ha_tx, mut host_audio_rx) = mpsc::channel(64);
     let _host_dispatch = Arc::new(DatagramDispatcher::start(host_conn.clone(), hv_tx, ha_tx));
     let (cv_tx, cv_rx) = mpsc::channel(256);
     let (ca_tx, ca_rx) = mpsc::channel(64);
@@ -736,6 +736,34 @@ async fn full_session_video_input_cursor_and_telemetry() {
         .expect("channel open");
     assert_eq!(cursor, InputMessage::CursorPosition { x: 512, y: 384 });
 
+    let rgba = vec![255_u8, 0, 0, 255];
+    host_session
+        .send_cursor_update(InputMessage::CursorBitmap {
+            hash: 42,
+            hotspot_x: 1,
+            hotspot_y: 2,
+            width: 1,
+            height: 1,
+            rgba: rgba.clone(),
+        })
+        .await
+        .expect("send cursor bitmap");
+    let shape = timeout(Duration::from_secs(5), cursor_rx.recv())
+        .await
+        .expect("cursor bitmap timeout")
+        .expect("channel open");
+    assert_eq!(
+        shape,
+        InputMessage::CursorBitmap {
+            hash: 42,
+            hotspot_x: 1,
+            hotspot_y: 2,
+            width: 1,
+            height: 1,
+            rgba,
+        }
+    );
+
     client_session
         .send_clipboard(&riflo_protocol::ClipboardMessage::Text(
             "client-clip".to_string(),
@@ -802,6 +830,29 @@ async fn full_session_video_input_cursor_and_telemetry() {
         "audio frames must flow host->client, got {} samples",
         received.len()
     );
+
+    let mic: Vec<i16> = (0..(960 * 2 * 2))
+        .map(|i| ((i * 80) % 16_000 - 8_000) as i16)
+        .collect();
+    client_session
+        .send_audio_pcm(&mic)
+        .expect("client microphone");
+    let mut speaker = riflo_net::AudioPlayer::new(2).expect("host speaker");
+    let mut heard = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        let datagram = timeout(Duration::from_millis(400), host_audio_rx.recv())
+            .await
+            .ok()
+            .flatten();
+        let Some(datagram) = datagram else { continue };
+        speaker.insert_datagram(&datagram, 0).expect("insert mic");
+        if speaker.pop_playout().iter().any(|sample| sample.abs() > 200) {
+            heard = true;
+            break;
+        }
+    }
+    assert!(heard, "client microphone must be audible on the host");
 
     client_session.request_keyframe().await.expect("keyframe");
     timeout(Duration::from_secs(5), async {
@@ -1071,6 +1122,88 @@ async fn file_transfer_roundtrip_with_integrity() {
     assert_eq!(received, content, "file content must be byte-exact");
 
     accept_task.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn file_browser_lists_places_and_pulls() {
+    use riflo_net::{file_accept_loop, request_directory, request_pull, send_file_into};
+
+    let pair = endpoint_pair().await;
+    let dir = std::env::temp_dir().join(format!("riflo-browse-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("alt")).expect("alt");
+    let notes = dir.join("notes.txt");
+    std::fs::write(&notes, b"riflo-not").expect("notes");
+
+    let host_endpoint = pair.host;
+    let host_accept = tokio::spawn(async move {
+        let conn = host_endpoint.accept().await.expect("accept conn");
+        file_accept_loop(conn, std::sync::Arc::new(|_| {}), std::sync::Arc::new(|_, _, _, _| {})).await;
+    });
+
+    let client_conn = timeout(Duration::from_secs(5), pair.client.connect(&pair.host_peer))
+        .await
+        .expect("connect timeout")
+        .expect("connect");
+
+    let pulled = dir.join("pulled.txt");
+    let pulled_for_offer = pulled.clone();
+    let client_accept = {
+        let conn = client_conn.clone();
+        tokio::spawn(async move {
+            file_accept_loop(
+                conn,
+                std::sync::Arc::new(move |offer| {
+                    let dest = pulled_for_offer.clone();
+                    tokio::spawn(async move {
+                        let _ = offer.accept(dest).await;
+                    });
+                }),
+                std::sync::Arc::new(|_, _, _, _| {}),
+            )
+            .await;
+        })
+    };
+
+    let (listed_path, entries) = timeout(
+        Duration::from_secs(5),
+        request_directory(&client_conn, dir.to_str().unwrap()),
+    )
+    .await
+    .expect("list timeout")
+    .expect("list");
+    let names: Vec<_> = entries.iter().map(|entry| entry.name.as_str()).collect();
+    assert!(names.contains(&"notes.txt"), "listede dosya yok: {names:?}");
+    assert!(
+        entries.iter().any(|entry| entry.name == "alt" && entry.is_dir),
+        "listede klasör yok: {names:?}"
+    );
+
+    let upload = dir.join("yukleme.bin");
+    std::fs::write(&upload, b"yuklendi").expect("upload source");
+    timeout(
+        Duration::from_secs(10),
+        send_file_into(&client_conn, &upload, &listed_path, 3, 0, None),
+    )
+    .await
+    .expect("place timeout")
+    .expect("place");
+    let placed = std::fs::read(dir.join("yukleme.bin")).unwrap_or_default();
+    assert_eq!(placed, b"yuklendi");
+
+    timeout(Duration::from_secs(5), request_pull(&client_conn, notes.to_str().unwrap()))
+        .await
+        .expect("pull timeout")
+        .expect("pull");
+    let mut waited = 0;
+    while waited < 5000 && std::fs::read(&pulled).unwrap_or_default() != b"riflo-not" {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        waited += 50;
+    }
+    assert_eq!(std::fs::read(&pulled).expect("pulled"), b"riflo-not");
+
+    host_accept.abort();
+    client_accept.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
 

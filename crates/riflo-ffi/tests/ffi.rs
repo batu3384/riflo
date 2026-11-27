@@ -138,6 +138,7 @@ fn ffi_host_client_video_and_input_roundtrip() {
             on_keyframe_request: Some(on_keyframe),
             on_bitrate: Some(on_bitrate),
             on_fps: Some(on_fps),
+            on_quality: None,
         };
         let mut session: *mut riflo_ffi::RifloSession = std::ptr::null_mut();
         let status = unsafe {
@@ -600,6 +601,7 @@ fn ffi_pairing_establishes_mutual_trust() {
             on_keyframe_request: Some(on_keyframe),
             on_bitrate: Some(on_bitrate),
             on_fps: Some(on_fps),
+            on_quality: None,
         };
         let mut session: *mut riflo_ffi::RifloSession = std::ptr::null_mut();
         let status = unsafe {
@@ -697,6 +699,7 @@ fn ffi_pairing_establishes_mutual_trust() {
             on_keyframe_request: Some(on_keyframe),
             on_bitrate: Some(on_bitrate),
             on_fps: Some(on_fps),
+            on_quality: None,
         };
         let mut session: *mut riflo_ffi::RifloSession = std::ptr::null_mut();
         let status = unsafe {
@@ -861,6 +864,7 @@ fn ffi_file_transfer_roundtrip() {
             on_keyframe_request: Some(on_keyframe),
             on_bitrate: Some(on_bitrate),
             on_fps: Some(on_fps),
+            on_quality: None,
         };
         let mut session: *mut riflo_ffi::RifloSession = std::ptr::null_mut();
         let status = unsafe {
@@ -1109,6 +1113,7 @@ fn ffi_approval_policy_gates_connection() {
             on_keyframe_request: Some(on_keyframe),
             on_bitrate: Some(on_bitrate),
             on_fps: Some(on_fps),
+            on_quality: None,
         };
         let mut session: *mut riflo_ffi::RifloSession = std::ptr::null_mut();
         let status = unsafe {
@@ -1193,6 +1198,7 @@ fn ffi_host_terminate_peer_closes_only_that_peer() {
             on_keyframe_request: Some(on_keyframe),
             on_bitrate: Some(on_bitrate),
             on_fps: Some(on_fps),
+            on_quality: None,
         };
         let mut session: *mut riflo_ffi::RifloSession = std::ptr::null_mut();
         let status = unsafe {

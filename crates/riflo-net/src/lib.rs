@@ -31,7 +31,8 @@ pub use endpoint::{CONNECTION_CLOSE_AUTH_FAILURE, EndpointConfig, NetworkMode, R
 pub use error::{NetError, Result};
 pub use file_transfer::{
     DEFAULT_RATE_LIMIT_BYTES_PER_SEC, IncomingOffer, OfferCallback, RecvProgressCallback, ProgressCallback,
-    ReceiveOutcome, TransferOutcome, file_accept_loop, receive_file, send_file,
+    ReceiveOutcome, TransferOutcome, file_accept_loop, receive_file, request_directory, request_pull,
+    send_file, send_file_into,
 };
 pub use media::{MediaReceiver, MediaSender};
 pub use pairing::{PairingState, client_pair, handle_pairing_connection, PairingPinStatus};

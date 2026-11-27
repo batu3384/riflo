@@ -101,6 +101,7 @@ impl HostSession {
                 };
                 match message {
                     ControlMessage::QualityProfile { profile } => {
+                        encoder.set_quality(profile.as_u8());
                         let (cap, fps) = quality_caps(profile);
                         bitrate_cap = cap;
                         fps_cap = fps;
@@ -285,6 +286,7 @@ impl HostSession {
 
 pub struct ClientSession {
     connection: RifloConnection,
+    audio_sender: Mutex<crate::AudioSender>,
     input_send: AsyncMutex<iroh::endpoint::SendStream>,
     clipboard_send: AsyncMutex<iroh::endpoint::SendStream>,
     control_send: SharedControlSend,
@@ -480,6 +482,7 @@ impl ClientSession {
         }));
         Ok(Self {
             connection,
+            audio_sender: Mutex::new(crate::AudioSender::new()?),
             input_send: AsyncMutex::new(input_send),
             clipboard_send: AsyncMutex::new(clipboard_send),
             control_send,
@@ -487,6 +490,14 @@ impl ClientSession {
             chat_slot,
             tasks,
         })
+    }
+
+    pub fn send_audio_pcm(&self, pcm: &[i16]) -> Result<usize> {
+        let mut guard = self
+            .audio_sender
+            .lock()
+            .map_err(|_| NetError::DispatcherPoisoned)?;
+        guard.send_pcm(&self.connection, pcm)
     }
 
     pub async fn send_clipboard(&self, message: &ClipboardMessage) -> Result<()> {
