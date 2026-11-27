@@ -1,33 +1,46 @@
-# ADR 0001: QUIC taşıma katmanı için iroh kullanımı
+# ADR 0001: iroh for the QUIC transport layer
 
-Durum: Kabul edildi  
-Tarih: 2026-11-25
+Status: Accepted  
+Date: 2026-11-25
 
-## Bağlam
+## Context
 
-Riflo; LAN doğrudan bağlantı, NAT traversal, zorunlu durumlarda şifreli relay ve QUIC datagram/reliable stream çoklaması gerektiriyor. `quinn` düşük seviyeli QUIC sağlar ancak hole-punching, relay koordinasyonu ve adres keşfi uygulamaya kalır. `iroh`, Ed25519 endpoint kimliği etrafında QUIC, relay ve NAT traversal bileşenlerini hazır sağlar.
+Riflo requires direct LAN connections, NAT traversal, encrypted relays as a
+fallback, and multiplexing of QUIC datagrams and reliable streams. `quinn`
+provides low-level QUIC, but hole-punching, relay coordination and address
+discovery are left to the application. `iroh` ships QUIC, relay and NAT
+traversal components ready-made around an Ed25519 endpoint identity.
 
-## Karar
+## Decision
 
-`riflo-net` taşıma katmanında `iroh 1.4.x` kullanılacaktır. Riflo kendi `_riflo._udp.local.` mDNS kaydını yayınlar ve LAN'da doğrudan `EndpointAddr` üretir. WAN senaryosunda iroh relay/hole-punching mekanizması kullanılır.
+`riflo-net` uses `iroh 1.4.x` as its transport. Riflo advertises its own
+`_riflo._udp.local.` mDNS service and builds direct `EndpointAddr` values on
+LAN. In WAN scenarios the iroh relay/hole-punching machinery is used.
 
-## Sonuçlar
+## Consequences
 
-Olumlu:
+Positive:
 
-- Ed25519 kimliği QUIC/TLS bağlantısına doğrudan bağlanır.
-- QUIC datagram ve stream API'leri tek bağlantıda kullanılabilir.
-- NAT traversal ve relay davranışı ayrıca geliştirilmek zorunda kalmaz.
-- Connection migration iroh/QUIC tarafından desteklenir.
+- The Ed25519 identity binds directly into the QUIC/TLS connection.
+- QUIC datagram and stream APIs are usable on a single connection.
+- NAT traversal and relay behavior do not need to be developed in-house.
+- Connection migration is supported by iroh/QUIC.
 
-Riskler ve sınırlar:
+Risks and limits:
 
-- iroh API değişiklikleri `riflo-net` içinde izole edilir; üst katmanlar iroh türlerine doğrudan bağımlı olmaz.
-- Relay metadata gizliliği sıfır değildir; içerik şifreli kalır ancak trafik hacmi ve endpoint metadata'sı görülebilir.
-- LAN mDNS hizmet adı Riflo'ya özel tutulur; genel iroh discovery formatına bağımlı kalınmaz.
+- iroh API changes are isolated inside `riflo-net`; upper layers do not
+  depend on iroh types directly.
+- Relay metadata privacy is not zero: content stays encrypted, but traffic
+  volume and endpoint metadata are visible to the relay.
+- The LAN mDNS service name is kept Riflo-specific; there is no dependency
+  on the generic iroh discovery format.
 
-## Alternatifler
+## Alternatives
 
-- **quinn:** daha az bağımlılık ve daha doğrudan QUIC kontrolü sağlar; fakat NAT traversal/relay uygulama maliyeti ve güvenlik riski yüksektir.
-- **TCP/TLS:** reliable stream basit olur ancak datagram gecikmesi, HoL blocking ve NAT traversal hedefleri karşılanamaz.
-- **WebRTC:** medya taşımada güçlüdür; ancak yerel UI ve zero-copy platform pipeline ile entegrasyonu daha karmaşık, giriş/pano/dosya kanalları için ek protokol yükü gerektirir.
+- **quinn:** fewer dependencies and more direct QUIC control, but the cost
+  and security risk of implementing NAT traversal/relay in-house is high.
+- **TCP/TLS:** reliable streams are simple, but datagram latency, head-of-line
+  blocking and NAT traversal goals cannot be met.
+- **WebRTC:** strong for media transport, but harder to integrate with native
+  UI and zero-copy platform pipelines, and adds protocol overhead for the
+  input/clipboard/file channels.

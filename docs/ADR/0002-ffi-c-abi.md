@@ -1,17 +1,29 @@
-# ADR 0002: FFI köprüsü saf C ABI (UniFFI yerine)
+# ADR 0002: FFI bridge as a plain C ABI (instead of UniFFI)
 
-## Karar
+## Decision
 
-`riflo-ffi` katmanı UniFFI kod üretimi yerine yalnızca elle yazılmış, denetlenebilir bir C ABI sunar. Kontrol/durum çağrıları opak handle'lar ve değer-tipi struct'larla, yüksek frekanslı medya verisi ham pointer+uzunluk callback'leriyle taşınır.
+The `riflo-ffi` layer exposes only a hand-written, auditable C ABI instead of
+UniFFI-generated bindings. Control/state calls travel through opaque handles
+and value-type structs; high-frequency media data travels through raw
+pointer+length callbacks.
 
-## Gerekçe
+## Rationale
 
-- Şartname UniFFI + zero-copy C ABI karma modeli öneriyordu. UniFFI'nin değeri binding üretim ergonomisi; ancak Riflo'nun FFI yüzeyi dardır (oturum yaşam döngüsü, keşif, telemetri, frame/input callback'leri) ve her platformda zaten elle yazılacak ince sarmalayıcılar gerektirir.
-- UniFFI async/runtime entegrasyonu tokio ile ek karmaşıklık ve sürüm kilidi getirir; üretilen binding'ler denetlenemez ve hata ayıklaması zordur.
-- Elle yazılmış C ABI tam denetlenebilir, minimum saldırı yüzeylidir ve zero-copy gereksinimiyle doğal uyumludur (callback'e ham pointer geçer, kopyalama yapmaz).
-- Sıfır bağımlılık farkı: uniffi proc-macro zinciri build süresini ve tedarik zinciri yüzeyini büyütür.
+- The original specification proposed a UniFFI + zero-copy C ABI hybrid.
+  UniFFI's value is binding-generation ergonomics, but Riflo's FFI surface is
+  narrow (session lifecycle, discovery, telemetry, frame/input callbacks) and
+  every platform needs thin hand-written wrappers anyway.
+- UniFFI async/runtime integration adds complexity and version lock-in with
+  tokio; the generated bindings cannot be audited and are hard to debug.
+- A hand-written C ABI is fully auditable, presents a minimal attack surface
+  and fits the zero-copy requirement naturally (raw pointers are passed to
+  callbacks, nothing is copied).
+- Zero dependency delta: the uniffi proc-macro chain inflates build time and
+  the supply-chain surface.
 
-## Sonuçlar
+## Consequences
 
-- Swift/C# tarafında ince sarmalayıcılar elle yazılır (her platformda zaten UI katmanı native).
-- ABI sözleşmesi `riflo-ffi/include/riflo.h` başlığında tek doğruluk kaynağı olarak tutulur.
+- Thin wrappers on the Swift/C# side are written by hand (the UI layer is
+  native on every platform anyway).
+- The ABI contract is kept as the single source of truth in
+  `riflo-ffi/include/riflo.h`.

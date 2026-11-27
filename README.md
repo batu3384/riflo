@@ -1,85 +1,88 @@
 # Riflo
 
-*English: Riflo is a personal remote-desktop system — macOS/iOS/Windows — built
-on QUIC (iroh) with end-to-end encryption, hardware video encode/decode,
-multi-session support and zero-config LAN discovery. The macOS and Windows
-code is GPL-licensed open source; see the License section below.*
+A personal remote-desktop system — macOS/iOS/Windows — built on QUIC (iroh)
+with end-to-end encryption, hardware video encode/decode, multi-session
+support and zero-config LAN discovery. The macOS and Windows code is
+GPL-licensed open source; see the License section below.
 
-Kişisel uzaktan masaüstü sistemi: Mac'inize iPhone, iPad, başka bir Mac veya
-Windows PC'den uçtan uca şifreli, düşük gecikmeli erişim. Bağımlılık yok —
-bulut hesabı, abonelik, merkezi sunucu yok; cihazlarınız doğrudan konuşur.
+Control your Mac from an iPhone, iPad, another Mac or a Windows PC with
+end-to-end encrypted, low-latency access. No dependencies — no cloud account,
+no subscription, no central server; your devices talk directly.
 
-## Özellikler
+## Features
 
-- **Uçtan uca şifreleme** — QUIC/TLS 1.3; anahtarlar cihazda üretilir, hiçbir
-  sunucu trafiği göremez (relay kullanılsa bile)
-- **Donanım video** — macOS'ta VideoToolbox HEVC/H.264, Windows'ta Media
-  Foundation; "keskin metin" profili 4:4:4 tam renk için yazılım x264 kullanır
-- **120 fps'e kadar** akış, uyarlanabilir bitrate, istemci fps tavanı anlaşması
-- **Çoklu eşzamanlı oturum** — tek host'a birden çok istemci; paylaşılan
-  yakalama/kodlama hattı (fan-out)
-- **Çoklu monitör span** — iki ekran tek birleşik tuvalde, span-aware girdi
-- **Sıfır yapılandırma** — LAN'da mDNS/Bonjour keşfi, internette iroh relay
-  (isterseniz kendi relay'iniz: `docs/self-host-relay.md`)
-- **Eşleştirme güvenliği** — tek kullanımlık PIN veya QR; 5 yanlış denemede
-  kilit; cihaz bazında erişim kaldırma
-- **Pano** (metin + PNG görsel, 16 MiB), **dosya aktarımı** ve uzak **dosya
-  gezgini**, **oturum içi sohbet**, **mikrofon** (istemci → host hoparlörü)
-- **Gizlilik kalkanı** — bağlantı sırasında fiziksel ekranı karartma (macOS)
-- **iOS arka plan sürekliliği** — sesli oturum arka planda yaşar
-- Windows host + client: tray uygulaması, QR eşleştirme, LAN keşfi,
-  tek başına çalışan exe (statik CRT)
+- **End-to-end encryption** — QUIC/TLS 1.3; keys are generated on-device and
+  no server can see the traffic (even when a relay is used)
+- **Hardware video** — VideoToolbox HEVC/H.264 on macOS, Media Foundation on
+  Windows; the "sharp text" profile uses software x264 for 4:4:4 full color
+- **Up to 120 fps** streaming, adaptive bitrate, client fps-ceiling negotiation
+- **Concurrent multi-sessions** — multiple clients on one host over a shared
+  capture/encode pipeline (fan-out)
+- **Multi-monitor spanning** — two displays merged into a single canvas with
+  span-aware input
+- **Zero configuration** — mDNS/Bonjour discovery on LAN, iroh relay on the
+  internet (or your own relay: `docs/self-host-relay.md`)
+- **Pairing security** — single-use PIN or QR; locked after 5 wrong attempts;
+  per-device access revocation
+- **Clipboard** (text + PNG image, 16 MiB), **file transfer** and a remote
+  **file browser**, **in-session chat**, **microphone** (client → host speakers)
+- **Privacy shield** — blank the physical screen during sessions (macOS)
+- **iOS background continuity** — audio sessions stay alive in the background
+- **Turkish/English UI** — full localization with an in-app language picker
+- Windows host + client: tray app, QR pairing, LAN discovery, single-file exe
+  (static CRT)
 
-## Mimari
+## Architecture
 
 ```
-crates/            Rust çekirdek — ağ, protokol, kimlik, Windows host/client
-  riflo-net        QUIC (iroh) taşıyıcı, oturum, eşleştirme, keşif
-  riflo-protocol   wire format: video/ses/girdi/pano/dosya/sohbet
-  riflo-ffi        C ABI köprüsü (Apple tarafı için)
-  riflo-winapp     Windows tray uygulaması (host + client)
-  riflo-host-win   Windows yakalama/kodlama/enjeksiyon
-apps/apple/        Apple tarafı (Swift)
-  RifloCore        FFI sarmalayıcı
-  RifloMedia       yakalama, VideoToolbox/x264 encode, decode, Metal render
-  RifloKit         macOS+iOS ortak oturum motoru ve UI
-  RifloMac         macOS uygulaması (menü çubuğu + host)
-  RifloIOSApp      iOS uygulaması
-docs/              mimari, protokol, güvenlik modeli, ADR'ler
+crates/            Rust core — networking, protocol, identity, Windows host/client
+  riflo-net        QUIC (iroh) transport, sessions, pairing, discovery
+  riflo-protocol   wire format: video/audio/input/clipboard/file/chat
+  riflo-ffi        C ABI bridge (for the Apple side)
+  riflo-winapp     Windows tray app (host + client)
+  riflo-host-win   Windows capture/encode/injection
+apps/apple/        Apple side (Swift)
+  RifloCore        FFI wrapper
+  RifloMedia       capture, VideoToolbox/x264 encode, decode, Metal render
+  RifloKit         shared macOS+iOS session engine and UI
+  RifloMac         macOS app (menu bar + host)
+  RifloIOSApp      iOS app
+docs/              architecture, protocol, security model, ADRs
 ```
 
-Detaylar: `docs/ARCHITECTURE.md`, `docs/PROTOCOL.md`, `docs/SECURITY.md`.
+Details: `docs/ARCHITECTURE.md`, `docs/PROTOCOL.md`, `docs/SECURITY.md`.
 
-## Derleme
+## Building
 
-Önkoşullar: Rust (stable), Swift 6 / Xcode 26, macOS için `brew install x264`
-(keskin profil). Windows hedefi için `cargo-xwin`.
+Prerequisites: Rust (stable), Swift 6 / Xcode 26, `brew install x264` for the
+sharp profile on macOS. `cargo-xwin` for the Windows target.
 
 ```sh
-cargo test --workspace                              # Rust çekirdek testleri
-cd apps/apple/RifloMac && swift build               # macOS uygulaması
+cargo test --workspace                              # Rust core tests
+cd apps/apple/RifloMac && swift build               # macOS app
 scripts/package-macos-app.sh release                # dist/Riflo.app
 scripts/testflight-ios.sh                           # iOS .ipa
 cargo xwin build --release --target x86_64-pc-windows-msvc -p riflo-winapp
 ```
 
-Yeni FFI sembolü eklendikten sonra Swift derlemeden önce
-`cargo build -p riflo-ffi` gerekir (statik kütüphane yenilenir).
+After adding new FFI symbols, run `cargo build -p riflo-ffi` before the Swift
+build (refreshes the static library).
 
-## Güvenlik modeli
+## Security model
 
-Tehdit modeli, eşleştirme kriptografisi ve bilinen sınırlar
-`docs/SECURITY.md` dosyasında dürüstçe belgelenmiştir. Özet: kimlik Ed25519
-anahtar çifti, trust-on-first-use yok — her cihaz açıkça eşleştirilir,
-PIN tek kullanımlıktır ve brute-force kilitlidir.
+The threat model, pairing cryptography and known limits are documented
+honestly in `docs/SECURITY.md`. Summary: Ed25519 identity key pairs, no
+trust-on-first-use — every device is paired explicitly, PINs are single-use
+and brute-force locked.
 
-## Lisans
+## License
 
-Bu depo **GNU GPL v3 veya sonrası** ile lisanslıdır (`LICENSE`).
+This repository is licensed under **GNU GPL v3 or later** (`LICENSE`).
 
-- macOS binary'si x264 (GPL v2+) içerir — bu yüzden dağıtılan macOS
-  uygulaması GPL koşullarına tabidir ve kaynak karşılığı bu repodur.
-- iOS ve Windows binary'leri x264 kodu **içermez**.
-- Üçüncü taraf atıfları: `NOTICE`.
+- The macOS binary contains x264 (GPL v2+) — distributed macOS builds are
+  therefore subject to GPL terms, and this repository is the corresponding
+  source.
+- The iOS and Windows binaries contain **no** x264 code.
+- Third-party attributions: `NOTICE`.
 
-Telif hakkı © 2026 Batuhan Yüksel.
+Copyright © 2026 Batuhan Yüksel.

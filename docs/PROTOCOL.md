@@ -1,60 +1,60 @@
-# Riflo İkili Protokol Şartnamesi
+# Riflo Binary Protocol Specification
 
-Durum: v1 taslağı / Faz 1 uygulama referansı  
-Protokol sürümü: `1`  
+Status: v1 draft / phase 1 implementation reference  
+Protocol version: `1`  
 ALPN: `riflo/1`
 
-## 1. Genel Kurallar
+## 1. General Rules
 
-- Çok baytlı tamsayılar **big-endian** yazılır.
-- Tüm sabit başlıklar alignment gerektirmeden bayt dizisi olarak okunur.
-- Uzunluk alanları yalnızca payload bayt sayısını belirtir.
-- Bilinmeyen zorunlu alan, geçersiz sürüm veya sınır aşan uzunluk bağlantı/akış hatasıdır.
-- Datagramlar QUIC tarafından bütünlük korumalıdır; uygulama seviyesinde ayrıca MAC taşınmaz.
-- QUIC datagramları güvenilir değildir; bu nedenle video/audio kurtarma mantığı sequence alanlarına dayanır.
-- Reliable stream'lerde ilk 8 bayt stream preamble'dır. Preamble sonrası mesajlar length-prefixed frame'lerdir.
+- Multi-byte integers are written **big-endian**.
+- All fixed headers are read as byte sequences without alignment requirements.
+- Length fields only specify the payload byte count.
+- Unknown mandatory fields, invalid versions or out-of-bounds lengths are connection/stream errors.
+- Datagrams are integrity-protected by QUIC; no additional MAC is carried at the application level.
+- QUIC datagrams are unreliable; video/audio recovery logic therefore relies on sequence fields.
+- On reliable streams the first 8 bytes are the stream preamble. Messages after the preamble are length-prefixed frames.
 
-## 2. QUIC Kanal Haritası
+## 2. QUIC Channel Map
 
-### 2.1 Datagram türleri
+### 2.1 Datagram types
 
-| Tür | Değer | Güvenilirlik | Amaç |
+| Type | Value | Reliability | Purpose |
 |---|---:|---|---|
-| `Audio` | `0x01` | unreliable | Opus ses çerçevesi |
-| `VideoFragment` | `0x02` | unreliable | MTU güvenli video NAL/access-unit parçası |
-| `Ping` | `0x7e` | unreliable | RTT ve path canlılık ölçümü |
-| `Pong` | `0x7f` | unreliable | Ping yanıtı |
+| `Audio` | `0x01` | unreliable | Opus audio frame |
+| `VideoFragment` | `0x02` | unreliable | MTU-safe video NAL/access-unit fragment |
+| `Ping` | `0x7e` | unreliable | RTT and path liveness measurement |
+| `Pong` | `0x7f` | unreliable | Ping reply |
 
-### 2.2 Reliable stream türleri
+### 2.2 Reliable stream types
 
-| Tür | Değer | Yön | Öncelik |
+| Type | Value | Direction | Priority |
 |---|---:|---|---:|
-| `Input` | `0x10` | çift yönlü | en yüksek |
-| `Control` | `0x11` | çift yönlü | yüksek |
-| `Clipboard` | `0x12` | çift yönlü | normal |
-| `FileTransfer` | `0x13` | çift yönlü | düşük |
+| `Input` | `0x10` | bidirectional | highest |
+| `Control` | `0x11` | bidirectional | high |
+| `Clipboard` | `0x12` | bidirectional | normal |
+| `FileTransfer` | `0x13` | bidirectional | low |
 
-QUIC stream kimliği uygulama türünü taşımaz. Her stream'in ilk mesajı aşağıdaki preamble'dır.
+The QUIC stream ID does not carry the application type. The first message of every stream is the preamble below.
 
-### 2.3 mDNS keşif kaydı
+### 2.3 mDNS discovery record
 
-LAN keşfi `_riflo._udp.local.` servisiyle yapılır. TXT alanları:
+LAN discovery uses the `_riflo._udp.local.` service. TXT fields:
 
-| Anahtar | Zorunluluk | İçerik |
+| Key | Requirement | Content |
 |---|---|---|
-| `v` | zorunlu | keşif format sürümü; v1 için `1` |
-| `id` | zorunlu | Ed25519 `EndpointId` metin gösterimi |
-| `name` | opsiyonel | kullanıcıya gösterilen cihaz adı, en fazla 64 byte UTF-8 |
-| `p4` | koşullu | IPv4 QUIC UDP portu |
-| `p6` | koşullu | IPv6 QUIC UDP portu |
+| `v` | required | discovery format version; `1` for v1 |
+| `id` | required | Ed25519 `EndpointId` text representation |
+| `name` | optional | user-visible device name, at most 64 bytes UTF-8 |
+| `p4` | conditional | IPv4 QUIC UDP port |
+| `p6` | conditional | IPv6 QUIC UDP port |
 
-`p4` ve `p6` ayrıdır çünkü çift yığın endpoint'ler IPv4 ve IPv6 socket'lerini farklı ephemeral portlarda açabilir. İki alan da yoksa alıcı SRV kaydındaki portu iki aile için de kullanır. Alanlardan en az biri varsa yalnızca ilgili ailedeki port geçerlidir; portu bilinmeyen adres ailesi kullanılmaz. SRV portu IPv4 portu öncelikli olmak üzere birincil port olarak yazılır.
+`p4` and `p6` are separate because dual-stack endpoints may open their IPv4 and IPv6 sockets on different ephemeral ports. If both fields are absent the receiver uses the port in the SRV record for both families. If at least one field is present, only the port for that family is valid; the address family without a known port is not used. The SRV port is written as the primary port, preferring the IPv4 port.
 
-`id` güvenilir kimlik kaynağıdır; `name` yalnızca gösterim amaçlıdır ve doğrulanmamış kabul edilir.
+`id` is the authoritative identity source; `name` is display-only and treated as unverified.
 
 ## 3. Stream Preamble
 
-Uzunluk: 8 bayt
+Length: 8 bytes
 
 ```text
 0                   1                   2                   3
@@ -68,14 +68,14 @@ Uzunluk: 8 bayt
 
 - `magic`: ASCII `RFLO` (`0x52 0x46 0x4c 0x4f`)
 - `version`: `0x01`
-- `stream kind`: bölüm 2.2'deki değerlerden biri
-- `reserved`: `0x0000`; alıcı sıfır olmayanı reddeder
+- `stream kind`: one of the values in section 2.2
+- `reserved`: `0x0000`; the receiver rejects non-zero values
 
-Preamble yalnızca bir kez, stream açıldığında yazılır.
+The preamble is written only once, when the stream opens.
 
-## 4. Reliable Stream Frame Zarfı
+## 4. Reliable Stream Frame Envelope
 
-Preamble sonrası her mesaj 6 bayt başlık + payload taşır.
+After the preamble every message carries a 6-byte header + payload.
 
 ```text
 0                   1                   2
@@ -86,25 +86,25 @@ Preamble sonrası her mesaj 6 bayt başlık + payload taşır.
 | payload ...                                                     |
 ```
 
-- `payload length`: maksimum `1 MiB` (`0x0010_0000`)
-- `flags`: mesaj tipine özeldir; tanımsız bitler sıfır olmalıdır
-- fragmentation stream seviyesinde yapılmaz; büyük dosya verisi ayrı chunk mesajlarına bölünür
+- `payload length`: maximum `1 MiB` (`0x0010_0000`)
+- `flags`: message-type specific; undefined bits must be zero
+- no fragmentation at the stream level; large file data is split into separate chunk messages
 
-## 5. Control Mesajları
+## 5. Control Messages
 
-`Control` stream için `message type` değerleri:
+`message type` values for the `Control` stream:
 
-| Mesaj | Değer | Payload |
+| Message | Value | Payload |
 |---|---:|---|
-| `Hello` | `0x01` | protocol version, capability bitset, cihaz adı |
-| `Capabilities` | `0x02` | codec/monitör/giriş yetenekleri |
-| `MonitorList` | `0x03` | aktif monitör listesi |
-| `SelectMonitor` | `0x04` | seçilen monitör kimliği |
-| `QualityProfile` | `0x05` | istenen kalite/FPS/bitrate profili |
-| `Telemetry` | `0x06` | gerçek ölçülmüş telemetri |
-| `RequestKeyframe` | `0x07` | decoder kurtarma talebi |
-| `Disconnect` | `0x08` | normal oturum kapanışı |
-| `ProtocolError` | `0x7f` | tipli protokol hatası |
+| `Hello` | `0x01` | protocol version, capability bitset, device name |
+| `Capabilities` | `0x02` | codec/monitor/input capabilities |
+| `MonitorList` | `0x03` | active monitor list |
+| `SelectMonitor` | `0x04` | selected monitor id |
+| `QualityProfile` | `0x05` | requested quality/FPS/bitrate profile |
+| `Telemetry` | `0x06` | real measured telemetry |
+| `RequestKeyframe` | `0x07` | decoder recovery request |
+| `Disconnect` | `0x08` | normal session shutdown |
+| `ProtocolError` | `0x7f` | typed protocol error |
 
 ### 5.1 `Hello` payload
 
@@ -114,11 +114,11 @@ Preamble sonrası her mesaj 6 bayt başlık + payload taşır.
 +---------------+-------------------------------+-------------------------------+
 ```
 
-Sabit kısım 10 bayt: `version(1) + capabilities(8) + name_len(1)`.
+Fixed part is 10 bytes: `version(1) + capabilities(8) + name_len(1)`.
 
-Capability bitleri:
+Capability bits:
 
-| Bit | Anlam |
+| Bit | Meaning |
 |---:|---|
 | 0 | HEVC hardware decode |
 | 1 | HEVC hardware encode |
@@ -126,39 +126,39 @@ Capability bitleri:
 | 3 | AV1 hardware encode |
 | 4 | H.264 hardware decode |
 | 5 | H.264 hardware encode |
-| 6 | sistemi host edebilir |
-| 7 | sisteme client olabilir |
-| 8 | donanım imleci bitmap cache desteği |
-| 9 | Opus ses |
-| 10 | pano senkronizasyonu |
-| 11 | dosya aktarımı |
-| 12-63 | ayrılmış, sıfır |
+| 6 | can host the system |
+| 7 | can be a client to the system |
+| 8 | hardware cursor bitmap cache support |
+| 9 | Opus audio |
+| 10 | clipboard sync |
+| 11 | file transfer |
+| 12-63 | reserved, zero |
 
 ### 5.2 `Telemetry` payload
 
-Telemetri yalnızca gerçekten ölçülen alanlarla gönderilir. `valid_mask` biti olmayan alan payload'da bulunmaz.
+Telemetry is sent only with actually measured fields. A field without a `valid_mask` bit is absent from the payload.
 
 ```text
 +-------------------------------+----------------------------------------------+
-| valid_mask (u32)              | ardışık opsiyonel alanlar ...                |
+| valid_mask (u32)              | consecutive optional fields ...                |
 +-------------------------------+----------------------------------------------+
 ```
 
-| Bit | Alan | Tür | Birim |
+| Bit | Field | Type | Unit |
 |---:|---|---|---|
-| 0 | `rtt` | u32 | mikrosaniye |
-| 1 | `jitter` | u32 | mikrosaniye |
-| 2 | `loss_permille` | u16 | binde kayıp |
+| 0 | `rtt` | u32 | microseconds |
+| 1 | `jitter` | u32 | microseconds |
+| 2 | `loss_permille` | u16 | loss per mille |
 | 3 | `fps_x100` | u16 | FPS × 100 |
-| 4 | `bitrate` | u32 | bit/saniye |
+| 4 | `bitrate` | u32 | bits/second |
 | 5 | `path` | u8 | 0=N/A, 1=LAN, 2=P2P, 3=Relay |
 | 6 | `codec` | u8 | 0=N/A, 1=HEVC, 2=AV1, 3=H.264 |
 
-Sıra bit numarasına göredir. Alıcı bilinmeyen bit görürse mesajı reddeder; sürüm yükseltmesi gerekir.
+The order follows the bit numbers. If the receiver sees an unknown bit it rejects the message; a version upgrade is required.
 
-## 6. Datagram Ortak Başlığı
+## 6. Datagram Common Header
 
-Tüm unreliable datagramlar 4 bayt ortak başlıkla başlar.
+All unreliable datagrams start with a 4-byte common header.
 
 ```text
 0       1       2       3
@@ -167,9 +167,9 @@ Tüm unreliable datagramlar 4 bayt ortak başlıkla başlar.
 +-------+-------+-------+-------+
 ```
 
-- `hdrlen`: payload başlangıcına kadar olan toplam bayt sayısı; ortak başlık dahildir
-- alıcı `hdrlen < 4` veya `hdrlen > datagram_len` ise reddeder
-- ileride type-specific alanlar genişletilirse `hdrlen` doğru şekilde artırılır
+- `hdrlen`: total byte count up to the start of the payload; includes the common header
+- the receiver rejects `hdrlen < 4` or `hdrlen > datagram_len`
+- if type-specific fields are extended in the future, `hdrlen` is increased accordingly
 
 ## 7. `Ping` ve `Pong`
 
@@ -183,14 +183,14 @@ Tüm unreliable datagramlar 4 bayt ortak başlıkla başlar.
 +-------------------------------+
 ```
 
-- `nonce`: tahmin edilemez olmak zorunda değildir; yalnızca eşleştirme amaçlıdır
-- `sender_time_ns`: gönderenin monotonic/nanosecond zaman damgasıdır
-- `Pong`, `Ping` alanlarını değiştirmeden geri yansıtır
-- RTT yalnızca nonce sahibi tarafında, pong alındığında ölçülür
+- `nonce`: does not have to be unpredictable; it is only for matching
+- `sender_time_ns`: the sender's monotonic/nanosecond timestamp
+- `Pong` echoes the `Ping` fields back unchanged
+- RTT is measured only on the nonce owner's side, when the pong arrives
 
 ## 8. `VideoFragment`
 
-Faz 1 sabit başlığı: `hdrlen = 24`
+Phase 1 fixed header: `hdrlen = 24`
 
 ```text
 0       1       2       3
@@ -203,19 +203,19 @@ Faz 1 sabit başlığı: `hdrlen = 24`
 +-------------------------------+-------------------------------+
 ```
 
-Toplam type-specific alanlar: 20 bayt; ortak 4 bayt ile `hdrlen = 24`.
+Total type-specific fields: 20 bytes; with the common 4 bytes `hdrlen = 24`.
 
-- `frame_seq`: gönderen oturumunda monoton artar
-- `frag_idx`: sıfır tabanlıdır
-- `frag_cnt`: en az 1; `frag_idx < frag_cnt` zorunludur
-- `capture_ts_ns`: encoder/capture kaynağından gelen gerçek zaman damgasıdır
+- `frame_seq`: increases monotonically within the sender session
+- `frag_idx`: zero-based
+- `frag_cnt`: at least 1; `frag_idx < frag_cnt` is mandatory
+- `capture_ts_ns`: the real timestamp from the encoder/capture source
 - `codec`: `1=HEVC`, `2=AV1`, `3=H264`
-- `stream_id`: çoklu monitör/video akışı ayrımı
-- `flags` bit 0: keyframe/access-unit başlangıcı içerir
-- `flags` bit 1: frame'in son fragmenti; ancak alıcı bunu güvenlik için tek doğrulama kaynağı saymaz, `frag_idx + 1 == frag_cnt` da doğrulanır
-- `reserved`: sıfır
+- `stream_id`: multi-monitor/video stream separation
+- `flags` bit 0: contains keyframe/access-unit start
+- `flags` bit 1: last fragment of the frame; however the receiver does not treat this as the sole source of truth — `frag_idx + 1 == frag_cnt` is also verified
+- `reserved`: zero
 
-Maksimum datagram boyutu path MTU keşfiyle belirlenir. MTU bilinmiyorsa video payload için muhafazakâr hedef 1100 bayttır; bu, 1200 byte QUIC/UDP bütçesi içinde başlık ve koruma payı bırakır.
+The maximum datagram size is determined by path MTU discovery. When the MTU is unknown the conservative target for video payloads is 1100 bytes; this leaves header and protection margins within a 1200-byte QUIC/UDP budget.
 
 ## 9. `Audio`
 
@@ -229,45 +229,45 @@ Maksimum datagram boyutu path MTU keşfiyle belirlenir. MTU bilinmiyorsa video p
 +-------------------------------+-------------------------------+
 ```
 
-- `seq`: 20 ms ses çerçeveleri için monoton artar
-- `timestamp48k`: 48 kHz sample zamanı
-- `flags` bit 0: DTX/discontinuous transmission işareti
-- payload yalnızca tek Opus paketini taşır
+- `seq`: increases monotonically for 20 ms audio frames
+- `timestamp48k`: 48 kHz sample time
+- `flags` bit 0: DTX/discontinuous transmission mark
+- the payload carries exactly one Opus packet
 
-## 10. Input Mesaj Ailesi
+## 10. Input Message Family
 
-Input stream mesajları stream frame payload'ı olarak taşınır; tüm çok baytlı alanlar big-endian'dır.
+Input stream messages are carried as stream frame payloads; all multi-byte fields are big-endian.
 
-| Mesaj | Değer | Payload düzeni |
+| Message | Value | Payload layout |
 |---|---:|---|
-| `Key` | `0x01` | `usage_id u32` (USB HID usage id, en fazla `0xffff`) + `action u8` (0=up, 1=down) — 5 bayt |
-| `MouseMove` | `0x02` | `mode u8` (0=mutlak sanal masaüstü pikseli, 1=göreli delta) + `x i32` + `y i32` — 9 bayt |
-| `MouseButton` | `0x03` | `button u8` (0=sol, 1=sağ, 2=orta, 3=x1, 4=x2) + `action u8` — 2 bayt |
-| `Scroll` | `0x04` | `dx i16` + `dy i16` (1/120 wheel birimi) — 4 bayt |
-| `CursorShapeRef` | `0x41` | `hash u64` — 8 bayt, önbellekteki bitmap'i işaret eder |
+| `Key` | `0x01` | `usage_id u32` (USB HID usage id, at most `0xffff`) + `action u8` (0=up, 1=down) — 5 bytes |
+| `MouseMove` | `0x02` | `mode u8` (0=absolute virtual desktop pixel, 1=relative delta) + `x i32` + `y i32` — 9 bytes |
+| `MouseButton` | `0x03` | `button u8` (0=left, 1=right, 2=middle, 3=x1, 4=x2) + `action u8` — 2 bytes |
+| `Scroll` | `0x04` | `dx i16` + `dy i16` (1/120 wheel units) — 4 bytes |
+| `CursorShapeRef` | `0x41` | `hash u64` — 8 bytes, refers to the cached bitmap |
 | `CursorBitmap` | `0x42` | `hash u64` + `hotspot_x i16` + `hotspot_y i16` + `width u16` + `height u16` + `rgba[ width*height*4 ]` |
 | `CursorPosition` | `0x43` | `x i32` + `y i32` — 8 bayt |
 
-`CursorBitmap` ve `CursorShapeRef` host → client, kalanları client → host yönündedir (`CursorPosition` host → client). Modifier tuşları ayrı mesaj götürmez; Ctrl/Shift/Alt/Cmd kendi USB HID usage id'leriyle sıradan `Key` olayıdır. Cursor bitmap boyutu en fazla 256×256 RGBA'dır; `width*height*4` dışında payload reddedilir.
+`CursorBitmap` and `CursorShapeRef` travel host → client, the rest client → host (`CursorPosition` host → client). Modifier keys do not travel as separate messages; Ctrl/Shift/Alt/Cmd are ordinary `Key` events with their own USB HID usage ids. Cursor bitmap size is at most 256×256 RGBA; payloads other than `width*height*4` are rejected.
 
-Input stream client tarafından bidirectional açılır. Client → host yönünde klavye/fare olayları, host → client yönünde imleç bitmap/hash ve koordinat güncellemeleri taşınır. Stream reliable olduğu için kaybolan hareketler telafi edilir; yüksek frekanslı hareketler 8 ms coalescing penceresiyle birleştirilebilir. Tuş basma/bırakma olayları asla düşürülmez.
+The input stream is opened bidirectionally by the client. Keyboard/mouse events travel client → host; cursor bitmap/hash and coordinate updates travel host → client. Because the stream is reliable, lost movements are compensated; high-frequency movements may be merged with an 8 ms coalescing window. Key press/release events are never dropped.
 
-## 10.1 Pano
+## 10.1 Clipboard
 
-Metin `0x01`, tek parça PNG `0x02`. Yükü `1 MiB − 8` baytı aşan PNG `0x03` parçalarıyla gider: `index u8`, `count u8`, `total u32`, veri. Toplam görsel en fazla 16 MiB. Alıcı parçaları birleştirip tek PNG olarak iletir. Eski uç `0x03` görmezden gelir; küçük PNG `0x02` olarak kalır.
+Text is `0x01`, single-part PNG is `0x02`. PNGs whose payload exceeds `1 MiB − 8` bytes travel as `0x03` chunks: `index u8`, `count u8`, `total u32`, data. Total image at most 16 MiB. The receiver reassembles the chunks and delivers them as a single PNG. Older endpoints ignore `0x03`; small PNGs stay as `0x02`.
 
-## 11. Güvenlik Sınırları
+## 11. Security Limits
 
-- Maksimum stream frame: `1 MiB`
-- Maksimum cihaz adı: `64 byte UTF-8`
-- Maksimum video datagramı: path MTU sonucu; hiçbir durumda `64 KiB` üstü kabul edilmez
-- Maksimum audio payload: `4 KiB`
-- Parse edilen her uzunluk önce sınır kontrolünden geçer, sonra okunur
-- Bilinmeyen `stream kind`, `datagram type`, zorunlu reserved alan veya codec değeri reddedilir
+- Maximum stream frame: `1 MiB`
+- Maximum device name: `64 bytes UTF-8`
+- Maximum video datagram: path MTU result; never accepted above `64 KiB`
+- Maximum audio payload: `4 KiB`
+- Every parsed length is bounds-checked first, then read
+- Unknown `stream kind`, `datagram type`, mandatory reserved fields or codec values are rejected
 
-## 12. Sürüm Uyumluluğu
+## 12. Version Compatibility
 
-- `version` alanı majör protokol sürümüdür.
-- Aynı majör içinde yalnızca opsiyonel control alanı eklenebilir.
-- Datagram type-specific sabit alanlar genişletilirse `hdrlen` büyütülür; eski alıcı bilmediği `hdrlen` içindeki ek baytları atlayabilir ancak anlamlandıramadığı zorunlu davranışı uygulayamaz.
-- Uyumsuz değişikliklerde ALPN `riflo/2` olur.
+- The `version` field is the major protocol version.
+- Within the same major version only optional control fields may be added.
+- If datagram type-specific fixed fields are extended, `hdrlen` grows; older receivers may skip the extra bytes inside the unknown `hdrlen` but cannot apply mandatory behavior they cannot interpret.
+- For incompatible changes the ALPN becomes `riflo/2`.

@@ -1,76 +1,76 @@
-# Riflo Design System — v3 (Raycast/Linear disiplini)
+# Riflo Design System — v3 (Raycast/Linear discipline)
 
-> Bu dosya ilk pass'ten (teal/orange Aurora) kalma değil; v3 final dilidir.
-> Araştırma özeti: muadiller (Screens 5, Jump Desktop, Parsec) dekorasyonla değil
-> içerikle premium; Apple 2025 HIG cam-heryerde yaklaşımını anti-pattern ilan etti;
-> Linear/Raycast formülü = nötr katmanlar + tek accent + hairline + tipografi hierarşisi.
+> This file is not a leftover from the first pass (teal/orange Aurora); it is the final v3 language.
+> Research summary: competitors (Screens 5, Jump Desktop, Parsec) are premium through
+> content, not decoration; Apple 2025 HIG declared glass-everywhere an anti-pattern;
+> the Linear/Raycast formula = neutral layers + single accent + hairlines + typographic hierarchy.
 
-## Prensipler
+## Principles
 
-1. **İçerik kahraman** — dekoratif gradyan/glow/aurora YOK. Her piksel bilgi taşır.
-2. **Derinlik katmanlardan** — surface ladder + 1px hairline; gölge ve glow değil.
-3. **Tek accent** — semantik renkler yalnızca anlam için (yeşil=çevrimiçi, kırmızı=tehlike).
-4. **Native-first** — SF Symbols, sistem tipografisi, 4/8px spacing grid.
-5. **Boş durumlar tasarlanır** — her empty state tek cümle + tek CTA.
+1. **Content is the hero** — no decorative gradients/glows/auroras. Every pixel carries information.
+2. **Depth comes from layers** — surface ladder + 1px hairlines; not shadows and glow.
+3. **Single accent** — semantic colors only carry meaning (green=online, red=danger).
+4. **Native-first** — SF Symbols, system typography, 4/8px spacing grid.
+5. **Empty states are designed** — every empty state is one sentence + one CTA.
 
-## Renk Token'ları (dark-first; light adaptive)
+## Color tokens (dark-first; light adaptive)
 
-| Token | Dark | Kullanım |
-|-------|------|----------|
-| canvas | `#07080A` | zemin |
-| surface | `#0D0D0D` | sidebar, gömülü alan |
-| elevated | `#101111` | kart, input |
-| card | `#121212` | raised kart |
-| hairline | `#242728` | tüm border'lar (1px) |
-| text | `#F4F4F6` | birincil metin |
-| textSecondary | `#CDCDCD` | ikincil |
-| textTertiary | `#9C9C9D` | caption, placeholder |
-| accent (mavi) | `#57C1FF` | bağlantı aksiyonları, seçim |
-| online (yeşil) | `#59D499` | yalnızca çevrimiçi/durum |
-| danger | `#FF6161` | revoke, hata, acil kesme |
-| warning | `#FFC533` | bekleyen onay |
+| Token | Dark | Usage |
+|-------|------|-------|
+| canvas | `#07080A` | background |
+| surface | `#0D0D0D` | sidebar, recessed areas |
+| elevated | `#101111` | cards, inputs |
+| card | `#121212` | raised cards |
+| hairline | `#242728` | all borders (1px) |
+| text | `#F4F4F6` | primary text |
+| textSecondary | `#CDCDCD` | secondary |
+| textTertiary | `#9C9C9D` | captions, placeholders |
+| accent (blue) | `#57C1FF` | connection actions, selection |
+| online (green) | `#59D499` | online/status only |
+| danger | `#FF6161` | revoke, errors, emergency disconnect |
+| warning | `#FFC533` | pending approval |
 
-**Primary CTA:** beyaz zemin + siyah metin (enabled) → ghost stile düşer (disabled).
-**Destructive:** danger renkli metin, asla dolu kırmızı buton değil.
-Radius: kart 10, buton/input 8. Border her zaman hairline, asla renkli glow değil.
+**Primary CTA:** white background + black text (enabled) → degrades to ghost style (disabled).
+**Destructive:** danger-colored text, never a filled red button.
+Radius: cards 10, buttons/inputs 8. Borders are always hairlines, never colored glows.
 
-## Tipografi
+## Typography
 
-- Sayfa başlığı: title2 semibold + caption açıklama
-- Bölüm başlığı: 11pt medium, textTertiary, wide tracking, uppercase
-- Kart başlığı: body medium; meta: subheadline textTertiary
-- Mono yalnızca PIN/kimlik/peer-id — digit-box PIN kutuları 34×44, radius 8
+- Page title: title2 semibold + caption description
+- Section header: 11pt medium, textTertiary, wide tracking, uppercase
+- Card title: body medium; meta: subheadline textTertiary
+- Mono only for PIN/identity/peer-id — digit-box PIN fields 34×44, radius 8
 
-## İmza desenler
+## Signature patterns
 
-- macOS: hidden titlebar + custom sidebar (seçimde elevated pill, altta canlı durum satırı)
-- iOS: immersive session fullScreenCover; liste header'ı sabit, içerik akar
-- Kopyalama geri bildirimi: checkmark + symbolEffect micro-interaction
-- iOS 26 scroll-edge inset sistem davranışıdır — ezilmez, uyulur
+- macOS: hidden titlebar + custom sidebar (elevated pill when selected, live status line at the bottom)
+- iOS: immersive session fullScreenCover; list header fixed, content scrolls
+- Copy feedback: checkmark + symbolEffect micro-interaction
+- iOS 26 scroll-edge inset is system behavior — not overridden, respected
 
-## Anti-pattern'ler (yasak)
+## Anti-patterns (forbidden)
 
-- Gradyan mesh/aurora arka planlar, glow'lu kartlar, cam-heryerde
-- Birden fazla vurgu renginin aynı ekranda bağırması
-- Dekoratif ikon tile'a sıkışmış içerik (bilgi taşımayan renkli kutu)
-- Ekran dışı boşluk bırakan leading-aligned dar kolonlar (içerik ortalanır)
+- Gradient mesh/aurora backgrounds, glowing cards, glass-everywhere
+- Multiple accent colors shouting on the same screen
+- Content squeezed into decorative icon tiles (colored boxes carrying no information)
+- Narrow leading-aligned columns that waste screen space (content is centered)
 
-## v4 yön kararı (kullanıcı onaylı) — AnyDesk/RustDesk modeli
+## v4 direction decision (user-approved) — AnyDesk/RustDesk model
 
-Muadil seti AnyDesk+RustDesk olarak düzeltildi. v4 tasarım yönü:
-- **Tek-ekran yoğunluk** — 4 sekmeli ayrım yerine tek pencerede her kontrol el altında
-- **Kendi ID'n hero** — kocaman, tek-tık kopyalanabilir; karşı ID input'u yanında
-- **Oturum içi HUD zenginliği** — latency/kalite göstergesi sürekli görünür, ses/pano toggle'ları tek tık
-- **Cihaz kartlarında canlı/son-görülen ekran önizlemesi** (RustDesk favorileri gibi)
-- Bilgi yoğunluğu > minimalizm; uzak masaüstü kullanıcısı hız ister
+The competitor set was corrected to AnyDesk+RustDesk. v4 design direction:
+- **Single-screen density** — every control at hand in one window instead of a 4-tab split
+- **Your own ID as hero** — large, one-click copyable; the peer ID input beside it
+- **In-session HUD richness** — latency/quality indicators always visible, audio/clipboard toggles one click away
+- **Live/last-seen screen previews on device cards** (like RustDesk favorites)
+- Information density > minimalism; remote desktop users want speed
 
-Durum (v4): macOS tek-ekran konsolidasyonu, iOS hero parity, macOS+iOS canlı oturum HUD'u ve macOS+iOS son-görülen önizleme cache'i implemente edildi. Güvenilen cihaz zinciri uçtan uca düzeltildi (client-store yönü, FFI trustedPeerIds parse hatası, canlı liste tazeleme); trusted kartlarda önizleme+Bağlan+çevrimiçi noktası var. Hata/connecting UX her iki platformda görünür; WAN/iroh yolu ve host onay zinciri (pre-approval sıfır frame, 30sn timeout enforcement) uçtan uca doğrulandı — pozitif çözümleme (resolveApproval(true) → frames=40), auto-accept (frames=58) ve aktif oturum kartı da kanıtlı; onay alerti cihaz adını host-store'dan çözüyor. Pairing PIN'i artık tüketim/TTL sonrası otomatik tazeleniyor — banner hiç bayat PIN göstermez. Canlı önizleme için protokol seviyesinde ayrı thumbnail servisi güvenlik modeli nedeniyle bilinçli olarak backlog'dadır; gizli ekran capture anlamına gelmemelidir (muadil analizi: RustDesk de yalnızca son-oturum thumbnail'i gösterir, mevcut implementasyonumuz parity'dedir).
+Status (v4): macOS single-screen consolidation, iOS hero parity, macOS+iOS live session HUD and macOS+iOS last-seen preview cache implemented. The trusted-device chain was fixed end-to-end (client-store direction, FFI trustedPeerIds parse bug, live list refresh); trusted cards have preview+Connect+online dot. Error/connecting UX is visible on both platforms; the WAN/iroh path and host approval chain (zero frames pre-approval, 30s timeout enforcement) verified end-to-end — positive resolution (resolveApproval(true) → frames=40), auto-accept (frames=58) and the active-session card are proven; the approval alert resolves the device name from the host store. The pairing PIN now refreshes automatically after consumption/TTL — the banner never shows a stale PIN. A protocol-level thumbnail service for live previews is deliberately in the backlog for security-model reasons; it must not mean hidden screen capture (competitor analysis: RustDesk also shows only last-session thumbnails, our implementation is at parity).
 
-## v5 (sıfırdan yeniden yazım)
+## v5 (written from scratch)
 
-v4'teki AnyDesk tarzı "kimlik + peer id alanı + ayarlar ana ekranda" yaklaşımı terk edildi. Ana ekran artık **cihaz kütüphanesi**: son oturum önizlemeli kartlar, "Yakındaki cihazlar" (eşleşmemiş, üstte) ve "Cihazlarım" (eşleşmiş). Tek dokunuş = bağlan; eşleşmemiş cihazda 6 haneli kod sorulur, ardından oturum hemen açılır. Hex kimlik yalnızca "Kimlikle bağlan" ve Ayarlar'da görünür.
+v4's AnyDesk-style "identity + peer id field + settings on the main screen" approach was abandoned. The main screen is now a **device library**: cards with last-session previews, "Nearby devices" (unpaired, on top) and "My devices" (paired). One tap = connect; unpaired devices ask for the 6-digit code, then the session opens immediately. Hex identity is visible only in "Connect by identity" and Settings.
 
-- macOS: kenar çubuğu (Cihazlar / Bu Mac / Ayarlar). "Bu Mac" tek akış: uzaktan erişim anahtarı → izinler → yeni cihaz ekle (QR + kod) → bu Mac'e erişebilen cihazlar → seçenekler. Menü çubuğu ajanı pencere kapalıyken de çalışır.
-- Oturum: görüntü tüm alanda; kontroller Liquid Glass. macOS'ta üst kenara yaklaşınca belirir, iOS'ta köşedeki tutamaktan açılıp 5 sn sonra kapanır.
-- Renk: tek vurgu `Riflo.accent`, durum renkleri yalnızca durum bildirir. Kartlar `background.secondary`; cam kontrollerde ve kartlarda.
-- Hareket, cam, hover parlaması, kart gölgesi ve yaşayan zemin (`AmbientBackground`) bu ürünün dili. Sadeleştirme bahanesiyle kaldırılmaz.
+- macOS: sidebar (Devices / This Mac / Settings). "This Mac" is a single flow: remote access toggle → permissions → add new device (QR + code) → devices that can reach this Mac → options. The menu bar agent keeps running when the window is closed.
+- Session: video fills the whole area; controls are Liquid Glass. On macOS they appear when approaching the top edge; on iOS they open from a corner handle and close after 5 seconds.
+- Color: single accent `Riflo.accent`, status colors only report status. Cards `background.secondary`; glass on controls and cards.
+- Motion, glass, hover glow, card shadows and the living background (`AmbientBackground`) are this product's language. They are not removed under the excuse of simplification.

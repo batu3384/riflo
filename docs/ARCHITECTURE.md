@@ -1,87 +1,87 @@
-# Riflo Mimari Şartnamesi
+# Riflo Architecture Specification
 
-Durum: hedef şartname. 2026-11-26 uygulama: C ABI (`riflo-ffi`), UniFFI yok. Windows arayüzü `riflo-winapp` (tray + yerel pencere); WinUI 3 yok. `RifloService` yok. Oturum, pano ve dosya `riflo-net` içindedir. Güncel iş listesi `AGENTS.md`.  
-Kapsam: macOS, Windows ve iOS arasında yerel ağ öncelikli, düşük gecikmeli uzak masaüstü.
+Status: target specification. Implementation 2026-11-26: C ABI (`riflo-ffi`), no UniFFI. The Windows interface is `riflo-winapp` (tray + native window); no WinUI 3. No `RifloService`. Session, clipboard and file transfer live in `riflo-net`. The current work list is in `AGENTS.md`.  
+Scope: low-latency remote desktop between macOS, Windows and iOS, LAN-first.
 
-## 1. Mimari Hedefler
+## 1. Architectural Goals
 
-Riflo üç ayrı uygulama değil, platform katmanları ince olan tek bir sistemdir. Ağ, protokol, kimlik, oturum durumu, giriş normalizasyonu, ses ve adaptif bitrate kararları Rust çekirdeğinde tutulur. Platform tarafı yalnızca şu işleri yapar:
+Riflo is not three separate apps but a single system with thin platform layers. Networking, protocol, identity, session state, input normalization, audio and adaptive bitrate decisions live in the Rust core. The platform side only handles:
 
-- ekran ve sistem sesi yakalama,
-- donanım video kodlama/çözme,
-- GPU yüzeyine sıfır kopyalı sunum,
-- OS giriş enjeksiyonu,
-- OS güvenli anahtar deposu ve kullanıcı arayüzü.
+- screen and system audio capture,
+- hardware video encode/decode,
+- zero-copy presentation to GPU surfaces,
+- OS input injection,
+- OS secure key storage and the user interface.
 
-Kesin sınırlar:
+Hard constraints:
 
-1. Electron, Chromium, WebView, React Native ve Flutter yoktur.
-2. Medya yolunda CPU belleğine zorunlu olmayan kopya yoktur.
-3. Telemetri yalnızca ölçülmüş değerleri gösterir; ölçülemeyen alan `N/A` olur.
-4. Hot-path döngülerinde kare başına heap tahsisi yapılmaz; frame pool, ring buffer ve yeniden kullanılan encode buffer zorunludur.
-5. Üretim kodunda `unwrap`, `expect`, `panic`, `unimplemented` yoktur.
+1. No Electron, Chromium, WebView, React Native or Flutter.
+2. No avoidable copies into CPU memory on the media path.
+3. Telemetry only shows measured values; unmeasurable fields read `N/A`.
+4. No per-frame heap allocation in hot-path loops; frame pools, ring buffers and reused encode buffers are mandatory.
+5. No `unwrap`, `expect`, `panic` or `unimplemented` in production code.
 
-## 2. Katman ve Crate Sınırları
+## 2. Layer and Crate Boundaries
 
 ```text
 ┌──────────────────────────────────────────────────────────────┐
-│ Yerel UI                                                     │
+│ Native UI                                                    │
 │ macOS SwiftUI/AppKit · iOS SwiftUI · Windows WinUI 3         │
 └──────────────▲────────────────────────────────┬─────────────┘
-               │ UniFFI kontrol/durum           │ C ABI medya/giriş pointerları
+               │ UniFFI control/state           │ C ABI media/input pointers
 ┌──────────────┴────────────────────────────────▼─────────────┐
 │ riflo-ffi                                                   │
-│ oturum API'si, event callback'leri, zero-copy frame köprüsü │
+│ session API, event callbacks, zero-copy frame bridge        │
 └──────────────▲────────────────────────────────┬─────────────┘
-               │ tipli sonuçlar                 │ ham frame/NAL/giriş bufferları
+               │ typed results                  │ raw frame/NAL/input buffers
 ┌──────────────┴────────────────────────────────▼─────────────┐
 │ riflo-core                                                  │
-│ oturum durum makinesi, ABR, FEC/PLI, imleç, pano, dosya     │
+│ session state machine, ABR, FEC/PLI, cursor, clipboard, file│
 ├──────────────────────────────────────────────────────────────┤
 │ riflo-net                                                   │
-│ QUIC, LAN keşfi, NAT traversal, relay, WoL                  │
+│ QUIC, LAN discovery, NAT traversal, relay, WoL              │
 ├──────────────────────────────────────────────────────────────┤
 │ riflo-protocol                                              │
-│ sabit ikili başlıklar, stream/datagram codec'leri           │
+│ fixed binary headers, stream/datagram codecs                │
 ├──────────────────────────────────────────────────────────────┤
 │ riflo-crypto                                                │
-│ Ed25519 kimlik, OS key-store arayüzü, pairing ilkelleri     │
+│ Ed25519 identity, OS key-store interface, pairing primitives│
 └──────────────────────────────────────────────────────────────┘
 ```
 
-Platform host motorları çekirdeğin altına değil, platform adapter katmanına yerleşir:
+Platform host engines sit in the platform adapter layer, not below the core:
 
 - `RifloMac`: ScreenCaptureKit, VideoToolbox, Metal, CGEvent.
 - `riflo-host-win` + `RifloService`: DXGI Desktop Duplication, MFT/NVENC/AMF/QSV, D3D11, SendInput, WASAPI.
-- `RifloShared`: Apple tarafında ortak Metal renderer ve VideoToolbox decoder.
+- `RifloShared`: shared Metal renderer and VideoToolbox decoder on the Apple side.
 
-## 3. Bağlantı ve Oturum Kurulumu
+## 3. Connection and Session Setup
 
-Bağlantı önceliği sırasıyla:
+Connection priority in order:
 
-1. **LAN:** `_riflo._udp.local.` mDNS kaydından `EndpointId` ve doğrudan UDP adresleri öğrenilir. QUIC doğrudan bu adrese bağlanır.
-2. **P2P:** LAN yoksa iroh hole-punching akışı kullanılır. Relay yalnızca ilk karşılaşma ve NAT traversal yardımcısıdır.
-3. **Relay:** Simetrik NAT veya kısıtlı ağda trafik şifreli QUIC olarak relay üzerinden akmaya devam eder. Relay düz metin medya veya giriş göremez.
-4. **WoL:** Çevrimdışı/uykuda bilinen cihaz için yerel ağa Magic Packet gönderilir. WoL yalnızca katman-2 erişimi olan ağlarda anlamlıdır.
+1. **LAN:** `EndpointId` and direct UDP addresses are learned from the `_riflo._udp.local.` mDNS record. QUIC connects directly to that address.
+2. **P2P:** without LAN, the iroh hole-punching flow is used. The relay is only a first-contact and NAT traversal helper.
+3. **Relay:** behind symmetric NAT or restricted networks, traffic keeps flowing through the relay as encrypted QUIC. The relay cannot see plaintext media or input.
+4. **WoL:** a Magic Packet is sent to the LAN for a known offline/sleeping device. WoL is only meaningful on networks with layer-2 access.
 
-QUIC bağlantısı `riflo/1` ALPN ile kurulur. Ed25519 `EndpointId` bağlantının kimliğidir. Kimlik doğrulaması kadar yetkilendirme de zorunludur: host, peer `Trusted Peers` listesinde değilse oturumu kapatır.
+The QUIC connection is established with the `riflo/1` ALPN. The Ed25519 `EndpointId` is the connection identity. Authorization is mandatory in addition to authentication: if the peer is not in the host's `Trusted Peers` list, the session is closed.
 
-## 4. QUIC Kanal Modeli
+## 4. QUIC Channel Model
 
-| Kanal | Taşıma | Öncelik | Veri |
+| Channel | Transport | Priority | Data |
 |---|---|---:|---|
-| `AudioDatagram` | QUIC datagram | en yüksek | 20 ms Opus çerçeveleri |
-| `VideoDatagram` | QUIC datagram | yüksek | MTU güvenli video NAL parçaları |
-| `InputStream` | reliable stream | en yüksek | HID scancode, fare, imleç koordinatı |
-| `ControlStream` | reliable stream | yüksek | capability, monitör, kalite, telemetri, PLI/IDR |
-| `ClipboardStream` | reliable stream | normal | pano metadata ve içerik |
-| `FileTransferStream` | reliable stream | düşük | kotalı dosya aktarımı |
+| `AudioDatagram` | QUIC datagram | highest | 20 ms Opus frames |
+| `VideoDatagram` | QUIC datagram | high | MTU-safe video NAL fragments |
+| `InputStream` | reliable stream | highest | HID scancodes, mouse, cursor coordinates |
+| `ControlStream` | reliable stream | high | capability, monitor, quality, telemetry, PLI/IDR |
+| `ClipboardStream` | reliable stream | normal | clipboard metadata and content |
+| `FileTransferStream` | reliable stream | low | quota-limited file transfer |
 
-Detaylı bit düzeni `PROTOCOL.md` içindedir.
+The detailed bit layout is in `PROTOCOL.md`.
 
-## 5. Medya Boru Hattı
+## 5. Media Pipeline
 
-### 5.1 Gönderici: macOS
+### 5.1 Sender: macOS
 
 ```text
 ScreenCaptureKit SCStream
@@ -92,27 +92,27 @@ ScreenCaptureKit SCStream
                   └─ QUIC unreliable datagram
 ```
 
-Kurallar:
+Rules:
 
-- `showsCursor = false`; imleç ayrı kanaldan gider.
-- B-frame kapalıdır.
-- `RealTime = true`, `MaxFrameDelayCount = 1`, low-latency rate control açıktır.
-- Capture timer ekran yenileme hızına uyur; değişiklik yoksa idle FPS düşürülür.
+- `showsCursor = false`; the cursor travels on its own channel.
+- B-frames are off.
+- `RealTime = true`, `MaxFrameDelayCount = 1`, low-latency rate control on.
+- The capture timer follows the display refresh rate; idle FPS drops when nothing changes.
 
-### 5.2 Gönderici: Windows
+### 5.2 Sender: Windows
 
 ```text
 IDXGIOutputDuplication
   └─ ID3D11Texture2D
-      └─ MFT/NVENC/AMF/QSV encoder (aynı D3D11 device/context)
+      └─ MFT/NVENC/AMF/QSV encoder (same D3D11 device/context)
           └─ encoded bitstream pool
               └─ riflo-net video fragmenter
                   └─ QUIC unreliable datagram
 ```
 
-`GetFrameDirtyRects` ve `GetFrameMoveRects` yalnızca yakalama/encode kararlarını iyileştirmek için kullanılır; bitstream bütünlüğünü bozan güvensiz kısmi güncelleme protokolü uygulanmaz.
+`GetFrameDirtyRects` and `GetFrameMoveRects` are only used to improve capture/encode decisions; no unsafe partial-update protocol that would break bitstream integrity is applied.
 
-### 5.3 Alıcı: Apple
+### 5.3 Receiver: Apple
 
 ```text
 QUIC datagram reassembly
@@ -124,7 +124,7 @@ QUIC datagram reassembly
                       └─ CAMetalLayer
 ```
 
-### 5.4 Alıcı: Windows
+### 5.4 Receiver: Windows
 
 ```text
 QUIC datagram reassembly
@@ -134,103 +134,103 @@ QUIC datagram reassembly
               └─ IDXGISwapChain1 / WinUI SwapChainPanel
 ```
 
-## 6. Thread ve Zamanlama Modeli
+## 6. Threading and Timing Model
 
-Amaç, hiçbir thread'in UI'yı bloklamaması ve medya hot-path'lerinin kısa, öngörülebilir çalışmasıdır.
+The goal is that no thread ever blocks the UI and that media hot paths run short and predictably.
 
-| Thread/görev | Sorumluluk | Kural |
+| Thread/task | Responsibility | Rule |
 |---|---|---|
-| UI main | pencere, HUD, kullanıcı aksiyonu | network/encode/decode çağrısı bloklamaz |
-| capture | OS frame callback | frame sahipliğini encoder kuyruğuna devreder |
-| encoder | codec submission | blocking encoder callback'lerinde ağ I/O yapılmaz |
-| network runtime | QUIC I/O, stream/datagram | bounded queue; tıkanınca eski video düşer |
-| decoder | compressed frame decode | render'a yalnızca hazır yüzey teslim eder |
-| render/present | Metal/D3D sunumu | vsync/ProMotion uyumlu, back-pressure uygular |
-| input injector | OS input injection | sıralı ve düşük gecikmeli; dosya işiyle asla paylaşılmaz |
-| audio | capture/playback | 20 ms sabit çerçeve, adaptif jitter buffer |
+| UI main | window, HUD, user actions | never blocks on network/encode/decode calls |
+| capture | OS frame callback | hands frame ownership to the encoder queue |
+| encoder | codec submission | no network I/O inside blocking encoder callbacks |
+| network runtime | QUIC I/O, streams/datagrams | bounded queues; old video drops when congested |
+| decoder | compressed frame decode | delivers only ready surfaces to render |
+| render/present | Metal/D3D presentation | vsync/ProMotion aligned, applies back-pressure |
+| input injector | OS input injection | ordered and low-latency; never shared with file work |
+| audio | capture/playback | fixed 20 ms frames, adaptive jitter buffer |
 
-Tokio yalnızca ağ ve kontrol görevleri için kullanılır. GPU API callback'leri doğrudan Tokio runtime üzerinde uzun süre bloklamaz.
+Tokio is used only for network and control tasks. GPU API callbacks must not block on the Tokio runtime for long.
 
-## 7. Gecikme ve Kaynak Bütçesi
+## 7. Latency and Resource Budget
 
-LAN 1080p60 için camdan cama hedef `< 15 ms` şu şekilde bölünür:
+For LAN 1080p60 the glass-to-glass target of `< 15 ms` breaks down as:
 
-| Aşama | Hedef |
+| Stage | Target |
 |---|---:|
-| capture teslimi | ≤ 2 ms |
+| capture delivery | ≤ 2 ms |
 | hardware encode | ≤ 4 ms |
 | packetize + QUIC transmit | ≤ 1 ms |
 | LAN propagation/jitter | ≤ 2 ms |
 | reassembly + decode submit | ≤ 3 ms |
 | render/present | ≤ 3 ms |
-| **Toplam** | **≤ 15 ms** |
+| **Total** | **≤ 15 ms** |
 
-Kaynak hedefleri:
+Resource targets:
 
-| Durum | Hedef |
+| State | Target |
 |---|---:|
 | macOS idle agent RAM | < 50 MB |
 | Windows idle agent RAM | < 65 MB |
 | iOS idle RAM | < 45 MB |
-| aktif 1080p/1440p akış RAM | < 180 MB |
-| aktif akış CPU | < %10 |
+| active 1080p/1440p streaming RAM | < 180 MB |
+| active streaming CPU | < 10% |
 
-Bu değerler release profilde `footprint`, Instruments, Windows Performance Analyzer ve `tracing` ölçümleriyle doğrulanır.
+These values are verified in release profile with `footprint`, Instruments, Windows Performance Analyzer and `tracing` measurements.
 
-## 8. Back-pressure ve ABR
+## 8. Back-pressure and ABR
 
-Video datagramları güvenilir değildir. Eski video frame'i yeni frame'in önüne geçemez.
+Video datagrams are unreliable. An old video frame can never overtake a new one.
 
-- Her access unit `frame_seq` taşır.
-- Fragmenter MTU güvenli yük kullanır; varsayılan üst sınır 1200 byte UDP payload hedefiyle uyumludur.
-- Reassembler, süresi geçen veya tamamlanamayan frame'i düşürür.
-- Eksik keyframe veya uzun süre tamamlanamayan frame durumunda `RequestKeyframe` control mesajı gönderilir.
-- ABR 100-200 ms ölçüm penceresinde RTT, jitter artışı ve kayıp oranını değerlendirir.
-- Bitrate düşüşü 200 ms içinde uygulanır; gerekirse FPS kademesi 120 → 60 → 30 biçiminde iner.
-- File transfer stream'i düşük önceliklidir ve ayrıca byte/sec kotasıyla sınırlanır.
+- Every access unit carries a `frame_seq`.
+- The fragmenter uses MTU-safe payloads; the default ceiling is compatible with a 1200-byte UDP payload target.
+- The reassembler drops frames that expire or fail to complete.
+- On a missing keyframe or a frame incomplete for too long, a `RequestKeyframe` control message is sent.
+- ABR evaluates RTT, jitter growth and loss rate in a 100-200 ms measurement window.
+- Bitrate reductions apply within 200 ms; if needed the FPS tier steps down 120 → 60 → 30.
+- The file transfer stream is low-priority and additionally capped by a byte/sec quota.
 
-## 9. Telemetri Gerçekliği
+## 9. Telemetry Truthfulness
 
-UI yalnızca şu kaynaklardan gelen değerleri gösterir:
+The UI only shows values from these sources:
 
-- QUIC connection RTT ve kayıp istatistikleri,
-- gerçek decode/render frame zamanları,
-- encoder tarafından raporlanan bitrate/FPS,
-- aktif path bilgisi (`LAN`, `P2P`, `Relay`) — path gözlemlenemediği durumda `N/A`,
-- codec bilgisi — encoder capability negotiation sonucunda doğrulanmış codec.
+- QUIC connection RTT and loss statistics,
+- real decode/render frame times,
+- bitrate/FPS reported by the encoder,
+- active path information (`LAN`, `P2P`, `Relay`) — `N/A` when the path cannot be observed,
+- codec information — verified through encoder capability negotiation.
 
-Hiçbir alan varsayılan olarak `60 FPS`, `4 ms` veya benzeri sabit değerle başlatılmaz. Ölçüm yoksa UI alanı gizlenir veya `N/A` gösterir.
+No field is initialized with fixed placeholder values like `60 FPS` or `4 ms`. Without measurement the UI field is hidden or shows `N/A`.
 
-## 10. FFI Sınırı
+## 10. FFI Boundary
 
-İki ayrı köprü kullanılır:
+Two separate bridges are used:
 
-1. **UniFFI:** cihaz listesi, pairing, oturum aç/kapat, ayarlar, tipli hatalar, güncel telemetri.
-2. **C ABI:** yüksek frekanslı medya ve giriş verileri. Ham pointer + uzunluk veya paylaşımlı ring buffer kullanılır. Rust tarafında sahiplik açıkça belgelenir; callback sonunda pointer geçersiz olur.
+1. **UniFFI:** device list, pairing, session open/close, settings, typed errors, current telemetry.
+2. **C ABI:** high-frequency media and input data. Raw pointer + length or a shared ring buffer. Ownership on the Rust side is explicitly documented; the pointer becomes invalid when the callback returns.
 
-UniFFI hot-path medya verisi taşımaz.
+UniFFI does not carry hot-path media data.
 
-## 11. Hata Modeli
+## 11. Error Model
 
-- Crate sınırlarında `thiserror` ile tipli hatalar kullanılır.
-- UI'ya yalnızca güvenli, kullanıcı tarafından anlaşılır hata metni çıkar.
-- Protokol parse hataları bağlantıyı reddeder; bellekte kısmi obje bırakılmaz.
-- Network hot-path hataları bounded log örnekleme ile raporlanır; her paket için log yazılmaz.
+- Crate boundaries use typed errors via `thiserror`.
+- Only safe, user-comprehensible error text reaches the UI.
+- Protocol parse errors reject the connection; no partial objects are left in memory.
+- Network hot-path errors are reported with bounded log sampling; no per-packet logging.
 
-## 12. Faz 1 Uygulama Kapsamı
+## 12. Phase 1 Implementation Scope
 
-Faz 1'de gerçeklenenler:
+Implemented in phase 1:
 
-- `riflo-protocol`: ALPN, stream preamble, frame codec, datagram codec, ping/pong, video/audio fragment başlıkları.
-- `riflo-crypto`: Ed25519 cihaz kimliği, imzalama/doğrulama, keyring tabanlı OS güvenli depolama arayüzü, bellek içi test store.
-- `riflo-net`: iroh/QUIC endpoint, doğrudan LAN bağlantısı, `_riflo._udp.local.` mDNS advertiser/browser, trusted-peer kontrolü, stream yardımcıları, datagram ping/pong RTT ölçümü, WoL Magic Packet.
-- LAN entegrasyon testleri: karşılıklı Ed25519 kimlik doğrulaması, reliable stream mesajlaşması, datagram RTT ölçümü.
+- `riflo-protocol`: ALPN, stream preamble, frame codec, datagram codec, ping/pong, video/audio fragment headers.
+- `riflo-crypto`: Ed25519 device identity, signing/verification, keyring-based OS secure storage interface, in-memory test store.
+- `riflo-net`: iroh/QUIC endpoint, direct LAN connections, `_riflo._udp.local.` mDNS advertiser/browser, trusted-peer checks, stream helpers, datagram ping/pong RTT measurement, WoL Magic Packet.
+- LAN integration tests: mutual Ed25519 authentication, reliable stream messaging, datagram RTT measurement.
 
-Medya codec, giriş enjeksiyonu, ses ve UI bu fazın kapsamı dışındadır.
+Media codecs, input injection, audio and UI are outside this phase's scope.
 
-## Faz 2 Durumu
+## Phase 2 Status
 
-- `riflo-core`: MTU uyumlu video fragmenter, pool tabanlı reassembler (sıfır hot-path heap tahsisi), AIMD tabanlı ABR kontrolcüsü (kayıp/jitter tabanlı, 120/60/30 fps kademeli), oturum durum makinesi, hash önbellekli donanım imleç modeli.
-- `riflo-net::DatagramDispatcher`: tek datagram kanalında ping/pong RTT ölçümü, video fragment ve ses yönlendirmesi; kanal doluyken eski-video düşürme ve gerçek düşme sayaçları. Faz 1'deki tek-tüketici sınırı kaldırıldı.
-- `apps/apple/RifloMedia` (Swift): ScreenCaptureKit yakalama (showsCursor=false, NV12 IOSurface), VideoToolbox HEVC low-latency encode (B-frame kapalı, gerçek zamanlı), VTDecompressionSession decode, Metal NV12→RGB sıfır kopyalı çizim. Donanım encode→decode roundtrip'i sentetik NV12 karelerle test edildi; ekran yakalama yolu sistem izni gerektirdiği için bu ortamda çalıştırma doğrulaması yapılamadı.
-- `crates/riflo-host-win` (Rust/windows-rs): DXGI Desktop Duplication yakalama (dirty-rect metaverisiyle) ve Media Foundation donanım HEVC encoder (NVENC/AMF/QSV, `MFCreateDXGISurfaceBuffer` ile GPU dokusundan sıfır kopyalı örnekleme). `x86_64-pc-windows-msvc` hedefinde çapraz derleme ve clippy temiz; Windows donanımında çalıştırma doğrulaması bu ortamda yapılamadı. ICodecAPI düşük gecikme/B-kare kontrolleri shortcut olarak işlendi.
+- `riflo-core`: MTU-safe video fragmenter, pool-based reassembler (zero hot-path heap allocation), AIMD-based ABR controller (loss/jitter-driven, 120/60/30 fps tiers), session state machine, hash-cached hardware cursor model.
+- `riflo-net::DatagramDispatcher`: ping/pong RTT measurement, video fragment and audio routing on a single datagram channel; old-video dropping under congestion with real drop counters. The single-consumer limitation from phase 1 was removed.
+- `apps/apple/RifloMedia` (Swift): ScreenCaptureKit capture (showsCursor=false, NV12 IOSurface), VideoToolbox HEVC low-latency encode (B-frames off, real-time), VTDecompressionSession decode, Metal NV12→RGB zero-copy rendering. The hardware encode→decode roundtrip was tested with synthetic NV12 frames; the screen capture path requires system permission and could not be verified in this environment.
+- `crates/riflo-host-win` (Rust/windows-rs): DXGI Desktop Duplication capture (with dirty-rect metadata) and a Media Foundation hardware HEVC encoder (NVENC/AMF/QSV, zero-copy sampling from GPU textures via `MFCreateDXGISurfaceBuffer`). Cross-compilation and clippy are clean for `x86_64-pc-windows-msvc`; runtime verification on Windows hardware was not possible in this environment. ICodecAPI low-latency/B-frame controls are noted as shortcuts.
