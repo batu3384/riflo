@@ -11,3 +11,7 @@ apps/apple/RifloIOSApp/RifloIOSApp.xcodeproj/
 # repo kökü ve her seviyede Swift build çıktıları
 .build/
 **/out/
+
+# Xcode user state
+xcuserdata/
+*.xcuserdatad/

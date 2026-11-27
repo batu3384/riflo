@@ -26,7 +26,7 @@
     -only-testing:RifloIOSAppUITests
   ```
   Prerequisite: the harness must be running by absolute path (writes its identity to `/tmp/riflo-test-peer`, code to `/tmp/riflo-test-pin`) —
-  `RIFLO_IDENTITY_MEMORY=1 /Users/batuhanyuksel/Documents/riflo/apps/apple/RifloMac/.build/debug/RifloE2EHarness --advertise`
+  `RIFLO_IDENTITY_MEMORY=1 <repo>/apps/apple/RifloMac/.build/debug/RifloE2EHarness --advertise`
   (with a relative path the harness never spawns and the test fails — check process/path first)
 
 - Rust: `cargo test` (workspace), `cargo test -p riflo-ffi` (FFI suite ~10s)
