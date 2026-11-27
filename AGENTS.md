@@ -125,3 +125,46 @@ in git history; deliberately not implemented without PC access.
 - macOS'ta görsel iterasyon harness'ı: `/tmp/uiharness` — app.rs kopyası + mock backend; egui macOS'ta da çalışır. DİKKAT: harness gerçek riflo-crypto kullandığı için macOS keychain prompt'u tetikler ve process sessizce ölür — UI render doğrulaması ilk ~5 saniyede yapılmalı.
 - Windows PC %125 DPI scaling kullanıyor — egui logical≠physical piksel.
 - allocate_exact_size, ui.set_max_width cap'ini AŞABİLİR; sağ marj için available_width'ten aritmetik düş.
+
+## riflo-winapp video teşhis durumu (2026-11-27, commit b9f990b)
+
+DÜZELTİLDİ ve doğrulandı:
+- Pairing uçtan uca çalışıyor (d24233a): set_open(true) eksikliği + LAN direct connect
+- Endpoint ömrü (c4c93bb): endpoint setup() sonunda drop olup bağlantıyı öldürüyordu
+- MFT decoder aktivasyonu (b9f990b): MF_MT_FRAME_SIZE zorunlu (MF_E_ATTRIBUTENOTFOUND),
+  output type GetOutputAvailableType'tan, MF_E_TRANSFORM_STREAM_CHANGE yenileme,
+  keyframe isteği gönderimi (macOS requestKeyframeNow ile aynı)
+- Decoder artık kuruluyor ve decode() hatasız dönüyor
+
+AKTİF SORUN — video hâlâ boş:
+frame_cb yalnızca ilk ~3 kare için çağrılıyor (len 511/453/417 byte — çok küçük),
+sonra callback TAMAMEN duruyor. Keyframe isteğinden ÖNCE de böyleydi — sebep o değil.
+Teşhis logları: decode ok — 0 frame cikti (decoder NEED_MORE_INPUT veriyor — keyframe
+hiç ulaşmıyor çünkü akış 3 karede tıkanıyor). Şüpheler öncelik sıralı:
+1. video_tx sync_channel/dispatcher tıkanması — frame_cb içinde decode() blokluyor
+   olabilir (sync MFT corrupt/tiny input'ta takılabilir) — dispatcher ölür, akış durur
+2. Reassembler büyük fragmentli karelerde (keyframe ~50KB) jam oluyor olabilir
+3. Harness gerçekten keyframe üretmiyor olabilir — EncodeEngine keyframe isteğini
+   işliyor mu kontrol edilmeli
+SONRAKİ ADIM: frame_cb giriş/çıkış timestamp logu ekip hangi karede bloklandığını gör;
+crates/riflo-net/src/dispatch.rs media pipeline backpressure davranışını incele;
+video_rx recv kullanımına bak; harness encoder çıktısının gerçekten akıp akmadığını
+macOS istemcisiyle karşılaştır.
+
+TEST ALTYAPISI (PC: 192.168.1.146, ssh -i ~/.ssh/riflo-pc-test batuhan@):
+- autoconnect köprüsü: %LOCALAPPDATA%\riflo-autoconnect.txt'e peer id yaz → app bir kez
+  bağlanır ve dosyayı siler (tıklama enjeksiyonuna gerek kalmaz — FİNALDE KALDIR)
+- log: %LOCALAPPDATA%\riflo-ui.log — uilog() + riflo_host_win::diag::dlog() buraya yazar
+- zamanlanmış görevler: riflo-launch (başlat), riflo-click (tıkla, clickcoords.txt),
+  riflo-cap2 (ana pencere PrintWindow), riflo-vidcap (video penceresi yakalama),
+  riflo-shot (masaüstü) — interaktif oturumda çalışırlar, konsol pencereleri ekranı
+  örtebilir (PrintWindow etkilenmez)
+- harness peer: 688b41bf58f2b02aaa0d09fb31ec144a2b4c32038d6ad2df00b890bc75cba4b2
+  (RIFLO_IDENTITY_MEMORY=1 — restart edilirse peer id DEĞİŞİR, yeniden pair gerekir)
+- koordinatlar LOGICAL — DPI zinciri kendi içinde tutarlı (fiziksele çevirme!)
+
+FİNAL ÖNCESİ TEMİZLİK LİSTESİ:
+- riflo-autoconnect.txt köprüsünü kaldır/gate'le
+- PIN dosyası autofill köprüsü (varsa) kaldır
+- decode/heartbeat teşhis loglarını azalt (uilog/dlog sarmalayıcıları)
+- draw_pairing_sheet status.contains("tamam") — dil bağımlı bug, state bazlı yapılmalı
