@@ -64,6 +64,39 @@ fn lerp_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
 
 // ==================== fontlar ====================
 
+/// Global egui stili — widget'ların default görünümünü Riflo estetiğine çeker.
+/// TextEdit, radio, butonlar buradan beslenir.
+fn configure_style(ctx: &egui::Context) {
+    ctx.style_mut(|style| {
+        use egui::{CornerRadius, Stroke};
+        // etkileşim renkleri — accent seçim/hover
+        style.visuals.selection.bg_fill = ACCENT;
+        style.visuals.selection.stroke = Stroke::new(1.0, egui::Color32::WHITE);
+        style.visuals.hyperlink_color = ACCENT;
+        // widget köşeleri — macOS sürekli köşe eğrilerine yakın yumuşaklık
+        style.visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
+        style.visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
+        style.visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
+        style.visuals.widgets.active.corner_radius = CornerRadius::same(8);
+        style.visuals.widgets.open.corner_radius = CornerRadius::same(8);
+        // input alanları — cam yüzeyle uyumlu koyu zemin
+        style.visuals.widgets.inactive.bg_fill = egui::Color32::from_white_alpha(16);
+        style.visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_white_alpha(16);
+        style.visuals.widgets.hovered.bg_fill = egui::Color32::from_white_alpha(24);
+        style.visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_white_alpha(24);
+        style.visuals.widgets.active.bg_fill = egui::Color32::from_white_alpha(30);
+        style.visuals.widgets.active.weak_bg_fill = egui::Color32::from_white_alpha(30);
+        style.visuals.extreme_bg_color = egui::Color32::from_black_alpha(80);
+        // metin imleci ve odak
+        style.visuals.text_cursor.stroke = Stroke::new(2.0, ACCENT);
+        style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, white_alpha(60));
+        style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, white_alpha(24));
+        // spacing — macOS ferahlığı
+        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        style.spacing.text_edit_width = 200.0;
+    });
+}
+
 fn install_fonts(ctx: &egui::Context) {
     // Inter — SF Pro'nun özgür karşılığı (SIL OFL). Gömülü: sistem fontuna
     // bağımlılık yok, her makinede birebir aynı tipografi.
@@ -1584,12 +1617,17 @@ impl RifloApp {
     /// true dönerse sheet açık kalmalı.
     fn draw_sheet_frame(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) -> bool {
         let screen = ui.ctx().screen_rect();
-        // karartma
-        ui.painter().rect_filled(screen, 0.0, egui::Color32::from_black_alpha(120));
         let mut open = true;
         egui::Area::new(ui.id().with("sheet"))
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ui.ctx(), |ui| {
+                // karartma — Area katmanında, sidebar dahil her şeyi örter
+                ui.painter().rect_filled(screen, 0.0, egui::Color32::from_black_alpha(120));
+                // sheet kartının tahmini rect'i üzerinden yumuşak gölge — egui
+                // frame rect'i önceden bilinmediği için merkeze sabit boyutlu
+                // gölge çizilir; frame içerikten büyüktür, gölge taşmaz
+                let shadow_rect = egui::Rect::from_center_size(screen.center(), egui::vec2(width + 60.0, 260.0));
+                paint_soft_shadow(ui.painter(), shadow_rect, 22.0, 18.0, 110);
                 let frame = egui::Frame::new()
                     .fill(egui::Color32::from_rgb(24, 32, 48))
                     .stroke(egui::Stroke::new(1.0, white_alpha(30)))
@@ -1966,13 +2004,17 @@ impl eframe::App for RifloApp {
                     Section::ThisPc => self.draw_thispc_page(ui),
                     Section::Settings => self.draw_settings_page(ui),
                 }
-            });
 
-        // sheet'ler — egui::Window ile (modal panel hack'i kaldırıldı)
-        match self.sheet.clone() {
-            Sheet::Pairing(peer) => self.draw_pairing_sheet_window(ctx, &peer),
-            _ => {}
-        }
+                // sheet'ler — modal katman: karartma + ortalanmış kart. Area
+                // panellerin üstüne boyanır — modal için istenen davranış.
+                match self.sheet.clone() {
+                    Sheet::Pairing(peer) => self.draw_pairing_sheet(ui, &peer),
+                    Sheet::ConnectById => self.draw_connect_sheet(ui),
+                    Sheet::SessionControls(peer) => self.draw_session_sheet(ui, &peer),
+                    Sheet::Files(peer) => self.draw_files_sheet(ui, &peer),
+                    Sheet::None => {}
+                }
+            });
     }
 }
 
@@ -2018,6 +2060,7 @@ pub fn run() {
         options,
         Box::new(move |cc| {
             install_fonts(&cc.egui_ctx);
+            configure_style(&cc.egui_ctx);
             Ok(Box::new(RifloApp::new(handle.clone())))
         }),
     );
@@ -2029,5 +2072,4 @@ pub fn run() {
 
 // geçici — sheet window stub'ları derleme için
 impl RifloApp {
-    fn draw_pairing_sheet_window(&mut self, _ctx: &egui::Context, _peer: &str) {}
 }
