@@ -38,7 +38,9 @@ pub fn load_identity() -> Result<DeviceIdentity, String> {
 
 /// Client rolü endpoint'i: internet modu, client güven listesi.
 /// Dönen trusted listesi eşleşme kayıtlarının yazıldığı yerdir.
-pub async fn client_endpoint() -> Result<(RifloEndpoint, DeviceIdentity, Arc<TrustedPeers>), String> {
+/// PairingState trust policy'ye bağlıdır — eşleşme öncesi `set_open(true)`
+/// çağrılmalı, yoksa connect UntrustedPeer ile reddedilir (ffi kalıbı).
+pub async fn client_endpoint() -> Result<(RifloEndpoint, DeviceIdentity, Arc<TrustedPeers>, Arc<PairingState>), String> {
     let identity = load_identity()?;
     // client rolü listesi — ffi'deki "riflo-default-trusted" ile aynı ad
     let trusted = Arc::new(TrustedPeers::persistent("riflo-default-trusted"));
@@ -60,5 +62,5 @@ pub async fn client_endpoint() -> Result<(RifloEndpoint, DeviceIdentity, Arc<Tru
     let endpoint = RifloEndpoint::bind(config)
         .await
         .map_err(|e| format!("endpoint açılamadı: {e}"))?;
-    Ok((endpoint, identity, trusted))
+    Ok((endpoint, identity, trusted, pairing))
 }

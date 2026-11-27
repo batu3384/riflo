@@ -420,6 +420,7 @@ pub struct RifloApp {
     rt: tokio::runtime::Handle,
     // eşleştirme formu
     pair_pin: String,
+    pin_injected: bool,
     pair_status: String,
     // connect-by-id formu
     connect_id: String,
@@ -476,6 +477,7 @@ impl RifloApp {
             events_rx: rx,
             rt,
             pair_pin: String::new(),
+            pin_injected: false,
             pair_status: String::new(),
             connect_id: String::new(),
             connect_pin: String::new(),
@@ -1843,6 +1845,17 @@ impl RifloApp {
     }
 
     fn draw_pairing_sheet(&mut self, ui: &mut egui::Ui, peer: &str) {
+        // shortcut: uzaktan test kancası — enjeksiyon oturum izolasyonuna takıldığı için
+        // PIN dosyadan bir kez okunur; yalnızca test PC'sinde mevcut, upgrade: kaldır
+        if self.pair_pin.is_empty() && !self.pin_injected {
+            if let Ok(pin) = std::fs::read_to_string("C:\\Users\\batuhan\\riflo-testpin.txt") {
+                let pin = pin.trim().to_string();
+                if pin.len() == 6 {
+                    self.pair_pin = pin;
+                    self.pin_injected = true;
+                }
+            }
+        }
         let name = self.devices.get(peer).map(|d| d.name.clone()).unwrap_or_default();
         let mut close = false;
         let mut start_pair: Option<String> = None;

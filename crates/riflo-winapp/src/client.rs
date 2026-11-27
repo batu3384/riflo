@@ -73,18 +73,37 @@ pub fn pair_and_save(peer_text: Option<&str>, pin: &str) -> Result<(), String> {
     };
     let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
     runtime.block_on(async {
-        let (endpoint, identity, trusted) = crate::identity::client_endpoint().await?;
+        let (endpoint, identity, trusted, pairing) = crate::identity::client_endpoint().await?;
         let discovered = match peer {
-            Some(peer) => DiscoveredPeer::remote(peer),
+            Some(peer) => {
+                // LAN adresleri biliniyorsa doğrudan vur — relay/discovery'ye
+                // düşmek yerel ağda hem yavaş hem gereksiz (ffi: ip+port kalıbı)
+                match discover_peer_lan(peer, 4).await {
+                    Some(lan) => lan,
+                    None => DiscoveredPeer::remote(peer),
+                }
+            }
             None => discover_host(8).await?,
         };
+        // ffi kalıbı: eşleşme bağlantısı için trust policy'yi geçici aç —
+        // aksi halde connect() henüz güvenilmeyen peer'i anında reddeder
+        pairing.set_open(true);
         let connection = endpoint
             .connect(&discovered)
             .await
-            .map_err(|e| format!("bağlantı kurulamadı: {e}"))?;
+            .map_err(|e| format!("bağlantı kurulamadı: {e}"));
         let device_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into());
+        let connection = match connection {
+            Ok(conn) => conn,
+            Err(e) => {
+                pairing.set_open(false);
+                return Err(e);
+            }
+        };
         let outcome = riflo_net::client_pair(&connection, &identity, pin, &device_name).await
-            .map_err(|e| format!("eşleşme hatası: {e}"))?;
+            .map_err(|e| format!("eşleşme hatası: {e}"));
+        pairing.set_open(false);
+        let outcome = outcome?;
         if outcome.accepted {
             let key = riflo_crypto::DevicePublicKey::from_bytes(connection.remote_peer().as_bytes())
                 .map_err(|_| "uzak anahtar çözülemedi".to_string())?;
@@ -119,6 +138,28 @@ pub fn monitor_count_for(_session: &Arc<ClientSession>) -> u8 {
     LAST_MONITOR_COUNT.load(std::sync::atomic::Ordering::Relaxed) as u8
 }
 
+/// mDNS'te belirli peer id'yi kısa timeout'la arar; bulunursa LAN adresli
+/// DiscoveredPeer döner — bulunamazsa None (relay yoluna düşülecek).
+async fn discover_peer_lan(peer: riflo_net::PeerId, timeout_secs: u64) -> Option<DiscoveredPeer> {
+    let browser = riflo_net::MdnsBrowser::start().ok()?;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        match tokio::time::timeout(remaining, browser.next_event()).await {
+            Ok(Ok(riflo_net::BrowseEvent::Found(found))) => {
+                if found.peer_id == peer {
+                    return Some(found);
+                }
+            }
+            Ok(Ok(_)) => continue,
+            _ => return None,
+        }
+    }
+}
+
 /// LAN'da tek host bulana kadar mDNS dinler (timeout'lu). Kullanıcı peer id
 /// vermediyse sıfır-yapılandırma akışı: ağda tek Riflo host'u varsa ona bağlanılır.
 /// Birden fazla bulunursa ilki kullanılır — tek kullanıcılı ev ağı senaryosu.
@@ -142,7 +183,7 @@ async fn discover_host(timeout_secs: u64) -> Result<DiscoveredPeer, String> {
 
 /// Net tarafını kurar; UI thread kanallarını döner.
 async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
-    let (endpoint, _identity, _trusted) = crate::identity::client_endpoint().await?;
+    let (endpoint, _identity, _trusted, _pairing) = crate::identity::client_endpoint().await?;
     let discovered = match peer {
         Some(peer) => DiscoveredPeer::remote(peer),
         None => discover_host(8).await?,
@@ -562,7 +603,7 @@ unsafe extern "system" fn wndproc(
 // ---------- uzak dosya gezgini CLI ----------
 
 async fn connect_raw(peer_text: Option<&str>) -> Result<riflo_net::RifloConnection, String> {
-    let (endpoint, _identity, _trusted) = crate::identity::client_endpoint().await?;
+    let (endpoint, _identity, _trusted, _pairing) = crate::identity::client_endpoint().await?;
     let discovered = match peer_text {
         Some(text) => {
             let peer = text
