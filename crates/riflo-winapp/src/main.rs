@@ -16,6 +16,8 @@ mod identity;
 #[cfg(windows)]
 mod qrwindow;
 #[cfg(windows)]
+mod shield;
+#[cfg(windows)]
 mod tray;
 mod l10n;
 

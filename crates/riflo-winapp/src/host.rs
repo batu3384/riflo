@@ -37,6 +37,8 @@ pub struct HostState {
     pub pin_cache: Mutex<Option<(String, std::time::Instant)>>,
     /// istemcinin seçtiği monitör — capture döngüsü okur
     pub active_output: Arc<AtomicU32>,
+    /// gizlilik modu: oturum varken yerel ekran karartılır
+    pub privacy_shield: AtomicBool,
     /// QR payload için: kendi peer id'miz ve endpoint portu
     pub self_peer_id: String,
     pub self_udp_port: u16,
@@ -115,6 +117,7 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
         media_sessions: Arc::new(Mutex::new(Vec::new())),
         encoder_control: Arc::new(riflo_host_win::MftEncoderControl::new(INITIAL_BITRATE, INITIAL_FPS)),
         active_output: Arc::new(AtomicU32::new(0)),
+        privacy_shield: AtomicBool::new(false),
         pin_cache: Mutex::new(None),
         self_peer_id: endpoint.local_peer().to_string(),
         self_udp_port: endpoint.primary_udp_port().unwrap_or(0),
@@ -189,6 +192,32 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
                     Ok(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
                     Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
                 }
+            }
+        });
+    }
+
+    // imleç konumu akışı: istemci uzak imleci kendi üzerinde çizebilsin —
+    // tracker değişimleri poll eder, tüm oturumlara fan-out yapılır
+    {
+        let media = Arc::clone(&state.media_sessions);
+        let cursor_stop = Arc::clone(&state.stop);
+        // poll zaten non-blocking — döngü tokio task'i olarak çalışır, stream
+        // yazımları aynı task'te seri await edilir (task patlaması yok)
+        tokio::spawn(async move {
+            let mut tracker = riflo_host_win::CursorTracker::new();
+            while !cursor_stop.load(Ordering::Relaxed) {
+                if let Some((x, y)) = tracker.poll_normalized() {
+                    let targets: Vec<Arc<HostSession>> = match media.lock() {
+                        Ok(guard) => guard.iter().filter_map(std::sync::Weak::upgrade).collect(),
+                        Err(_) => Vec::new(),
+                    };
+                    for target in &targets {
+                        let _ = target
+                            .send_cursor_update(riflo_protocol::InputMessage::CursorPosition { x, y })
+                            .await;
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(8)).await;
             }
         });
     }

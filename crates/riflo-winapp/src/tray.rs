@@ -20,6 +20,7 @@ pub fn run(state: Arc<HostState>, device_name: String) -> ! {
     let show_pin = MenuItem::new(crate::l10n::s("Eşleştirme kodu göster"), true, None);
     let access = CheckMenuItem::new(crate::l10n::s("Uzaktan erişim"), true, true, None);
     let approval = CheckMenuItem::new(crate::l10n::s("Her bağlantıda onay iste"), true, false, None);
+    let privacy = CheckMenuItem::new(crate::l10n::s("Bağlantı sırasında ekranı karart"), true, false, None);
     let autostart = CheckMenuItem::new(
         &crate::l10n::s("Windows ile başlat"),
         true,
@@ -30,7 +31,7 @@ pub fn run(state: Arc<HostState>, device_name: String) -> ! {
     let lang_tr = CheckMenuItem::new("Türkçe", true, !crate::l10n::is_en(), None);
     let lang_en = CheckMenuItem::new("English", true, crate::l10n::is_en(), None);
     let _ = menu.append_items(&[
-        &status, &kill_all, &show_pin, &access, &approval, &autostart, &lang_tr, &lang_en, &quit,
+        &status, &kill_all, &show_pin, &access, &approval, &privacy, &autostart, &lang_tr, &lang_en, &quit,
     ]);
 
     let icon_idle = app_icon(false);
@@ -49,6 +50,7 @@ pub fn run(state: Arc<HostState>, device_name: String) -> ! {
     let pin_id = show_pin.id().clone();
     let access_id = access.id().clone();
     let approval_id = approval.id().clone();
+    let privacy_id = privacy.id().clone();
     let autostart_id = autostart.id().clone();
     let quit_id = quit.id().clone();
     let lang_tr_id = lang_tr.id().clone();
@@ -74,6 +76,14 @@ pub fn run(state: Arc<HostState>, device_name: String) -> ! {
                     ES_CONTINUOUS
                 };
                 let _ = SetThreadExecutionState(flags);
+            }
+            // gizlilik modu açıksa oturum varken yerel ekran karartılır
+            if state.privacy_shield.load(Ordering::Relaxed) {
+                if count > 0 {
+                    crate::shield::show();
+                } else {
+                    crate::shield::hide();
+                }
             }
             status.set_text(if count == 0 {
                 crate::l10n::s("Kontrol eden yok")
@@ -127,6 +137,17 @@ pub fn run(state: Arc<HostState>, device_name: String) -> ! {
                 let required = !state.require_approval.load(Ordering::Relaxed);
                 state.require_approval.store(required, Ordering::Relaxed);
                 approval.set_checked(required);
+            } else if event.id == privacy_id {
+                let enabled = !state.privacy_shield.load(Ordering::Relaxed);
+                state.privacy_shield.store(enabled, Ordering::Relaxed);
+                privacy.set_checked(enabled);
+                if enabled {
+                    if state.active_session_count() > 0 {
+                        crate::shield::show();
+                    }
+                } else {
+                    crate::shield::hide();
+                }
             } else if event.id == autostart_id {
                 let enabled = !crate::autostart::is_enabled();
                 crate::autostart::set_enabled(enabled);
