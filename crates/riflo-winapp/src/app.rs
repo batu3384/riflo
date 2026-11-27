@@ -2197,12 +2197,12 @@ impl eframe::App for RifloApp {
                         let pin = pin.trim().to_string();
                         uilog(&format!("video: autopair {pid}"));
                         match crate::client::pair_and_save(Some(&pid), &pin) {
-                            Ok(()) => {
-                                uilog("video: autopair eslesti — baglaniliyor");
-                                self.connect_to(&pid);
-                            }
-                            Err(e) => uilog(&format!("video: autopair HATA {e}")),
+                            Ok(()) => uilog("video: autopair eslesti — baglaniliyor"),
+                            // pair hatasi ölümcül değil — trust kaydı önceki turdan kalma
+                            // olabilir; connect her durumda denenir
+                            Err(e) => uilog(&format!("video: autopair HATA {e} — connect yine de deneniyor")),
                         }
+                        self.connect_to(&pid);
                     } else {
                         uilog(&format!("video: autoconnect dosyasindan {peer}"));
                         self.connect_to(&peer);

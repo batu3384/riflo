@@ -33,7 +33,8 @@ VSOut main(uint vid : SV_VertexID) {
 }
 ";
 
-// BT.709 limited range NV12 → RGB — uzak masaüstü standardı
+// BT.709 FULL range NV12 → RGB — VideoToolbox yuvj420p üretimi full range;
+// limited varsayımı renkleri soluk/kayık gösteriyordu
 const PS_SRC: &str = r"
 Texture2D yTex : register(t0);
 Texture2D uvTex : register(t1);
@@ -43,9 +44,9 @@ float4 main(float4 pos : SV_POSITION, float2 uv : TEXCOORD0) : SV_TARGET {
     float2 uvPair = uvTex.Sample(samp, uv).rg;
     float u = uvPair.x - 0.5;
     float v = uvPair.y - 0.5;
-    float r = y * 1.164 + v * 1.793;
-    float g = y * 1.164 - u * 0.213 - v * 0.533;
-    float b = y * 1.164 + u * 2.112;
+    float r = y + v * 1.5748;
+    float g = y - u * 0.1873 - v * 0.4681;
+    float b = y + u * 1.8556;
     return float4(saturate(float3(r, g, b)), 1.0);
 }
 ";
