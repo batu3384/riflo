@@ -39,6 +39,7 @@ enum Cmd {
     SessionAction(String),
     OpenConnectSheet,
     Input(riflo_protocol::InputMessage),
+    JsLog { level: String, text: String },
 }
 
 fn parse_cmd(body: &str) -> Option<Cmd> {
@@ -60,6 +61,10 @@ fn parse_cmd(body: &str) -> Option<Cmd> {
         }),
         "open_connect_sheet" => Some(Cmd::OpenConnectSheet),
         "input" => parse_input(&v).map(Cmd::Input),
+        "jslog" => Some(Cmd::JsLog {
+            level: v.get("level").and_then(|x| x.as_str()).unwrap_or("info").to_string(),
+            text: v.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+        }),
         other if other.starts_with("session_") => Some(Cmd::SessionAction(other.to_string())),
         _ => None,
     }
@@ -369,6 +374,9 @@ pub fn run() -> ! {
                     if let Some(tx) = &active_input_tx {
                         let _ = tx.send(msg);
                     }
+                }
+                Cmd::JsLog { level, text } => {
+                    uilog(&format!("js[{level}]: {text}"));
                 }
                 Cmd::OpenConnectSheet => {}
             }

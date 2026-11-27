@@ -801,6 +801,19 @@ function platformLabel(p) {
   return '?';
 }
 
+// ---- hata/log forwarding: webview'de devtools yok — rust loguna baglan ----
+window.onerror = (msg, url, line) => {
+  try { if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify({ cmd: 'jslog', level: 'error', text: String(msg) + ' @' + line })); } catch (_) {}
+};
+const _cerr = console.error.bind(console);
+console.error = (...args) => {
+  _cerr(...args);
+  try { if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify({ cmd: 'jslog', level: 'error', text: args.map(String).join(' ') })); } catch (_) {}
+};
+function jslog(text) {
+  try { if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify({ cmd: 'jslog', level: 'info', text: String(text) })); } catch (_) {}
+}
+
 // ---- IPC ----
 function sendCmd(msg) {
   if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify(msg));
@@ -1064,6 +1077,9 @@ const VideoPlayer = {
 
   configure(codec) {
     if (this.decoder && this.codec === codec && this.decoder.state === 'configured') return;
+    // codec degisimi yeni stream — ancak bu cagri zaten bir keyframe karesinden
+    // tetiklendigi icin gate'i burada kapatmak bir sonraki deltayi kilitler;
+    // codec degisimi disindaki ilk configure'da keyframe zaten gelmis demektir
     if (this.decoder && this.decoder.state !== 'closed') {
       try { this.decoder.close(); } catch (_) {}
     }
@@ -1083,9 +1099,10 @@ const VideoPlayer = {
         this.frames++;
         if (this.frames === 1) {
           document.getElementById('session-status').style.display = 'none';
+          jslog('video ilk kare render edildi ' + frame.displayWidth + 'x' + frame.displayHeight);
         }
       },
-      error: e => console.error('decoder', e),
+      error: e => console.error('decoder', e && e.message ? e.message : e),
     });
     this.decoder.configure({
       codec: codecStr,
@@ -1093,6 +1110,7 @@ const VideoPlayer = {
       optimizeForLatency: true,
     });
     this.codec = codec;
+    jslog('video decoder configure codec=' + codec);
   },
 
   async poll() {
@@ -1100,6 +1118,7 @@ const VideoPlayer = {
       try {
         const res = await fetch('http://riflo.localhost/video?since=' + this.lastSeq);
         if (res.status === 200) {
+          if (!this._gotFirst) { this._gotFirst = true; jslog('video protokol ilk kare geldi'); }
           const buf = new Uint8Array(await res.arrayBuffer());
           if (buf.length > 10) {
             const codec = buf[0];
@@ -1108,13 +1127,17 @@ const VideoPlayer = {
             const seq = Number(view.getBigUint64(2, true));
             const payload = buf.subarray(10);
             this.lastSeq = seq;
+            if (!this._keySeen && !keyframe) continue; // decoder ancak keyframe ile acilir
+            if (keyframe) this._keySeen = true;
             this.configure(codec);
             if (this.decoder && this.decoder.state === 'configured') {
+              try {
               this.decoder.decode(new EncodedVideoChunk({
                 type: keyframe ? 'key' : 'delta',
                 timestamp: seq * 33333,
                 data: payload,
               }));
+              } catch (decErr) { console.error('decode-chunk', decErr && decErr.message ? decErr.message : decErr); }
               // decoder queue tasmasin — derinlik yuksekse biraz bekle
               if (this.decoder.decodeQueueSize > 4) {
                 await new Promise(r => setTimeout(r, 8));

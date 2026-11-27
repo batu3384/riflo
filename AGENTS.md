@@ -361,3 +361,17 @@ KALAN — öncelik sıralı:
 3. egui kaldırma — webui default olunca app.rs/eframe drop edilecek
 4. Firewall dialogu: her exe deploy'da hash değiştiği için tekrar çıkıyor — test ortamında manuel "İzin ver" ya da installer+signing (P3-16)
 5. Pixel-perfect polish — headless Chrome karşılaştırma zinciri hazır
+
+## UI otomasyon durumu (2026-11-28 — input injection çalışmıyor)
+
+**Kanıtlı çalışanlar**: mDNS discovery uçtan uca (batuhan Mac mini + riflo-e2e-adv harness nearby'de görünüyor, "5 cihaz · 3 çevrimiçi"), Rust→JS state push, riflo penceresi webui ile render ediyor.
+
+**Input injection sorunu (çözülmedi)**: scheduled task (interactive) ile SetCursorPos+mouse_event/SendInput tıklamaları WebView2'ye ulaşmıyor. SetCursorPos probe self-consistent (500,400→500,400) ama tıklama hiçbir varyantta etki etmiyor (logical+fiziksel koordinat, mouse_event+SendInput). DPI: ekran fiziksel 1920x1080, logical 1536x864 (125%). Capture CopyFromScreen LOGICAL üretir. Koordinatlar esles_crop ile piksel-precise doğrulandı — sorun koordinat değil, click delivery. Muhtemel nedenler: scheduled task input desktop izolasyonu, WebView2 raw-input pipeline'ı.
+
+**Elevated console penceresi**: kullanıcının Administrator PowerShell penceresi x~185-560 y~145-560 arasını kaplıyor, nav item'ları örtüyordu — çözüm: riflo'yu MoveWindow ile x=580'e taşımak (uiclick.ps1'de PrepareRiflo yapıyor). Elevated pencere non-elevated process'ten taşınamaz/kapatılamaz.
+
+**Firewall dialogu**: zombie — kural var (Any profile, Any proto, Allow) ama dialog kapanmıyor, input injection'la da tıklanamıyor. Shell consent surface olabilir. Network akışını ENGELLEMİYOR. Kullanıcı bir kez "İzin ver" tıklamalı.
+
+**Test için kullanıcıya kalan gerçek akış**: (1) firewall "İzin ver" tıkla, (2) riflo-e2e-adv pill'indeki Eşleş'e tıkla → harness PIN'i `/tmp/riflo-test-pin`'de (restart'ta değişir), (3) PIN gir → pair, (4) kart trusted olunca tıkla → connect → video session. Video pipeline (WebCodecs) bu akışla ilk kez doğrulanacak — loglar riflo-ui.log'da, JS console hataları görünmez (webview devtools yok — gerekirse with_devtools(true) eklenmeli).
+
+**Bilinen risk**: HEVC WebCodecs Windows'ta HEVC HW decoder ister — testte çalışmazsa codec negotiation'dan h264 tercihi eklenmeli. wire codec: 1=hevc, 3=h264.
