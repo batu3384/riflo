@@ -6,7 +6,7 @@ use windows::Win32::Media::MediaFoundation::{
     CLSID_MSH264DecoderMFT,
     IMFMediaType, IMFSample, IMFTransform, MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_ALL_SAMPLES_INDEPENDENT, MF_MT_DEFAULT_STRIDE,
     MF_MT_FIXED_SIZE_SAMPLES, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
-    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SAMPLE_SIZE, MF_MT_SUBTYPE,
+    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SAMPLE_SIZE, MF_MT_SUBTYPE, MF_MT_VIDEO_NOMINAL_RANGE,
     MF_VERSION, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video,
     MFStartup, MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG, MFT_OUTPUT_DATA_BUFFER,
     MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_H264_ES,
@@ -248,6 +248,10 @@ impl MftDecoder {
                 let _ = handmade.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1);
                 let _ = handmade.SetUINT32(&MF_MT_SAMPLE_SIZE, width * height * 3 / 2);
                 let _ = handmade.SetUINT32(&MF_MT_DEFAULT_STRIDE, width);
+                // nominal range zorunlu — H264 available type dump'ında bulunan tek
+                // eksik attribute buydu; HEVC store decoder yokluğunda ATTRIBUTENOTFOUND
+                // veriyordu (1 = MFNominalRange_Normal/limited studio)
+                let _ = handmade.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, 1);
                 match transform.SetOutputType(0, &handmade, 0) {
                     Ok(()) => {
                         crate::diag::dlog("decode: handmade output type kabul edildi");

@@ -8,6 +8,35 @@ fn main() {
     let data = std::fs::read(&path).expect("dosya");
     println!("input: {} byte", data.len());
 
+    if codec_arg == "h264attrs" {
+        // H264 decoder'in available output type'i hangi attribute'lari tasiyor —
+        // HEVC handmade type'i birebir ayni setle kurmak icin
+        use windows::Win32::Media::MediaFoundation::*;
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+            let _ = MFStartup(MF_VERSION, MFSTARTUP_FULL);
+            let transform: IMFTransform = windows::Win32::System::Com::CoCreateInstance(
+                &CLSID_MSH264DecoderMFT,
+                None,
+                windows::Win32::System::Com::CLSCTX_INPROC_SERVER,
+            ).expect("clsid");
+            let it = MFCreateMediaType().unwrap();
+            it.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).unwrap();
+            it.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264_ES).unwrap();
+            transform.SetInputType(0, &it, 0).unwrap();
+            if let Ok(ot) = transform.GetOutputAvailableType(0, 0) {
+                let count = ot.GetCount().unwrap_or(0);
+                println!("h264 output available type attrs={count}");
+                for i in 0..count {
+                    let mut guid = windows::core::GUID::default();
+                    if ot.GetItemByIndex(i, &mut guid, None).is_ok() {
+                        println!("  attr {i}: {:?}", guid);
+                    }
+                }
+            }
+        }
+        return;
+    }
     if codec_arg == "replaybig" {
         // devasa baslangic timestamp — production capture_ts_ns/100 benzeri
         let decoder = riflo_host_win::MftDecoder::with_codec_sized(riflo_host_win::DecodeCodec::H264, 640, 480).expect("dec");
