@@ -17,6 +17,38 @@
 - When adding a user-facing string: wrap it AND add the English entry in the same commit.
 - Windows tray uses the same source-key pattern in `crates/riflo-winapp/src/l10n.rs`.
 
+## Windows parity wave (2026-11-27, commit 5dd4b5b)
+
+DONE (all verified with xwin release build, dist/windows/riflo.exe is fresh):
+- Chat both directions: host shows incoming messages in a MessageBox on its own
+  thread; the client reads stdin lines and prints incoming chat (windows-subsystem
+  apps inherit stdin/stdout when launched from a terminal)
+- Remote file browser: host runs file_accept_loop per session (auto-accept into
+  Downloads per the documented trust relaxation); client CLI: `riflo.exe
+  browse/pull/push [path] [peer]`
+- System audio streaming: WasapiLoopbackCapture fan-out to all sessions
+  (the capture API existed but was NEVER WIRED before this wave)
+- Monitor selection: F8 cycles on the client (bounded by monitor_list count),
+  capture loop switches via the active_output atomic; invalid indices revert
+- Display wake: ES_DISPLAY_REQUIRED|ES_SYSTEM_REQUIRED while controlled (tray loop)
+- Privacy shield: click-through black layer + WDA_EXCLUDEFROMCAPTURE — locals see
+  black, the client still sees the real desktop; tray toggle "blank screen while controlled"
+- Cursor position streaming: CursorTracker is now wired — serialized fan-out
+  from one tokio task (never tokio::spawn from a runtime-less std thread — panics)
+
+DEFERRED (architectural work, do not write blind — PC testing comes first):
+- Microphone chain (client mic -> host speakers): riflo-net HostSession has NO
+  inbound datagram demux — HostSession::new takes no audio callback. Requires a
+  host-side audio receive path in riflo-net first, then WASAPI eCapture on the
+  client plus render on the host
+- H264 encoder fallback: encode.rs is HEVC-only; wire codec negotiation and the
+  decoder side must change together — caps bits exist but bitstream tagging must
+  be verified
+- x264 sharp mode (4:4:4): Windows port — CPU cost plus cross-compile toolchain
+- Multi-monitor spanning: DXGI duplication is per-output; merging is large work
+- Cursor BITMAP (shape) sync: position streams now; shapes need GetIconInfo bitmaps
+- Device list/management UI: still tray + QR window only, no windowed management UI
+
 ## Verification commands
 
 - iOS end-to-end XCUITest:
