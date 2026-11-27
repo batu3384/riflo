@@ -2189,9 +2189,24 @@ impl eframe::App for RifloApp {
                     .unwrap_or_default();
                 if let Ok(peer) = std::fs::read_to_string(&path) {
                     let peer = peer.trim().to_string();
-                    uilog(&format!("video: autoconnect dosyasindan {peer}"));
                     let _ = std::fs::remove_file(&path);
-                    self.connect_to(&peer);
+                    // "peerid|pin" formati — once eslestir sonra baglan (harness restart
+                    // sonrasi yeni kimlikler icin); duz "peerid" dogrudan baglanir
+                    if let Some((pid, pin)) = peer.split_once('|') {
+                        let pid = pid.trim().to_string();
+                        let pin = pin.trim().to_string();
+                        uilog(&format!("video: autopair {pid}"));
+                        match crate::client::pair_and_save(Some(&pid), &pin) {
+                            Ok(()) => {
+                                uilog("video: autopair eslesti — baglaniliyor");
+                                self.connect_to(&pid);
+                            }
+                            Err(e) => uilog(&format!("video: autopair HATA {e}")),
+                        }
+                    } else {
+                        uilog(&format!("video: autoconnect dosyasindan {peer}"));
+                        self.connect_to(&peer);
+                    }
                 }
             }
         }

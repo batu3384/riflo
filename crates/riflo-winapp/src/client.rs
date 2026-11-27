@@ -211,16 +211,61 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
 
     // decode + render kanalı: kapasite 1, doluysa eski kare düşer (en yeni öncelikli)
     let (frame_tx, frame_rx) = std_mpsc::sync_channel::<Decoded>(1);
-    let frame_tx = Mutex::new(frame_tx);
-    let frame_cb: riflo_net::FrameCallback = {
-        // decoder ilk karede tembel kurulur — frame size attribute zorunlu
-        let mut decoder: Option<SendDecoder> = None;
-        // akış codec'i host caps seçimine bağlı — Mac host H264'e düşebilir;
-        // decoder her zaman HEVC varsayarsa bitstream çözülemez (ekran donar)
-        let mut active_wire_codec = 1u8;
-        let frame_tx = frame_tx;
-        Box::new(move |meta, bytes| {
+    // decoder tek dedicated thread'de yaşar — tokio multi-thread runtime'da task'lar
+    // thread'ler arasında göçer ve COM apartment affinity bozulur; bozulunca decoder
+    // input'u yutup hiç output üretmiyordu (izole replay tek thread'de kusursuz çalışıyor)
+    let (wire_tx, wire_rx) = std_mpsc::sync_channel::<(u8, bool, i64, Vec<u8>)>(8);
+    {
+        let frame_tx = Mutex::new(frame_tx);
+        std::thread::spawn(move || {
             use riflo_host_win::DecodeCodec;
+            let mut decoder: Option<SendDecoder> = None;
+            let mut active_wire_codec = 1u8;
+            while let Ok((wire, _key, ts_hns, bytes)) = wire_rx.recv() {
+                let need_create = match (&decoder, DecodeCodec::from_wire(wire)) {
+                    (None, _) => true,
+                    (Some(_), Some(_)) => wire != active_wire_codec,
+                    _ => false,
+                };
+                if need_create {
+                    decoder = DecodeCodec::from_wire(wire)
+                        .and_then(|c| MftDecoder::with_codec_sized(c, 640, 480).ok())
+                        .map(SendDecoder);
+                    if decoder.is_some() {
+                        crate::app::uilog(&format!("video: decoder olustu wire={wire} (dedicated thread)"));
+                    }
+                    active_wire_codec = wire;
+                }
+                let Some(dec) = decoder.as_mut().map(|d| &mut d.0) else { continue };
+                match dec.decode(&bytes, ts_hns) {
+                    Ok(frames) => {
+                        static OK_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                        let n = OK_COUNT.fetch_add(frames.len() as u32, std::sync::atomic::Ordering::Relaxed);
+                        if !frames.is_empty() && n < 4 {
+                            crate::app::uilog(&format!("video: decoder thread output {}x{}", frames[0].width, frames[0].height));
+                        }
+                        for frame in frames {
+                            if let Ok(guard) = frame_tx.lock() {
+                                let _ = guard.try_send(Decoded {
+                                    nv12: frame.nv12,
+                                    width: frame.width,
+                                    height: frame.height,
+                                });
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        static DEC_ERR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                        if DEC_ERR.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+                            crate::app::uilog(&format!("video: decode hatasi: {err}"));
+                        }
+                    }
+                }
+            }
+        });
+    }
+    let frame_cb: riflo_net::FrameCallback = {
+        Box::new(move |meta, bytes| {
             use riflo_protocol::Codec;
             static CB_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let cbn = CB_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -230,65 +275,21 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
             if meta.keyframe && cbn < 40 {
                 let hex: String = bytes.iter().take(24).map(|b| format!("{b:02x}")).collect();
                 crate::app::uilog(&format!("video: keyframe ilk24: {hex}"));
+                if let Ok(dir) = std::env::var("LOCALAPPDATA") {
+                    let _ = std::fs::write(format!("{dir}\\kf-raw.bin"), bytes);
+                    let annexb = riflo_host_win::wire::length_prefixed_to_annexb(bytes);
+                    let _ = std::fs::write(format!("{dir}\\kf-annexb.bin"), &annexb);
+                    crate::app::uilog(&format!("video: keyframe dosyaya yazildi raw={} annexb={}", bytes.len(), annexb.len()));
+                }
             }
             let wire = match meta.codec {
                 Codec::Hevc => 1u8,
                 Codec::H264 => 3u8,
-                _ => active_wire_codec,
+                _ => 1u8,
             };
-            let need_create = match (&decoder, DecodeCodec::from_wire(wire)) {
-                (None, _) => true,
-                (Some(_), Some(_)) => wire != active_wire_codec,
-                _ => false,
-            };
-            if need_create {
-                if let Some(codec) = DecodeCodec::from_wire(wire) {
-                    // frame size zorunlu — bitstream'deki gerçek boyut stream-change ile devralınır;
-                    // doğru bilinmeyen başlangıç için yaygın masaüstü çözünürlüğü yeterli
-                    decoder = riflo_host_win::MftDecoder::with_codec_sized(codec, 1920, 1080)
-                        .map_err(|err| {
-                            crate::app::uilog(&format!("video: decoder olusturma HATA: {err}"));
-                            err
-                        })
-                        .ok()
-                        .map(SendDecoder);
-                    if decoder.is_some() {
-                        crate::app::uilog(&format!("video: decoder olustu wire={wire}"));
-                    }
-                    active_wire_codec = wire;
-                }
-            }
-            let Some(decoder) = decoder.as_mut().map(|d| &mut d.0) else {
-                static NO_DECODER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                if NO_DECODER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 2 {
-                    crate::app::uilog("video: decoder YOK — MftDecoder olusturulamadi");
-                }
-                return;
-            };
-            let frames = match decoder.decode(bytes, meta.capture_ts_ns as i64) {
-                Ok(frames) => frames,
-                Err(err) => {
-                    static DEC_ERR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-                    if DEC_ERR.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
-                        crate::app::uilog(&format!("video: decode hatasi: {err}"));
-                    }
-                    return;
-                }
-            };
-            if cbn < 3 {
-                crate::app::uilog(&format!("video: decode ok — {} frame cikti", frames.len()));
-            }
-            for frame in frames {
-                if let Ok(guard) = frame_tx.lock() {
-                    // kanal doluysa beklemeden at — gerçek zamanlı akışta yeniden
-                    // yakalamak beklemekten iyidir
-                    let _ = guard.try_send(Decoded {
-                        nv12: frame.nv12,
-                        width: frame.width,
-                        height: frame.height,
-                    });
-                }
-            }
+            // decode dedicated thread'de — burada yalnızca kanala yazılır;
+            // kanal doluysa düşür (gerçek zamanlı akışta backlog biriktirme)
+            let _ = wire_tx.try_send((wire, meta.keyframe, meta.capture_ts_ns as i64 / 100, bytes.to_vec()));
         })
     };
 
@@ -559,6 +560,14 @@ unsafe extern "system" fn wndproc(
     lparam: LPARAM,
 ) -> LRESULT {
     unsafe {
+        // WM_NCCREATE null kontrolünden ÖNCE işlenmeli — ilk mesajda userdata henüz
+        // null'dır; önce kontrol edersek state hiç bağlanamaz ve tüm mesajlar
+        // DefWindowProc'a düşer (pencere siyah kalıyordu — render zincirinin kök bug'ı)
+        if msg == WM_NCCREATE {
+            let create = lparam.0 as *const CREATESTRUCTW;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, (*create).lpCreateParams as isize);
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
         let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowState;
         if state_ptr.is_null() {
             return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -566,12 +575,12 @@ unsafe extern "system" fn wndproc(
         let state = &*state_ptr;
 
         match msg {
-            WM_NCCREATE => {
-                let create = lparam.0 as *const CREATESTRUCTW;
-                SetWindowLongPtrW(hwnd, GWLP_USERDATA, (*create).lpCreateParams as isize);
-                return DefWindowProcW(hwnd, msg, wparam, lparam);
-            }
             WM_PAINT | WM_TIMER => {
+                static MSG_PROBE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                let pn = MSG_PROBE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if pn < 4 {
+                    crate::app::uilog(&format!("video: wndproc paint/timer #{pn}"));
+                }
                 // bekleyen en yeni kareyi çiz — timer yoksa paint'te de dene
                 let mut latest = None;
                 while let Ok(frame) = state.frame_rx.try_recv() {

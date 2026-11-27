@@ -3,11 +3,14 @@
 //! Çıktı: NV12 CPU buffer + boyutlar.
 
 use windows::Win32::Media::MediaFoundation::{
-    IMFMediaType, IMFSample, IMFTransform, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
+    CLSID_MSH264DecoderMFT,
+    IMFMediaType, IMFSample, IMFTransform, MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_ALL_SAMPLES_INDEPENDENT, MF_MT_DEFAULT_STRIDE,
+    MF_MT_FIXED_SIZE_SAMPLES, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SAMPLE_SIZE, MF_MT_SUBTYPE,
     MF_VERSION, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video,
     MFStartup, MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG, MFT_OUTPUT_DATA_BUFFER,
-    MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_HEVC,
-    MFVideoFormat_NV12,
+    MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_H264_ES,
+    MFVideoFormat_HEVC, MFVideoFormat_HEVC_ES, MFVideoFormat_NV12,
 };
 
 use crate::wire::length_prefixed_to_annexb;
@@ -64,6 +67,14 @@ pub struct DecodedFrame {
 pub struct MftDecoder {
     transform: IMFTransform,
     output_sample: IMFSample,
+    sample_size: std::sync::atomic::AtomicU32,
+}
+
+impl MftDecoder {
+    /// teşhis/test erişimi — stream info sorgulamak için
+    pub fn transform_for_test(&self) -> &IMFTransform {
+        &self.transform
+    }
 }
 
 
@@ -82,12 +93,36 @@ impl MftDecoder {
     /// input/output media type'ta MF_MT_FRAME_SIZE olmadan SetOutputType'ta
     /// MF_E_ATTRIBUTENOTFOUND döndürüyor.
     pub fn with_codec_sized(codec: DecodeCodec, width: u32, height: u32) -> Result<Self> {
+        // H264: software inbox decoder doğrudan — mfttest ile decode'u kanıtlı tek yol
+        if codec == DecodeCodec::H264 {
+            unsafe {
+                // CoCreateInstance COM init ister — thread'de yoksa sessizce basarisiz
+                // olup enum fallback'e dusuyordu (hardware decoder farkli davraniyor)
+                let _ = windows::Win32::System::Com::CoInitializeEx(
+                    None,
+                    windows::Win32::System::Com::COINIT_MULTITHREADED,
+                );
+                if let Ok(transform) =
+                    windows::Win32::System::Com::CoCreateInstance(
+                        &CLSID_MSH264DecoderMFT,
+                        None,
+                        windows::Win32::System::Com::CLSCTX_INPROC_SERVER,
+                    )
+                {
+                    crate::diag::dlog("decode: h264 direct clsid aktivasyonu");
+                    match Self::configure(transform, MFVideoFormat_H264_ES, width, height) {
+                        Ok(this) => return Ok(this),
+                        Err(e) => crate::diag::dlog(&format!("decode: h264 direct setup basarisiz ({e}) — enum fallback")),
+                    }
+                }
+            }
+        }
         unsafe {
             crate::audio::com_init()?;
             MFStartup(MF_VERSION, 0).map_err(|err| HostError::DeviceCreation(err.message()))?;
             let input_subtype = match codec {
-                DecodeCodec::Hevc => MFVideoFormat_HEVC,
-                DecodeCodec::H264 => MFVideoFormat_H264,
+                DecodeCodec::Hevc => MFVideoFormat_HEVC_ES,
+                DecodeCodec::H264 => MFVideoFormat_H264_ES,
             };
             let input_info = MFT_REGISTER_TYPE_INFO {
                 guidMajorType: MFMediaType_Video,
@@ -156,30 +191,98 @@ impl MftDecoder {
             let transform: IMFTransform = activate
                 .ActivateObject()
                 .map_err(|err| HostError::DeviceCreation(format!("ActivateObject: {} ({:#x})", err.message(), err.code().0 as u32)))?;
+            Self::configure(transform, input_subtype, width, height)
+        }
+    }
+
+    /// Transform'u input/output type ve streaming mesajlarıyla kurar.
+    unsafe fn configure(
+        transform: IMFTransform,
+        input_subtype: windows::core::GUID,
+        width: u32,
+        height: u32,
+    ) -> Result<Self> {
+        unsafe {
             let input_type = make_decode_type(input_subtype)?;
-            if width > 0 && height > 0 {
+            // input type: ES akışında minimal yeterli ama store HEVC decoder
+            // SetOutputType validasyonunda input'un frame size'ini okuyor — boyut
+            // biliniyorsa ekle (bilinmiyorsa eklenmez, output handmade type zaten
+            // boyut gerektirdiği için bu yol yalnızca sized varyantta işler)
+            if width > 0 && height > 0 && input_subtype == MFVideoFormat_HEVC_ES {
+                // HEVC store decoder output type validasyonunda input frame size okur;
+                // H264 inbox decoder ES akisinda minimal type ile kanitli calisiyor —
+                // ekstra oznitelikler stream kabulunu bozabiliyor
                 let packed = ((width as u64) << 32) | height as u64;
-                input_type
-                    .SetUINT64(&MF_MT_FRAME_SIZE, packed)
-                    .map_err(|err| HostError::DeviceCreation(format!("input frame size: {}", err.message())))?;
+                let _ = input_type.SetUINT64(&MF_MT_FRAME_SIZE, packed);
+                let rate = (60_u64 << 32) | 1;
+                let _ = input_type.SetUINT64(&MF_MT_FRAME_RATE, rate);
+                let _ = input_type.SetUINT32(&MF_MT_INTERLACE_MODE, 2);
+                let par = (1_u64 << 32) | 1;
+                let _ = input_type.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, par);
             }
             transform
                 .SetInputType(0, &input_type, 0)
                 .map_err(|err| HostError::DeviceCreation(format!("SetInputType: {} ({:#x})", err.message(), err.code().0 as u32)))?;
-            // kanonik MFT pattern: output type başta SET EDİLMEZ — decoder ilk
-            // ProcessOutput'ta stream-change döndürür, o noktada GetOutputAvailableType
-            // gerçek çözünürlüklü tipi verir. Baştan dummy boyutla set etmek store HEVC
-            // decoder'ı sonsuz stream-change döngüsüne sokuyordu.
+            // output type: decoder'ın önerdiği ilk tip denenir — H264 inbox kabul eder;
+            // HEVC store decoder boyut bilinmeden reddeder (ATTRIBUTENOTFOUND), o durumda
+            // output type'sız devam edilir — ilk stream change'de gerçek boyutla kurulur
+            // output type stratejisi: önce decoder'ın önerisi, reddederse gerçek
+            // boyutlu handmade NV12 — store HEVC decoder frame size OLMADAN hiçbir
+            // output type'ı kabul etmiyor, output type OLMADAN da input işlemiyor
+            let mut output_set = false;
+            if let Ok(output_type) = transform.GetOutputAvailableType(0, 0) {
+                output_set = transform.SetOutputType(0, &output_type, 0).is_ok();
+            }
+            if !output_set && width > 0 && height > 0 {
+                let handmade = make_decode_type(MFVideoFormat_NV12)?;
+                let packed = ((width as u64) << 32) | height as u64;
+                handmade
+                    .SetUINT64(&MF_MT_FRAME_SIZE, packed)
+                    .map_err(|err| HostError::DeviceCreation(format!("output frame size: {}", err.message())))?;
+                let rate = (60_u64 << 32) | 1;
+                let _ = handmade.SetUINT64(&MF_MT_FRAME_RATE, rate);
+                let _ = handmade.SetUINT32(&MF_MT_INTERLACE_MODE, 2);
+                let par = (1_u64 << 32) | 1;
+                let _ = handmade.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, par);
+                let _ = handmade.SetUINT32(&MF_MT_FIXED_SIZE_SAMPLES, 1);
+                let _ = handmade.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1);
+                let _ = handmade.SetUINT32(&MF_MT_SAMPLE_SIZE, width * height * 3 / 2);
+                let _ = handmade.SetUINT32(&MF_MT_DEFAULT_STRIDE, width);
+                match transform.SetOutputType(0, &handmade, 0) {
+                    Ok(()) => {
+                        crate::diag::dlog("decode: handmade output type kabul edildi");
+                        output_set = true;
+                    }
+                    Err(err) => {
+                        crate::diag::dlog(&format!("decode: handmade output HATA {:#x}", err.code().0 as u32));
+                    }
+                }
+            }
+            let _ = output_set;
+            // output sample buffersız başlar — stream change'de MF_MT_SAMPLE_SIZE
+            // okunup tam boyutlu buffer eklenir (kanıtlı kalıp; büyük buffer bile
+            // decoder'ın çıktı üretmesini engelleyebiliyor)
             let output_sample =
                 MFCreateSample().map_err(|err| HostError::DeviceCreation(err.message()))?;
-            let buffer = MFCreateMemoryBuffer(DECODE_OUTPUT_BUFFER_SIZE)
-                .map_err(|err| HostError::DeviceCreation(err.message()))?;
-            output_sample
-                .AddBuffer(&buffer)
-                .map_err(|err| HostError::DeviceCreation(err.message()))?;
+
+            // async mi? — store donanım/yazılım decoder'ları async olabilir; async MFT'ler
+            // event modeli ister ama START_OF_STREAM sonrası polling çoğunda çalışır
+            use windows::Win32::Media::MediaFoundation::{
+                MF_TRANSFORM_ASYNC, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+                MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+            };
+            if let Ok(attrs) = transform.GetAttributes() {
+                let async_flag = attrs.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0);
+                crate::diag::dlog(&format!("decode: transform async={async_flag}"));
+            }
+            // kanonik streaming başlatma — sync MFT'ler yok sayar, async için zorunlu
+            let _ = transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+            let _ = transform.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+
             Ok(Self {
                 transform,
                 output_sample,
+                sample_size: std::sync::atomic::AtomicU32::new(0),
             })
         }
     }
@@ -215,6 +318,9 @@ impl MftDecoder {
             input_sample
                 .SetSampleTime(timestamp_hns)
                 .map_err(|err| HostError::TextureCopy(err.message()))?;
+            // kanıtlı kalıp (MfEsDecode): duration ZORUNLU — yoksa decoder AU
+            // sınırlarını bilemeyip input'u yutar, sonsuz NEED_MORE_INPUT
+            let _ = input_sample.SetSampleDuration(1);
             // decoder input'i kabul etmeyebilir (MF_E_NOTACCEPTING) — drain sonrası retry
             let input_result = self.transform.ProcessInput(0, &input_sample, 0);
             if input_result.is_err() {
@@ -224,6 +330,9 @@ impl MftDecoder {
                     .map_err(|err| HostError::AcquireFailed(err.message()))?;
                 return Ok(drained);
             }
+            // drain her frame'de GONDERILMEZ — decoder keyframe sonrasi referanslari
+            // kaybeder ve P-frame'ler cozulemez (yalnizca keyframe output veriyordu).
+            // stream sonunda bir kez gonderilir; burada yalnizca output toplanir
             self.drain_output(timestamp_hns)
         }
     }
@@ -237,6 +346,20 @@ impl MftDecoder {
                     Ok(candidate) => {
                         if let Ok(subtype) = candidate.GetGUID(&MF_MT_SUBTYPE) {
                             if subtype == MFVideoFormat_NV12 {
+                                // sample size'i oku ve HEMEN dogru boyutlu buffer tak —
+                                // kanitli kalip (MfEsDecode): stream change sonrasi ilk
+                                // ProcessOutput'a buffer hazir girer; buffersiz sample'da
+                                // decoder output uretmiyor (E_FAIL / NEED_MORE_INPUT)
+                                let mut sz = candidate.GetUINT32(&MF_MT_SAMPLE_SIZE).unwrap_or(0);
+                                if sz == 0 {
+                                    sz = DECODE_OUTPUT_BUFFER_SIZE;
+                                }
+                                self.sample_size
+                                    .store(sz, std::sync::atomic::Ordering::Relaxed);
+                                let _ = self.output_sample.RemoveAllBuffers();
+                                if let Ok(buf) = MFCreateMemoryBuffer(sz) {
+                                    let _ = self.output_sample.AddBuffer(&buf);
+                                }
                                 return self
                                     .transform
                                     .SetOutputType(0, &candidate, 0)
@@ -271,13 +394,11 @@ impl MftDecoder {
                     // MF_E_TRANSFORM_STREAM_CHANGE (0xC00D36B5): decoder gerçek boyutları
                     // bitstream'den öğrendi — output type'ı yenile ve drain'e devam et.
                     // Bu olmazsa boyut uyuşmazlığında decoder hiç kare üretmez.
-                    const MF_E_TRANSFORM_STREAM_CHANGE: i32 = 0xC00D36B5_u32 as i32;
-                    // TYPE_NOT_SET (0xc00d36b1): store HEVC decoder stream change'i
-                    // klasik kod yerine output type'i geçersizleştirerek bildiriyor —
-                    // ikisi de aynı yenileme yoluna girer
-                    const MF_E_TRANSFORM_TYPE_NOT_SET: i32 = 0xC00D36B1_u32 as i32;
-                    if err.code().0 == MF_E_TRANSFORM_STREAM_CHANGE
-                        || err.code().0 == MF_E_TRANSFORM_TYPE_NOT_SET
+                    // windows crate sabiti: MF_E_TRANSFORM_STREAM_CHANGE = 0xC00D6D61
+                    // (0xC00D36B5 yanlış — o kod başka bir hata; stream change hiç
+                    // yakalanamıyordu, decoder sonsuz NEED_MORE_INPUT'ta kalıyordu)
+                    if err.code() == MF_E_TRANSFORM_STREAM_CHANGE
+                        || err.code().0 == 0xC00D36B1_u32 as i32
                     {
                         match self.refresh_output_type() {
                             Ok(()) => {
@@ -317,9 +438,13 @@ impl MftDecoder {
                         timestamp_hns,
                     });
                 }
-                // bir sonraki drain için buffer'ı sıfırla
+                // bir sonraki drain için buffer'ı sıfırla — bilinen son sample size ile
                 let _ = self.output_sample.RemoveAllBuffers();
-                let fresh = MFCreateMemoryBuffer(DECODE_OUTPUT_BUFFER_SIZE)
+                let size = self
+                    .sample_size
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                    .max(DECODE_OUTPUT_BUFFER_SIZE);
+                let fresh = MFCreateMemoryBuffer(size)
                     .map_err(|err| HostError::DeviceCreation(err.message()))?;
                 self.output_sample
                     .AddBuffer(&fresh)

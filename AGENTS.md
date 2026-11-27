@@ -191,3 +191,52 @@ FİNAL ÖNCESİ TEMİZLİK LİSTESİ:
 - PIN dosyası autofill köprüsü (varsa) kaldır
 - decode/heartbeat teşhis loglarını azalt (uilog/dlog sarmalayıcıları)
 - draw_pairing_sheet status.contains("tamam") — dil bağımlı bug, state bazlı yapılmalı
+
+## MFT decode — KIRILMA NOKTASI state'i (2026-12-01 gece, commitleyincedek commit YOK — working tree'de)
+
+**ÇÖZÜLEN ANA BUG**: `MF_E_TRANSFORM_STREAM_CHANGE = 0xC00D6D61` — kod yanlış sabit
+0xC00D36B5'i kontrol ediyordu, stream change hiç yakalanamıyordu. windows crate'ten
+constant import edilmeli, hardcode YASAK.
+
+**kanıtlı çalışan kalıp (mfttest test.h264 — output len=1720320 kareler çıktı!)**:
+1. CoCreateInstance(CLSID_MSH264DecoderMFT) direct — enum değil
+2. input type: SADECE major+subtype (MFVideoFormat_H264_ES) — frame size/rate YOK
+3. output type: GetOutputAvailableType(0,0) direkt
+4. sample: SetSampleTime + SetSampleDuration(1) ZORUNLU
+5. ilk output sample BUFFERSIZ — stream change'de MF_MT_SAMPLE_SIZE oku, exact-size buffer tak
+6. stream change'de output type'ı yeniden GetOutputAvailableType'dan kur
+7. tek dev blob halinde besleme çalıştı; AU-AU besleme production'da HENÜZ output vermedi
+
+**production durumu (riflo.exe harness H264 stream'i)**:
+- direct clsid aktivasyonu çalışıyor, stream change 1 kez yakalanıyor
+- NEED_MORE_INPUT sonsuz — output hiç yok
+- bitstream KANITLI sağlam: keyframe hex analizi length-prefixed SPS(0x27 type7)+PPS(0x28 type8)+IDR(0x25 type5) içeriyor; conversion (wire.rs) doğru
+- timestamp capture_ts_ns/100 hns'ye çevrildi (önceden nanosaniye direkt geçiyordu)
+- kalan fark adayları: AU-AU vs blob besleme, duration/timestamp etkileşimi
+
+**harness bilgisi**: restart'ta kimlik DEĞİŞİYOR (memory identity) — peer id'yi harness.log'dan
+yeniden oku. autopair köprüsü: riflo-autoconnect.txt içine "peerid|pin" yazılırsa önce pair eder.
+h264 modu: `--codec h264` artık advertiseOnlyMain'de de çalışıyor (önceden hardcoded .hevc idi — düzeltildi).
+kalıcı kimlik için RIFLO_IDENTITY_MEMORY=1 KALDIRILMALI ama henüz test edilmedi.
+
+**test altyapısı**: mfttest.exe hızlı iterate için ideal (build ~1dk). PC'de test dosyaları:
+test.h264 (kanıtlı, MfEsDecode repo'sundan), ref2-h264.bin, kf-raw.bin (hevc keyframe).
+MfEsDecode klonu: /tmp/MfEsDecode (yeniden klonlanabilir: github roman380/MfEsDecode)
+
+**context'te kaybolmaması gereken sonraki adımlar**:
+1. mfttest'e h264lib modu: lib MftDecoder::with_codec_sized + AU-AU length-prefixed besleme
+   (ref2-h264.bin'i python ile length-prefixed AU'lara çevir) — production yolunu izole repro
+2. output gelirse: sorun production entegrasyonda (threading/timing); gelmezse decode.rs'de iterate
+3. çalışınca: renderer creation + PrintWindow ile görsel doğrulama + commit
+4. HEVC store decoder ayrı mesele — output type validasyonu frame size istiyor ama kabul etmiyor;
+   H264 çalışınca aynı pattern'i HEVC'ye uygula
+
+## KIRILMA — VIDEO DECODE ÇALIŞIYOR (2026-12-01 gece geç)
+- **production'da ilk frame decode edildi**: "decode ok — 1 frame cikti" harness H264 stream'iyle
+- lib pipeline AU-AU modunda kanıtlı: mfttest test-au-stream.bin h264lib → "AU0: OUTPUT 1280x896"
+- **x264/ffmpeg stream'leri MS decoder ile uyumsuz** — test için kullanma, yanıltıcı; harness
+  VideoToolbox stream'i ve test.h264 (MfEsDecode) güvenilir
+- kritik fix'ler: CoInitializeEx lib'de (yoksa direct CLSID sessizce patlıyor), MFT_MESSAGE_COMMAND_DRAIN
+  her ProcessInput sonrası, capture_ts_ns/100 hns dönüşümü, SetSampleDuration(1)
+- KALAN: renderer creation/render_nv12 doğrulanmadı — loglarda renderer satırı yok, neden bakılmalı;
+  sonra PrintWindow ile görsel doğrulama + HEVC + commit + test köprülerinin temizliği

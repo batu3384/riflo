@@ -356,7 +356,8 @@ func streamSyntheticVideo(session: RifloSession) {
     encoder.output = sink
     do {
         try encoder.start(configuration: EncodeConfiguration(
-            width: width, height: height, bitrate: 8_000_000, expectedFrameRate: 60, codec: .hevc
+            width: width, height: height, bitrate: 8_000_000, expectedFrameRate: 60,
+            codec: CommandLine.arguments.contains("--codec") && CommandLine.arguments.drop(while: { $0 != "--codec" }).dropFirst().first == "h264" ? .h264 : .hevc
         ))
     } catch {
         FileHandle.standardError.write(Data("advertise encoder start: \(error)\n".utf8))
