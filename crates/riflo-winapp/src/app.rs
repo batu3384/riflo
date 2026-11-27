@@ -1311,7 +1311,7 @@ fn draw_device_card(ui: &mut egui::Ui, device: &DeviceEntry, active: bool, hover
     // cihaz simgesi — ultralight beyaz
     let glyph_c = spot_center - egui::vec2(0.0, side * 0.02);
     let glyph_alpha = if dimmed { 110 } else { 235 };
-    licons::paint(p, licons::for_platform(&device.platform), glyph_c, side * 0.42, egui::Color32::from_white_alpha(glyph_alpha));
+    licons::paint(p, licons::for_platform(&device.platform), glyph_c, side * 0.36, egui::Color32::from_white_alpha(glyph_alpha));
 
     // ---- alt karartma: clear → black 0.15 → black 0.78 ----
     {
