@@ -67,21 +67,33 @@ fn lerp_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     let load = |path: &str| std::fs::read(path).ok().map(egui::FontData::from_owned);
+    let mut have_regular = false;
+    let mut have_bold = false;
     if let Some(data) = load(r"C:\Windows\Fonts\segoeui.ttf") {
         fonts.font_data.insert("segoe".into(), Arc::new(data));
+        have_regular = true;
     }
     if let Some(data) = load(r"C:\Windows\Fonts\segoeuib.ttf") {
         fonts.font_data.insert("segoe-bold".into(), Arc::new(data));
+        have_bold = true;
     }
-    if fonts.font_data.contains_key("segoe") {
-        fonts.families.insert(egui::FontFamily::Proportional, vec!["segoe".into()]);
-        fonts.families.insert(egui::FontFamily::Name("bold".into()), vec![
-            "segoe-bold".into(), "segoe".into(),
-        ]);
-    } else {
-        fonts.families.insert(egui::FontFamily::Name("bold".into()),
-            fonts.families[&egui::FontFamily::Proportional].clone());
+    // fallback zinciri — eksik font asla panic üretmemeli:
+    // her ailenin sonuna egui default fontları eklenir
+    let defaults = fonts.families[&egui::FontFamily::Proportional].clone();
+    if have_regular {
+        let mut chain = vec!["segoe".to_string()];
+        chain.extend(defaults.iter().cloned());
+        fonts.families.insert(egui::FontFamily::Proportional, chain);
     }
+    let mut bold_chain: Vec<String> = Vec::new();
+    if have_bold {
+        bold_chain.push("segoe-bold".into());
+    }
+    if have_regular {
+        bold_chain.push("segoe".into());
+    }
+    bold_chain.extend(defaults);
+    fonts.families.insert(egui::FontFamily::Name("bold".into()), bold_chain);
     ctx.set_fonts(fonts);
 }
 
@@ -104,7 +116,7 @@ mod icon {
         p.rect_stroke(rect, r * 0.18, stroke(color, w), egui::StrokeKind::Inside);
         // ayak
         let base_y = rect.max.y;
-        p.line_segment([c - egui::vec2(0.0, -base_y), egui::pos2(c.x, base_y + r * 0.3)], stroke(color, w));
+        p.line_segment([egui::pos2(c.x, base_y), egui::pos2(c.x, base_y + r * 0.3)], stroke(color, w));
         p.line_segment([
             egui::pos2(c.x - r * 0.42, base_y + r * 0.46),
             egui::pos2(c.x + r * 0.42, base_y + r * 0.46),
@@ -704,7 +716,9 @@ impl RifloApp {
     // ---------- cihazlar sayfası ----------
 
     fn draw_devices_page(&mut self, ui: &mut egui::Ui) {
-        let width = ui.available_width().min(1400.0);
+        // merkez panel genisligi — screen_rect sidebar icermez seklinde degil,
+        // sidebar paneli ayri oldugundan ekran genisliginden dusulur
+        let width = ui.max_rect().width().min(1400.0);
         let mut open_target: Option<String> = None;
         let mut connect_by_id = false;
 
@@ -713,7 +727,6 @@ impl RifloApp {
             ui.horizontal(|ui| {
                 ui.add_space(34.0);
                 ui.vertical(|ui| {
-                    ui.set_max_width(width - 68.0);
                     // başlık — Cihazlarınız 40 bold rounded
                     ui.label(egui::RichText::new(s("Cihazlarınız")).font(bold(34.0)).color(egui::Color32::WHITE));
                     ui.add_space(2.0);
@@ -733,7 +746,7 @@ impl RifloApp {
                     ui.add_space(18.0);
 
                     // Başka ağdaki cihaza bağlan — giriş kartı
-                    let card_w = width - 68.0;
+                    let card_w = ui.available_width();
                     let (rect, response) = ui.allocate_exact_size(egui::vec2(card_w, 64.0), egui::Sense::click());
                     paint_glass(ui.painter(), rect, 20.0, response.hovered());
                     let p = ui.painter();
@@ -767,14 +780,23 @@ impl RifloApp {
                             ui.label(egui::RichText::new(s("Eşleşmek için dokunun")).font(text(13.0)).color(secondary()));
                         });
                         ui.add_space(6.0);
-                        ui.horizontal_wrapped(|ui| {
-                            for device in &nearby {
-                                if draw_nearby_pill(ui, device) {
-                                    open_target = Some(device.peer_id.clone());
+                        let pill_w = 250.0f32;
+                        let avail = ui.available_width();
+                        let cols = ((avail + 14.0) / (pill_w + 14.0)).floor().max(1.0) as usize;
+                        egui::Grid::new(egui::Id::new("nearby_grid"))
+                            .num_columns(cols)
+                            .spacing([6.0, 8.0])
+                            .show(ui, |ui| {
+                                for (idx, device) in nearby.iter().enumerate() {
+                                    if draw_nearby_pill(ui, device) {
+                                        open_target = Some(device.peer_id.clone());
+                                    }
+                                    if (idx + 1) % cols == 0 {
+                                        ui.end_row();
+                                    }
                                 }
-                            }
-                        });
-                        ui.add_space(18.0);
+                            });
+                        ui.add_space(12.0);
                     }
 
                     // kayıtlı cihazlar — kart grid'i
@@ -784,7 +806,7 @@ impl RifloApp {
                     if !paired.is_empty() {
                         ui.label(egui::RichText::new(s("Kayıtlı cihazlar")).font(bold(17.0)).color(egui::Color32::WHITE));
                         ui.add_space(8.0);
-                        let avail = width - 68.0;
+                        let avail = ui.available_width();
                         let card_w = 270.0f32;
                         let cols = ((avail + 22.0) / (card_w + 22.0)).floor().max(1.0) as usize;
                         let actual_w = ((avail - (cols as f32 - 1.0) * 22.0) / cols as f32).min(380.0);
@@ -1857,11 +1879,9 @@ impl eframe::App for RifloApp {
         // arka plan — tam pencere mesh gradyan
         let time = self.start_time.elapsed().as_secs_f32();
         let screen = ctx.screen_rect();
-        egui::Area::new(egui::Id::new("ambient"))
-            .order(egui::Order::Background)
-            .show(ctx, |ui| {
-                paint_ambient(ui.painter(), screen, time);
-            });
+        // egui'de Area'lar panellerin ÜSTÜNE boyanir — mesh background layer'a
+        // dogrudan cizilir ki panel icerikleri onun uzerine gelsin
+        paint_ambient(&ctx.layer_painter(egui::LayerId::background()), screen, time);
         // yavaş drift için düşük tempolu repaint — 4fps yeterli
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
 
@@ -1921,6 +1941,10 @@ pub fn run() {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 720.0])
             .with_min_inner_size([860.0, 560.0])
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/riflo.png"))
+                    .expect("riflo.png gecerli ikon"),
+            )
             .with_title("Riflo"),
         ..Default::default()
     };
