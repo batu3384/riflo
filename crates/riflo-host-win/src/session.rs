@@ -151,6 +151,15 @@ pub struct CaptureLoopConfig {
 /// DXGI frame acquire timeout'lı olduğundan stop bayrağı düzenli kontrol edilir.
 /// P4-22: tek pipeline tüm oturumlara yayın yapar — kayıt listesi zayıf referanslı;
 /// oturum kapanınca listeden düşer, liste boşalınca döngü biter (Ok döner).
+fn hostlog(msg: &str) {
+    if let Ok(dir) = std::env::var("LOCALAPPDATA") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(format!("{dir}\\riflo-ui.log")) {
+            let _ = writeln!(f, "{msg}");
+        }
+    }
+}
+
 pub fn run_capture_loop(
     sessions: Arc<std::sync::Mutex<Vec<std::sync::Weak<HostSession>>>>,
     control: Arc<MftEncoderControl>,
@@ -160,7 +169,9 @@ pub fn run_capture_loop(
     let mut output_index = config.output_index;
     let mut capture = DxgiCapture::new(output_index)?;
     let (mut width, mut height) = capture.dimensions();
+    hostlog(&format!("host: capture kuruldu {}x{}", width, height));
     let mut encoder = MftEncoder::new(control.current_config(width, height))?;
+    hostlog("host: encoder kuruldu");
     let frame_duration = MftEncoder::frame_duration_hns(config.initial_fps.into());
     let mut timestamp: i64 = 0;
     let mut sequence_timestamp: u64 = 0;
@@ -236,6 +247,14 @@ pub fn run_capture_loop(
             continue;
         }
         let outputs = encoder.encode_frame(&frame.texture, timestamp, frame_duration)?;
+        {
+            use std::sync::atomic::AtomicU64;
+            static SENT: AtomicU64 = AtomicU64::new(0);
+            let n = SENT.fetch_add(1, Ordering::Relaxed);
+            if n < 4 || n % 120 == 0 {
+                hostlog(&format!("host: encode+send frame {} targets={} outputs={}", n, targets.len(), outputs.len()));
+            }
+        }
         for output in outputs {
             // keyframe bayrağı bitstream'den okunur — zorlanan IDR'ler de doğru işaretlenir;
             // sonradan katılan client yalnızca bu bayrakla parametre setlerini kurar

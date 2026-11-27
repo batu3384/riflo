@@ -123,6 +123,17 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let _ = HOST_STATE.set(Arc::clone(&state));
+
+    // TEST KÖPRÜSÜ (kaldırılacak): host-conn-test kancası — açılışta pairing arm
+    // edip PIN'i loga yazar; harness --connect zinciri bunu okur. Üründe PIN
+    // yalnızca kullanıcı "eşleştirme kodu göster" dediğinde üretilir.
+    if std::env::var("LOCALAPPDATA").map(|dir| {
+        std::path::Path::new(&format!("{dir}\\riflo-hostconn-test.txt")).exists()
+    }).unwrap_or(false) {
+        if let Ok(pin) = pairing.arm(3600) {
+            crate::app::uilog(&format!("host: TEST pairing pin={pin}"));
+        }
+    }
     // P4-22: paylaşılan capture+encoder pipeline'ı uygulama ömrünce tek çalışır —
     // oturum yoksa acquire atlanır, yayın kayıt dolunca kendiliğinden başlar
     {
@@ -147,7 +158,7 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
                     config,
                     Arc::clone(&capture_stop),
                 ) {
-                    eprintln!("capture döngüsü bitti, yeniden kuruluyor: {err}");
+                    crate::app::uilog(&format!("host: capture dongusu bitti, yeniden: {err}"));
                     std::thread::sleep(std::time::Duration::from_secs(2));
                 }
             }
@@ -167,7 +178,7 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
             let capture = match riflo_host_win::WasapiLoopbackCapture::new() {
                 Ok(c) => SendCapture(c),
                 Err(err) => {
-                    eprintln!("sistem sesi yakalama açılamadı: {err}");
+                    crate::app::uilog(&format!("host: sistem sesi yakalama acilamadi: {err}"));
                     return;
                 }
             };
@@ -309,6 +320,7 @@ async fn approval_prompt(peer_label: &str) -> bool {
 /// Kabul edilen bağlantı için HostSession + capture zinciri kurar.
 /// riflo-host-win/session.rs'deki orkestrasyonu kullanır.
 fn spawn_session(connection: riflo_net::RifloConnection, state: Arc<HostState>) {
+    crate::app::uilog("host: spawn_session girildi");
     let session_stop = Arc::new(AtomicBool::new(false));
     if let Ok(mut sessions) = state.sessions.lock() {
         sessions.push(Arc::clone(&session_stop));
@@ -340,7 +352,7 @@ fn spawn_session(connection: riflo_net::RifloConnection, state: Arc<HostState>) 
         {
             Ok(session) => Arc::new(session),
             Err(err) => {
-                eprintln!("oturum kurulamadı: {err}");
+                crate::app::uilog(&format!("host: oturum kurulamadi: {err}"));
                 unregister_session(&state, &session_stop);
                 return;
             }
@@ -388,6 +400,7 @@ fn spawn_session(connection: riflo_net::RifloConnection, state: Arc<HostState>) 
         // paylaşılan pipeline'a kaydet — capture loop yayına kendiliğinden başlar
         if let Ok(mut guard) = state.media_sessions.lock() {
             guard.push(Arc::downgrade(&session));
+            crate::app::uilog(&format!("host: media kaydi — {} oturum", guard.len()));
         }
         let session_stop_thread = Arc::clone(&session_stop);
 

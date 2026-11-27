@@ -121,7 +121,7 @@ impl DxgiCapture {
                 if err.code() == DXGI_ERROR_ACCESS_LOST {
                     return Err(HostError::AcquireFailed("access lost".to_string()));
                 }
-                return Err(HostError::AcquireFailed(err.message()));
+                return Err(HostError::AcquireFailed(format!("hr=0x{:08x} {}", err.code().0 as u32, err.message())));
             }
             let resource =
                 resource.ok_or_else(|| HostError::AcquireFailed("no resource".to_string()))?;

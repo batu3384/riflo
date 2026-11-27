@@ -265,3 +265,37 @@ MfEsDecode klonu: /tmp/MfEsDecode (yeniden klonlanabilir: github roman380/MfEsDe
   press/release egui'ye ulasmiyor (hover ulasiyor) — SendInput cevirimi denenmedi.
   MoveWindow (60,40) sabitli, rect yeniden okunuyor. Koordinat bitmap-fiziksel tutarli.
   NOT: urun bug'i degil, test tooling sorunu — gercek kullanici tiklamasi calisir.
+
+## host testi ara durum (2026-12-02 gece)
+- harness --connect ile Windows host testi: pair OK + CONNECT PASS kanitli —
+  pairing/accept/session zinciri canli. AMA frames=0 — video capture/encode uretmiyor.
+- Teshis loglari eklendi: host.rs spawn_session/media kayit (uilog), session.rs
+  capture kuruldu/encoder kuruldu/encode+send sayaci (hostlog -> riflo-ui.log).
+  Build+deploy+test sirasinda — connectMain 70sn timeout ile calistirilacak.
+- KRITIK: Mac advertise harness'i OLDURULDU (pid 67542 kill). Host testi bitince
+  geri baslat: cd apps/apple/RifloMac && RIFLO_IDENTITY_MEMORY=1 ./.build/debug/RifloE2EHarness --advertise-only &
+  (ya da onceki komut neyse — harness.log'daki peerId ile kontrol)
+- riflo-hostconn-test.txt test koprusu: host acilista pairing arm + PIN uilog'a
+  (temizlik listesinde)
+- connectMain discovery'de ILK cihaza gider — harness kapaliyken yalniz Windows PC kalir
+
+## DXGI acquire INVALID_CALL — acik teshis (2026-12-02 gece, baglam kesildi)
+- Windows host testi: pair OK + CONNECT PASS + spawn_session + media kaydi +
+  capture/encoder kuruluyor (1920x1080). AMA ilk acquire'da DXGI_ERROR_INVALID_CALL
+  ("Uygulama gecersiz bir cagri yapti") — frames=0, video host'tan hic cikmadi.
+- Supervisor restart loop'a giriyor: kill -> DxgiCapture::new -> acquire -> fail.
+- Henuz hr= logu DOGRULANMADI (deploy zincirinde eski exe yakalanmis olabilir —
+  hr kodunu teyit et: 0x887A0001 INVALID_CALL mi 0x887A0004/ACCESS_DENIED mi).
+- Supheler (sira ile): (1) baska process duplication tutuyor — eski riflo instance
+  artigi veya baska ekran kaydedici; tum riflo kill + 5sn bekleme ile tekrar test.
+  (2) timeout=33 desteklenmiyor — timeout=0/1 ile A/B. (3) RDP/uzaktan oturum
+  kisiti — pc dogrudan konsolda mi kontrol. (4) frame_held yarisi — supervisor
+  restart'ta eski duplication drop edilmiyor (capture degiskeni move ile degisiyor,
+  drop sirasi). capture.rs acquire_frame implementasyonu normal gorunuyor.
+- hostlog() session.rs'de riflo-ui.log'a yazar — ayni dosya, tek log yeterli.
+- connect testi: /tmp/riflo-app-pin'e PIN yaz (uilog'dan TEST pairing pin=) +
+  cd apps/apple/RifloMac && timeout 25 ./.build/debug/RifloE2EHarness --connect.
+  ONEMLI: once Mac advertise harness KAPALI olmali (discovery yarisi). Test sonrasi
+  geri baslat: RIFLO_IDENTITY_MEMORY=1 ./.build/debug/RifloE2EHarness --advertise-only
+  NOT: harness komut satiri --advertise ile basliyor gorunuyor, dogrusunu ps ile teyit et.
+- commit'lenmemis is yok — son commit 78184f5 + capture.rs hr= logu COMMIT'LENMEDI
