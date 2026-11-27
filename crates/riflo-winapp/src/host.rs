@@ -71,11 +71,7 @@ pub fn run() {
 
 async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
     // kimlik: Windows Credential Manager (keyring crate windows backend'i)
-    let store = KeyringIdentityStore::new("ai.riflo", "device-identity")
-        .map_err(|e| format!("kimlik deposu açılamadı: {e}"))?;
-    let identity = store
-        .load_or_create()
-        .map_err(|e| format!("kimlik yüklenemedi: {e}"))?;
+    let identity = crate::identity::load_identity()?;
     let host_pub = *identity.public_key().as_bytes();
 
     // güven listesi rol bazlı ayrı — macOS'taki mimariyle aynı (bkz. AGENTS.md)

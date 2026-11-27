@@ -135,3 +135,56 @@ mod tests {
         assert!(KeyringIdentityStore::new("service", "").is_err());
     }
 }
+
+/// Dosya-tabanlı kimlik deposu — platform keyring'i erişilemezken fallback.
+/// SSH/servis oturumlarında Windows Credential Manager ERROR_NO_SUCH_LOGON_SESSION
+/// döner; kimlik yine de kalıcı olmalı yoksa her başlatmada cihaz kimliği değişir
+/// ve tüm eşleşmeler bozulur. Dosya kullanıcı profilinde durur (ACL profil
+/// korumasına dayanır) — keyring kadar güçlü değil, kimliksizlikten iyi.
+#[derive(Debug, Clone)]
+pub struct FileIdentityStore {
+    path: std::path::PathBuf,
+}
+
+impl FileIdentityStore {
+    pub const fn new(path: std::path::PathBuf) -> Self {
+        Self { path }
+    }
+}
+
+impl IdentityStore for FileIdentityStore {
+    fn load_or_create(&self) -> Result<DeviceIdentity> {
+        match std::fs::read(&self.path) {
+            Ok(secret) => {
+                if secret.len() != DEVICE_SECRET_KEY_LEN {
+                    return Err(CryptoError::InvalidKeyLength {
+                        expected: DEVICE_SECRET_KEY_LEN,
+                        actual: secret.len(),
+                    });
+                }
+                let mut seed = Zeroizing::new([0_u8; DEVICE_SECRET_KEY_LEN]);
+                seed.copy_from_slice(&secret[..]);
+                Ok(DeviceIdentity::from_seed(*seed))
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let identity = DeviceIdentity::generate()?;
+                if let Some(parent) = self.path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| CryptoError::Keyring(e.to_string()))?;
+                }
+                std::fs::write(&self.path, &identity.seed_bytes()[..])
+                    .map_err(|e| CryptoError::Keyring(e.to_string()))?;
+                Ok(identity)
+            }
+            Err(err) => Err(CryptoError::Keyring(err.to_string())),
+        }
+    }
+
+    fn delete(&self) -> Result<()> {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(CryptoError::Keyring(err.to_string())),
+        }
+    }
+}
