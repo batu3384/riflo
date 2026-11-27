@@ -1,0 +1,19 @@
+Riflo — uzaktan masaüstü
+Copyright (C) 2026 Batuhan Yüksel
+
+Bu program özgür yazılımdır: Free Software Foundation tarafından yayınlanan
+GNU Genel Kamu Lisansı'nın 3. sürümü veya (tercihinize bağlı) daha sonraki
+bir sürümü koşulları altında yeniden dağıtabilir ve/veya değiştirebilirsiniz.
+
+Üçüncü taraf bileşenler
+-----------------------
+
+x264 (yalnızca macOS hedefinde, "keskin metin" profili için)
+  Copyright (C) 2003-2024 x264 project
+  GNU GPL v2 veya sonrası — https://www.videolan.org/developers/x264.html
+  Yalnızca macOS binary'sine statik linklenir; iOS ve Windows
+  binary'leri x264 kodu içermez.
+
+iroh / quinn (QUIC ağ taşıyıcısı) — MIT/Apache-2.0
+ring (kriptografi) — ISC-style (OpenSSL/Amazon kaynaklı)
+Diğer Rust bağımlılıkları için Cargo.lock dosyasına bakınız.

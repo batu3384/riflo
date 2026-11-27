@@ -7,3 +7,7 @@ apps/apple/RifloIOS/.build
 .xwin-cache/
 dist/
 apps/apple/RifloIOSApp/RifloIOSApp.xcodeproj/
+
+# repo kökü ve her seviyede Swift build çıktıları
+.build/
+**/out/
