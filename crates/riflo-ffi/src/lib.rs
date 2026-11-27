@@ -128,6 +128,18 @@ type FileOfferSlot = Arc<Mutex<Option<(FileOfferCallbackFfi, UserData)>>>;
 type RecvProgressSlot = Arc<Mutex<Option<(RecvProgressCallbackFfi, UserData)>>>;
 type RecvProgressCallbackFfi =
     extern "C" fn(*mut core::ffi::c_void, u32, u64, u64, i32);
+type CursorBitmapCallbackFfi = extern "C" fn(
+    *mut core::ffi::c_void,
+    u64,
+    i16,
+    i16,
+    u16,
+    u16,
+    *const u8,
+    usize,
+);
+type CursorBitmapSlot = Arc<Mutex<Option<(CursorBitmapCallbackFfi, UserData)>>>;
+type RemoteAudioSlot = Arc<Mutex<Option<(AudioPcmCallbackFfi, UserData)>>>;
 
 pub struct RifloSession {
     kind: Mutex<Option<SessionKind>>,
@@ -137,11 +149,14 @@ pub struct RifloSession {
     recv_progress_slot: RecvProgressSlot,
     monitor_select_slot: MonitorSelectSlot,
     monitor_list_slot: MonitorListSlot,
+    cursor_bitmap_slot: CursorBitmapSlot,
+    remote_audio_slot: RemoteAudioSlot,
 }
 
 type FileOfferCallbackFfi = extern "C" fn(*mut core::ffi::c_void, u32, *const c_char, u64);
 type FileProgressCallbackFfi = extern "C" fn(*mut core::ffi::c_void, u64, u64);
 type FileDoneCallbackFfi = extern "C" fn(*mut core::ffi::c_void, i32);
+type DirEntryCallbackFfi = extern "C" fn(*mut core::ffi::c_void, *const c_char, u8, u64);
 
 fn setup_file_receiver(
     connection: &riflo_net::RifloConnection,
@@ -191,6 +206,7 @@ struct FfiEncoderControl {
     on_keyframe_request: extern "C" fn(*mut core::ffi::c_void),
     on_bitrate: extern "C" fn(*mut core::ffi::c_void, u32),
     on_fps: extern "C" fn(*mut core::ffi::c_void, u16),
+    on_quality: Option<extern "C" fn(*mut core::ffi::c_void, u8)>,
 }
 
 unsafe impl Send for FfiEncoderControl {}
@@ -205,6 +221,11 @@ impl EncoderControl for FfiEncoderControl {
     }
     fn request_keyframe(&self) {
         (self.on_keyframe_request)(self.user_data);
+    }
+    fn set_quality(&self, profile: u8) {
+        if let Some(callback) = self.on_quality {
+            callback(self.user_data, profile);
+        }
     }
 }
 
@@ -253,6 +274,7 @@ pub struct RifloEncoderCallbacks {
     pub on_keyframe_request: Option<extern "C" fn(*mut core::ffi::c_void)>,
     pub on_bitrate: Option<extern "C" fn(*mut core::ffi::c_void, u32)>,
     pub on_fps: Option<extern "C" fn(*mut core::ffi::c_void, u16)>,
+    pub on_quality: Option<extern "C" fn(*mut core::ffi::c_void, u8)>,
 }
 
 #[repr(C)]
@@ -1119,6 +1141,7 @@ pub unsafe extern "C" fn riflo_host_accept(
         on_keyframe_request: on_keyframe,
         on_bitrate,
         on_fps,
+        on_quality: encoder_callbacks.on_quality,
     });
     let user_data = UserData(input_user_data);
     let input_cb: riflo_net::InputCallback = Box::new(move |message| {
@@ -1174,16 +1197,49 @@ pub unsafe extern "C" fn riflo_host_accept(
             }
         }
         let (video_tx, _video_rx) = mpsc::channel(VIDEO_CHANNEL_CAPACITY);
-        let (audio_tx, _audio_rx) = mpsc::channel(AUDIO_CHANNEL_CAPACITY);
+        let (audio_tx, audio_rx) = mpsc::channel(AUDIO_CHANNEL_CAPACITY);
         let dispatcher = Arc::new(DatagramDispatcher::start(
             session.connection().clone(),
             video_tx,
             audio_tx,
         ));
-        Some((session, dispatcher))
+        let remote_audio_slot: RemoteAudioSlot = Arc::new(Mutex::new(None));
+        let play_slot = Arc::clone(&remote_audio_slot);
+        tokio::spawn(async move {
+            let Ok(mut player) = riflo_net::AudioPlayer::new(3) else {
+                return;
+            };
+            let mut audio_rx = audio_rx;
+            let started = std::time::Instant::now();
+            let mut playout = tokio::time::interval(std::time::Duration::from_millis(20));
+            let mut heard = false;
+            let mut last_packet = started;
+            loop {
+                tokio::select! {
+                    datagram = audio_rx.recv() => {
+                        let Some(datagram) = datagram else { break };
+                        heard = true;
+                        last_packet = std::time::Instant::now();
+                        let now_us = started.elapsed().as_micros() as i64;
+                        let _ = player.insert_datagram(&datagram, now_us);
+                    }
+                    _ = playout.tick() => {
+                        if !heard || last_packet.elapsed() > std::time::Duration::from_secs(1) {
+                            continue;
+                        }
+                        let pcm = player.pop_playout().to_vec();
+                        let handler = play_slot.lock().ok().and_then(|guard| *guard);
+                        if let Some((callback, user_data)) = handler {
+                            callback(user_data.ptr(), pcm.as_ptr(), pcm.len());
+                        }
+                    }
+                }
+            }
+        });
+        Some((session, dispatcher, remote_audio_slot))
     });
     match result {
-        Some((session, dispatcher)) => {
+        Some((session, dispatcher, remote_audio_slot)) => {
             let (pending_offers, file_offer_slot, recv_progress_slot) =
                 setup_file_receiver(session.connection());
             let boxed = Box::new(RifloSession {
@@ -1194,6 +1250,8 @@ pub unsafe extern "C" fn riflo_host_accept(
                 recv_progress_slot,
                 monitor_select_slot,
                 monitor_list_slot: Arc::new(Mutex::new(None)),
+                cursor_bitmap_slot: Arc::new(Mutex::new(None)),
+                remote_audio_slot,
             });
             unsafe { *out_session = Box::into_raw(boxed) };
             0
@@ -1333,11 +1391,41 @@ unsafe fn connect_impl(
             );
         }
     });
-    let cursor_cb: riflo_net::InputCallback = Box::new(move |message| {
-        if let (Some(callback), Some((kind, a, b, c))) = (cursor_callback, input_to_ffi(&message)) {
-            callback(cursor_user_data.ptr(), kind, a, b, c);
-        }
-    });
+    let cursor_bitmap_slot: CursorBitmapSlot = Arc::new(Mutex::new(None));
+    let cursor_cb: riflo_net::InputCallback = {
+        let bitmap_slot = Arc::clone(&cursor_bitmap_slot);
+        Box::new(move |message| {
+            if let riflo_protocol::InputMessage::CursorBitmap {
+                hash,
+                hotspot_x,
+                hotspot_y,
+                width,
+                height,
+                rgba,
+            } = &message
+            {
+                let handler = bitmap_slot.lock().ok().and_then(|guard| *guard);
+                if let Some((callback, user_data)) = handler {
+                    callback(
+                        user_data.ptr(),
+                        *hash,
+                        *hotspot_x,
+                        *hotspot_y,
+                        *width,
+                        *height,
+                        rgba.as_ptr(),
+                        rgba.len(),
+                    );
+                }
+                return;
+            }
+            if let (Some(callback), Some((kind, a, b, c))) =
+                (cursor_callback, input_to_ffi(&message))
+            {
+                callback(cursor_user_data.ptr(), kind, a, b, c);
+            }
+        })
+    };
 
     let result = runtime().block_on(async {
         let connection = unsafe { (*client).endpoint.connect(&discovered) }
@@ -1414,6 +1502,8 @@ unsafe fn connect_impl(
                 recv_progress_slot,
                 monitor_select_slot: Arc::new(Mutex::new(None)),
                 monitor_list_slot,
+                cursor_bitmap_slot,
+                remote_audio_slot: Arc::new(Mutex::new(None)),
             });
             unsafe { *out_session = Box::into_raw(boxed) };
             0
@@ -1738,9 +1828,73 @@ pub unsafe extern "C" fn riflo_session_close(session: *mut RifloSession) {
     }
 }
 
-/// Sends the host cursor position in normalized 16-bit screen coordinates.
+/// Host imleç görüntüsü. `rgba` uzunluğu `width * height * 4`, en fazla 256×256.
 /// # Safety
-/// Requires a valid host session handle.
+/// `rgba` bu uzunlukta okunabilir olmalı.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn riflo_session_send_cursor_bitmap(
+    session: *mut RifloSession,
+    hash: u64,
+    hotspot_x: i16,
+    hotspot_y: i16,
+    width: u16,
+    height: u16,
+    rgba: *const u8,
+    len: usize,
+) -> i32 {
+    if session.is_null() || rgba.is_null() || width == 0 || height == 0 || width > 256 || height > 256
+    {
+        return -1;
+    }
+    let expected = usize::from(width) * usize::from(height) * 4;
+    if len != expected {
+        return -1;
+    }
+    let pixels = unsafe { std::slice::from_raw_parts(rgba, len) }.to_vec();
+    let guard = match unsafe { (*session).kind.lock() } {
+        Ok(guard) => guard,
+        Err(_) => return -2,
+    };
+    match guard.as_ref() {
+        Some(SessionKind::Host(host)) => runtime()
+            .block_on(host.send_cursor_update(
+                riflo_protocol::InputMessage::CursorBitmap {
+                    hash,
+                    hotspot_x,
+                    hotspot_y,
+                    width,
+                    height,
+                    rgba: pixels,
+                },
+            ))
+            .map(|()| 0)
+            .unwrap_or(-3),
+        _ => -4,
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `session` geçerli bir istemci oturumu olmalı. `callback` nil ise kayıt silinir.
+pub unsafe extern "C" fn riflo_session_set_cursor_bitmap_callback(
+    session: *mut RifloSession,
+    callback: Option<CursorBitmapCallbackFfi>,
+    user_data: *mut core::ffi::c_void,
+) -> i32 {
+    if session.is_null() {
+        return -1;
+    }
+    let slot = Arc::clone(&unsafe { &*session }.cursor_bitmap_slot);
+    let Ok(mut guard) = slot.lock() else {
+        return -2;
+    };
+    *guard = callback.map(|callback| (callback, UserData(user_data)));
+    0
+}
+
+/// Host imleç konumu, normalleştirilmiş 0…65535.
+/// # Safety
+/// Geçerli bir host oturumu gerektirir.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn riflo_session_send_cursor_position(
     session: *mut RifloSession,
@@ -1788,8 +1942,31 @@ pub unsafe extern "C" fn riflo_session_send_audio_pcm(
             Ok(_) => 0,
             Err(_) => -3,
         },
-        _ => -4,
+        Some(SessionKind::Client(client)) => match client.send_audio_pcm(data) {
+            Ok(_) => 0,
+            Err(_) => -3,
+        },
+        None => -4,
     }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `session` geçerli bir host oturumu olmalı. `callback` nil ise kayıt silinir.
+pub unsafe extern "C" fn riflo_session_set_remote_audio_callback(
+    session: *mut RifloSession,
+    callback: Option<AudioPcmCallbackFfi>,
+    user_data: *mut core::ffi::c_void,
+) -> i32 {
+    if session.is_null() {
+        return -1;
+    }
+    let slot = Arc::clone(&unsafe { &*session }.remote_audio_slot);
+    let Ok(mut guard) = slot.lock() else {
+        return -2;
+    };
+    *guard = callback.map(|callback| (callback, UserData(user_data)));
+    0
 }
 
 /// Sends clipboard text on an established session.
@@ -2340,6 +2517,148 @@ pub unsafe extern "C" fn riflo_session_send_file(
         if let Some(done_callback) = done_callback {
             let status = if result.is_ok() { 0 } else { -3 };
             done_callback(user_data.ptr(), status);
+        }
+    });
+    0
+}
+
+fn session_connection(session: *mut RifloSession) -> Option<riflo_net::RifloConnection> {
+    let guard = unsafe { &*session }.kind.lock().ok()?;
+    match guard.as_ref()? {
+        SessionKind::Host(host) => Some(host.connection().clone()),
+        SessionKind::Client(client) => Some(client.connection().clone()),
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `path` null ile biter. Girdiler callback bitene kadar geçerlidir.
+pub unsafe extern "C" fn riflo_session_list_dir(
+    session: *mut RifloSession,
+    path: *const c_char,
+    entry_callback: Option<DirEntryCallbackFfi>,
+    done_callback: Option<FileDoneCallbackFfi>,
+    user_data: *mut core::ffi::c_void,
+) -> i32 {
+    if session.is_null() {
+        return -1;
+    }
+    let Some(path_text) = (unsafe { c_str(path) }) else {
+        return -1;
+    };
+    let Some(connection) = session_connection(session) else {
+        return -4;
+    };
+    let user_data = UserData(user_data);
+    let path_owned = path_text.to_string();
+    runtime().spawn(async move {
+        let listed = riflo_net::request_directory(&connection, &path_owned).await;
+        let status = if listed.is_ok() { 0 } else { -3 };
+        if let Ok((canon, entries)) = listed {
+            if let (Some(callback), Ok(path_c)) = (entry_callback, std::ffi::CString::new(canon)) {
+                callback(user_data.ptr(), path_c.as_ptr(), 2, 0);
+            }
+            if let Some(callback) = entry_callback {
+                for entry in entries {
+                    let Ok(name) = std::ffi::CString::new(entry.name) else {
+                        continue;
+                    };
+                    callback(
+                        user_data.ptr(),
+                        name.as_ptr(),
+                        u8::from(entry.is_dir),
+                        entry.size,
+                    );
+                }
+            }
+        }
+        if let Some(done_callback) = done_callback {
+            done_callback(user_data.ptr(), status);
+        }
+    });
+    0
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `path` null ile biter. Host dosyayı ayrı bir aktarımla geri gönderir.
+pub unsafe extern "C" fn riflo_session_pull_file(
+    session: *mut RifloSession,
+    path: *const c_char,
+    done_callback: Option<FileDoneCallbackFfi>,
+    user_data: *mut core::ffi::c_void,
+) -> i32 {
+    if session.is_null() {
+        return -1;
+    }
+    let Some(path_text) = (unsafe { c_str(path) }) else {
+        return -1;
+    };
+    let Some(connection) = session_connection(session) else {
+        return -4;
+    };
+    let user_data = UserData(user_data);
+    let path_owned = path_text.to_string();
+    runtime().spawn(async move {
+        let status = if riflo_net::request_pull(&connection, &path_owned).await.is_ok() {
+            0
+        } else {
+            -3
+        };
+        if let Some(done_callback) = done_callback {
+            done_callback(user_data.ptr(), status);
+        }
+    });
+    0
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `path` ve `directory` null ile biter.
+pub unsafe extern "C" fn riflo_session_send_file_into(
+    session: *mut RifloSession,
+    path: *const c_char,
+    directory: *const c_char,
+    progress_callback: Option<FileProgressCallbackFfi>,
+    done_callback: Option<FileDoneCallbackFfi>,
+    user_data: *mut core::ffi::c_void,
+) -> i32 {
+    if session.is_null() {
+        return -1;
+    }
+    let Some(path_text) = (unsafe { c_str(path) }) else {
+        return -1;
+    };
+    let Some(directory_text) = (unsafe { c_str(directory) }) else {
+        return -1;
+    };
+    let Some(connection) = session_connection(session) else {
+        return -4;
+    };
+    let user_data = UserData(user_data);
+    let pathbuf = std::path::PathBuf::from(path_text);
+    let directory_owned = directory_text.to_string();
+    let transfer_id = {
+        static TRANSFER_COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+        TRANSFER_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    };
+    runtime().spawn(async move {
+        let progress: Option<riflo_net::ProgressCallback> = progress_callback.map(|callback| {
+            Arc::new(move |done: u64, total: u64| {
+                callback(user_data.ptr(), done, total);
+            }) as riflo_net::ProgressCallback
+        });
+        let result = riflo_net::send_file_into(
+            &connection,
+            &pathbuf,
+            &directory_owned,
+            transfer_id,
+            riflo_net::DEFAULT_RATE_LIMIT_BYTES_PER_SEC,
+            progress,
+        )
+        .await;
+        if let Some(done_callback) = done_callback {
+            done_callback(user_data.ptr(), if result.is_ok() { 0 } else { -3 });
         }
     });
     0

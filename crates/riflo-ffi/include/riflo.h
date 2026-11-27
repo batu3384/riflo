@@ -52,12 +52,14 @@ typedef void (*RifloClipboardCallback)(void* user_data, int32_t kind, const uint
 typedef void (*RifloKeyframeRequestCallback)(void* user_data);
 typedef void (*RifloBitrateCallback)(void* user_data, uint32_t bitrate);
 typedef void (*RifloFpsCallback)(void* user_data, uint16_t fps);
+typedef void (*RifloQualityCallback)(void* user_data, uint8_t profile);
 
 typedef struct RifloEncoderCallbacks {
     void* user_data;
     RifloKeyframeRequestCallback on_keyframe_request;
     RifloBitrateCallback on_bitrate;
     RifloFpsCallback on_fps;
+    RifloQualityCallback on_quality;
 } RifloEncoderCallbacks;
 
 typedef struct RifloPeerInfo {
@@ -221,6 +223,35 @@ int32_t riflo_session_announce_capabilities(RifloSession* session, uint64_t capa
 /* Karşı taraf yeteneklerini okur; out 4 u32'lık dizi: [capabilities, max_fps, max_width, max_height]. İlan henüz gelmediyse -5. */
 int32_t riflo_session_peer_capabilities(RifloSession* session, uint32_t* out);
 int32_t riflo_session_send_cursor_position(RifloSession* session, int32_t x, int32_t y);
+/* İstemci mikrofonu host hoparlörüne. pcm 20 ms stereo 48 kHz kareleridir. */
+int32_t riflo_session_set_remote_audio_callback(RifloSession* session, RifloAudioPcmCallback callback, void* user_data);
+
+/* İmleç görüntüsü: rgba, width*height*4 bayt, en fazla 256x256. Hotspot piksel. */
+typedef void (*RifloCursorBitmapCallback)(
+    void* user_data,
+    uint64_t hash,
+    int16_t hotspot_x,
+    int16_t hotspot_y,
+    uint16_t width,
+    uint16_t height,
+    const uint8_t* rgba,
+    uintptr_t len
+);
+int32_t riflo_session_send_cursor_bitmap(
+    RifloSession* session,
+    uint64_t hash,
+    int16_t hotspot_x,
+    int16_t hotspot_y,
+    uint16_t width,
+    uint16_t height,
+    const uint8_t* rgba,
+    uintptr_t len
+);
+int32_t riflo_session_set_cursor_bitmap_callback(
+    RifloSession* session,
+    RifloCursorBitmapCallback callback,
+    void* user_data
+);
 int32_t riflo_session_telemetry(RifloSession* session, RifloTelemetry* out_telemetry);
 int32_t riflo_session_measure_rtt_us(RifloSession* session, uint32_t* out_rtt_us);
 void riflo_session_close(RifloSession* session);
@@ -247,6 +278,11 @@ int32_t riflo_session_set_file_recv_progress_callback(RifloSession* session, Rif
 int32_t riflo_session_file_accept(RifloSession* session, uint32_t transfer_id, const char* dest_path);
 int32_t riflo_session_file_reject(RifloSession* session, uint32_t transfer_id);
 int32_t riflo_session_send_file(RifloSession* session, const char* path, RifloFileProgressCallback progress, RifloFileDoneCallback done, void* user_data);
+/* Klasör listesi. is_dir 2 olan ilk çağrı kanonik yolu taşır, adı path'tir. */
+typedef void (*RifloDirEntryCallback)(void* user_data, const char* name, uint8_t is_dir, uint64_t size);
+int32_t riflo_session_list_dir(RifloSession* session, const char* path, RifloDirEntryCallback entry, RifloFileDoneCallback done, void* user_data);
+int32_t riflo_session_pull_file(RifloSession* session, const char* path, RifloFileDoneCallback done, void* user_data);
+int32_t riflo_session_send_file_into(RifloSession* session, const char* path, const char* directory, RifloFileProgressCallback progress, RifloFileDoneCallback done, void* user_data);
 
 uint64_t riflo_monotonic_time_ns(void);
 int32_t riflo_session_host_clock_offset_ns(RifloSession *session, int64_t *out_offset_ns);

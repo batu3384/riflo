@@ -44,6 +44,20 @@ public final class RifloSession: @unchecked Sendable {
         try require(riflo_session_send_cursor_position(handle, x, y))
     }
 
+    public func sendCursorBitmap(hash: UInt64, hotspotX: Int16, hotspotY: Int16, width: Int, height: Int, rgba: Data) throws {
+        try rgba.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            try require(riflo_session_send_cursor_bitmap(
+                handle, hash, hotspotX, hotspotY, UInt16(width), UInt16(height), base, UInt(rgba.count)
+            ))
+        }
+    }
+
+    func enableCursorBitmap() {
+        guard let context = retainedContext else { return }
+        _ = riflo_session_set_cursor_bitmap_callback(handle, clientCursorBitmapCallback, context)
+    }
+
     public func sendAudioPcm(_ samples: [Int16]) throws {
         try samples.withUnsafeBufferPointer { buffer in
             guard let base = buffer.baseAddress else { return }
@@ -207,6 +221,43 @@ public final class RifloSession: @unchecked Sendable {
         try require(riflo_session_file_reject(handle, transferId))
     }
 
+    public func listDirectory(
+        path: String,
+        entry: @escaping (String, UInt8, UInt64) -> Void,
+        done: @escaping (Int32) -> Void
+    ) throws {
+        let context = ensureFileContext()
+        context.onDirEntry = entry
+        context.onDirDone = done
+        try path.withCString { cstr in
+            try require(riflo_session_list_dir(handle, cstr, dirEntryCCallback, dirDoneCCallback, contextOpaque()))
+        }
+    }
+
+    public func pullFile(path: String, done: @escaping (Int32) -> Void) throws {
+        let context = ensureFileContext()
+        context.onDirDone = done
+        try path.withCString { cstr in
+            try require(riflo_session_pull_file(handle, cstr, dirDoneCCallback, contextOpaque()))
+        }
+    }
+
+    public func sendFile(
+        into directory: String,
+        path: String,
+        progress: @escaping (UInt64, UInt64) -> Void = { _, _ in },
+        done: @escaping (Int32) -> Void = { _ in }
+    ) throws {
+        let context = ensureFileContext()
+        context.onProgress = progress
+        context.onDone = done
+        try path.withCString { pathC in
+            try directory.withCString { dirC in
+                try require(riflo_session_send_file_into(handle, pathC, dirC, fileProgressCCallback, fileDoneCCallback, contextOpaque()))
+            }
+        }
+    }
+
     public func sendFile(
         path: String,
         progress: @escaping (UInt64, UInt64) -> Void = { _, _ in },
@@ -263,6 +314,8 @@ final class HostAcceptContext {
     var onKeyframeRequest: () -> Void = {}
     var onBitrate: (UInt32) -> Void = { _ in }
     var onFps: (UInt16) -> Void = { _ in }
+    var onQuality: (UInt8) -> Void = { _ in }
+    var onRemoteAudio: ([Int16]) -> Void = { _ in }
     var onInput: (InputEvent) -> Void = { _ in }
     var onClipboard: (ClipboardContent) -> Void = { _ in }
 }
@@ -316,6 +369,19 @@ private let hostFpsCallback: @convention(c) (UnsafeMutableRawPointer?, UInt16) -
     context.onFps(fps)
 }
 
+private let hostQualityCallback: @convention(c) (UnsafeMutableRawPointer?, UInt8) -> Void = { userData, profile in
+    guard let userData else { return }
+    let context = Unmanaged<HostAcceptContext>.fromOpaque(userData).takeUnretainedValue()
+    context.onQuality(profile)
+}
+
+private let hostRemoteAudioCallback: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<Int16>?, UInt) -> Void = { userData, pcm, samples in
+    guard let userData, let pcm, samples > 0 else { return }
+    let frame = Array(UnsafeBufferPointer(start: pcm, count: Int(samples)))
+    let context = Unmanaged<HostAcceptContext>.fromOpaque(userData).takeUnretainedValue()
+    context.onRemoteAudio(frame)
+}
+
 private let hostInputCallback: @convention(c) (UnsafeMutableRawPointer?, Int32, Int32, Int32, Int64) -> Void = { userData, kind, a, b, c in
     guard let userData, let event = inputEventFrom(kind: kind, a: a, b: b, c: c) else { return }
     let context = Unmanaged<HostAcceptContext>.fromOpaque(userData).takeUnretainedValue()
@@ -356,6 +422,8 @@ extension RifloHostHandle {
         onKeyframeRequest: @escaping () -> Void,
         onBitrate: @escaping (UInt32) -> Void,
         onFps: @escaping (UInt16) -> Void,
+        onQuality: @escaping (UInt8) -> Void = { _ in },
+        onRemoteAudio: @escaping ([Int16]) -> Void = { _ in },
         onInput: @escaping (InputEvent) -> Void,
         onClipboard: @escaping (ClipboardContent) -> Void = { _ in }
     ) throws -> RifloSession {
@@ -363,6 +431,8 @@ extension RifloHostHandle {
         context.onKeyframeRequest = onKeyframeRequest
         context.onBitrate = onBitrate
         context.onFps = onFps
+        context.onQuality = onQuality
+        context.onRemoteAudio = onRemoteAudio
         context.onInput = onInput
         context.onClipboard = onClipboard
         let opaque = Unmanaged.passRetained(context).toOpaque()
@@ -373,6 +443,7 @@ extension RifloHostHandle {
         callbacks.on_keyframe_request = hostKeyframeCallback
         callbacks.on_bitrate = hostBitrateCallback
         callbacks.on_fps = hostFpsCallback
+        callbacks.on_quality = hostQualityCallback
 
         var session: OpaquePointer?
         let status = riflo_host_accept(handle, callbacks, hostInputCallback, opaque, hostClipboardCallback, opaque, &session)
@@ -381,6 +452,7 @@ extension RifloHostHandle {
             throw RifloError(status: status)
         }
         let rifloSession = RifloSession(handle: session, context: opaque)
+        _ = riflo_session_set_remote_audio_callback(rifloSession.handle, hostRemoteAudioCallback, opaque)
         // macOS donanımı HEVC encode destekler — CAP_HEVC_ENCODE(2) | CAP_HOST(64) = 66
         // CAP_HEVC_ENCODE(2) | CAP_H264_ENCODE(32) | CAP_HOST(64) | CAP_OPUS_AUDIO(512)
         // | CAP_CLIPBOARD(1024) | CAP_FILE_TRANSFER(2048) = 3682
@@ -392,6 +464,7 @@ extension RifloHostHandle {
 final class ClientConnectContext {
     var onFrame: (UInt64, UInt8, Bool, UnsafeRawBufferPointer) -> Void = { _, _, _, _ in }
     var onCursor: (InputEvent) -> Void = { _ in }
+    var onCursorBitmap: (UInt64, Int16, Int16, Int, Int, Data) -> Void = { _, _, _, _, _, _ in }
     var onClipboard: (ClipboardContent) -> Void = { _ in }
     var onAudio: ([Int16]) -> Void = { _ in }
 }
@@ -409,11 +482,21 @@ private let clientCursorCallback: @convention(c) (UnsafeMutableRawPointer?, Int3
     context.onCursor(event)
 }
 
+private let clientCursorBitmapCallback: @convention(c) (
+    UnsafeMutableRawPointer?, UInt64, Int16, Int16, UInt16, UInt16, UnsafePointer<UInt8>?, UInt
+) -> Void = { userData, hash, hotspotX, hotspotY, width, height, bytes, len in
+    guard let userData, let bytes, len > 0, width > 0, height > 0 else { return }
+    let data = Data(bytes: bytes, count: Int(len))
+    let context = Unmanaged<ClientConnectContext>.fromOpaque(userData).takeUnretainedValue()
+    context.onCursorBitmap(hash, hotspotX, hotspotY, Int(width), Int(height), data)
+}
+
 extension RifloClientHandle {
     public func connect(
         to device: DiscoveredDevice,
         onFrame: @escaping (UInt64, UInt8, Bool, UnsafeRawBufferPointer) -> Void,
         onCursor: @escaping (InputEvent) -> Void,
+        onCursorBitmap: @escaping (UInt64, Int16, Int16, Int, Int, Data) -> Void = { _, _, _, _, _, _ in },
         onClipboard: @escaping (ClipboardContent) -> Void = { _ in },
         onAudio: @escaping ([Int16]) -> Void = { _ in }
     ) throws -> RifloSession {
@@ -422,12 +505,14 @@ extension RifloClientHandle {
         if device.ip == "0.0.0.0" {
             return try connectRemote(
                 peerId: device.peerId,
-                onFrame: onFrame, onCursor: onCursor, onClipboard: onClipboard, onAudio: onAudio
+                onFrame: onFrame, onCursor: onCursor, onCursorBitmap: onCursorBitmap,
+                onClipboard: onClipboard, onAudio: onAudio
             )
         }
         let context = ClientConnectContext()
         context.onFrame = onFrame
         context.onCursor = onCursor
+        context.onCursorBitmap = onCursorBitmap
         context.onClipboard = onClipboard
         context.onAudio = onAudio
         let opaque = Unmanaged.passRetained(context).toOpaque()
@@ -450,6 +535,7 @@ extension RifloClientHandle {
             throw RifloError(status: status)
         }
         let rifloSession = RifloSession(handle: session, context: opaque)
+        rifloSession.enableCursorBitmap()
         // CAP_HEVC_DECODE(1) | CAP_CLIENT(128) = 129
         // CAP_HEVC_DECODE(1) | CAP_H264_DECODE(16) | CAP_CLIENT(128) | CAP_CURSOR_CACHE(256)
         // | CAP_OPUS_AUDIO(512) | CAP_CLIPBOARD(1024) | CAP_FILE_TRANSFER(2048) = 3937
@@ -466,12 +552,14 @@ extension RifloClientHandle {
         peerId: String,
         onFrame: @escaping (UInt64, UInt8, Bool, UnsafeRawBufferPointer) -> Void,
         onCursor: @escaping (InputEvent) -> Void,
+        onCursorBitmap: @escaping (UInt64, Int16, Int16, Int, Int, Data) -> Void = { _, _, _, _, _, _ in },
         onClipboard: @escaping (ClipboardContent) -> Void = { _ in },
         onAudio: @escaping ([Int16]) -> Void = { _ in }
     ) throws -> RifloSession {
         let context = ClientConnectContext()
         context.onFrame = onFrame
         context.onCursor = onCursor
+        context.onCursorBitmap = onCursorBitmap
         context.onClipboard = onClipboard
         context.onAudio = onAudio
         let opaque = Unmanaged.passRetained(context).toOpaque()
@@ -492,6 +580,7 @@ extension RifloClientHandle {
             throw RifloError(status: status)
         }
         let rifloSession = RifloSession(handle: session, context: opaque)
+        rifloSession.enableCursorBitmap()
         try? rifloSession.announceCapabilities(3937, maxFps: 60, maxWidth: 2560, maxHeight: 1440)
         return rifloSession
     }
@@ -504,6 +593,8 @@ final class FileTransferContext {
     var onProgress: (UInt64, UInt64) -> Void = { _, _ in }
     var onDone: (Int32) -> Void = { _ in }
     var onRecvProgress: (UInt32, UInt64, UInt64, Int32) -> Void = { _, _, _, _ in }
+    var onDirEntry: (String, UInt8, UInt64) -> Void = { _, _, _ in }
+    var onDirDone: (Int32) -> Void = { _ in }
 }
 
 private let chatCCallback: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?) -> Void = { userData, text in
@@ -536,4 +627,16 @@ private let fileDoneCCallback: @convention(c) (UnsafeMutableRawPointer?, Int32) 
     guard let userData else { return }
     let context = Unmanaged<FileTransferContext>.fromOpaque(userData).takeUnretainedValue()
     context.onDone(status)
+}
+
+private let dirEntryCCallback: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UInt8, UInt64) -> Void = { userData, name, flag, size in
+    guard let userData, let name else { return }
+    let context = Unmanaged<FileTransferContext>.fromOpaque(userData).takeUnretainedValue()
+    context.onDirEntry(String(cString: name), flag, size)
+}
+
+private let dirDoneCCallback: @convention(c) (UnsafeMutableRawPointer?, Int32) -> Void = { userData, status in
+    guard let userData else { return }
+    let context = Unmanaged<FileTransferContext>.fromOpaque(userData).takeUnretainedValue()
+    context.onDirDone(status)
 }
