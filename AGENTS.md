@@ -116,3 +116,12 @@ in git history; deliberately not implemented without PC access.
 - Doğru ürün çözümü: autostart Run key ile logon'da başlatma (registry zaten var:
   autostart.rs) — logon oturumu tam interaktif. Test için: kullanıcıdan bir kez
   logoff/logon ya da çift tık istenir, sonrasında UI canlı kalır.
+
+## Windows egui UI — kritik dersler (2026-11-27)
+
+- **egui'de `Area` her zaman panellerin ÜSTÜNE boyanır** (dokümante: "Any Windows and Areas will cover the top-level CentralPanel"). Tam ekran arka plan için ASLA Area kullanma — `ctx.layer_painter(egui::LayerId::background())` ile background layer'a doğrudan çiz. Bu bug tüm UI'ın görünmez olmasına yol açtı.
+- **Custom FontFamily her zaman fallback'li kaydedilmeli**: `FontFamily::Name("bold")` hiç fonta bağlanamazsa epaint panic atar; eframe panic'i yutunca panel çizimi sessizce ölür, update loop çalışmaya devam eder — teşhis çok zor. Fallback zinciri sonuna default fontları ekle.
+- Uzaktan Windows doğrulama: `ssh -i ~/.ssh/riflo-pc-test batuhan@192.168.1.146`; exe `C:\Users\batuhan\riflo.exe`; deploy hash doğrulamalı yap. Pencere yakalama: PrintWindow (PW_RENDERFULLCONTENT=2) ile `wshot3.ps1` — z-order'dan bağımsız çalışır; zamanlanmış görevle interaktif oturumda çalıştır (riflo-cap2 task kalıbı). EnumWindows yalnızca aynı desktop'taki pencereleri görür.
+- macOS'ta görsel iterasyon harness'ı: `/tmp/uiharness` — app.rs kopyası + mock backend; egui macOS'ta da çalışır. DİKKAT: harness gerçek riflo-crypto kullandığı için macOS keychain prompt'u tetikler ve process sessizce ölür — UI render doğrulaması ilk ~5 saniyede yapılmalı.
+- Windows PC %125 DPI scaling kullanıyor — egui logical≠physical piksel.
+- allocate_exact_size, ui.set_max_width cap'ini AŞABİLİR; sağ marj için available_width'ten aritmetik düş.

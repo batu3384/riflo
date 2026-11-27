@@ -727,6 +727,9 @@ impl RifloApp {
             ui.horizontal(|ui| {
                 ui.add_space(34.0);
                 ui.vertical(|ui| {
+                    // sol 34px horizontal strip'ten geliyor — sağ marjı burada kes
+                    let col_w = ui.available_width() - 34.0;
+                    ui.set_max_width(col_w.max(200.0));
                     // başlık — Cihazlarınız 40 bold rounded
                     ui.label(egui::RichText::new(s("Cihazlarınız")).font(bold(34.0)).color(egui::Color32::WHITE));
                     ui.add_space(2.0);
@@ -746,7 +749,8 @@ impl RifloApp {
                     ui.add_space(18.0);
 
                     // Başka ağdaki cihaza bağlan — giriş kartı
-                    let card_w = ui.available_width();
+                    // available_width sütun cap'ini yansitmiyor — sağ marj aritmetik düşülür
+                    let card_w = ui.available_width() - 34.0;
                     let (rect, response) = ui.allocate_exact_size(egui::vec2(card_w, 64.0), egui::Sense::click());
                     paint_glass(ui.painter(), rect, 20.0, response.hovered());
                     let p = ui.painter();
