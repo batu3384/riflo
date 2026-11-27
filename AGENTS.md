@@ -268,6 +268,36 @@ TEST ALTYAPISI (korunan):
 - firewall: allow kuralları eklendi (in+out). Zombie "Windows Güvenliği" dialogu çıkarsa
   kullanıcı tek kez tıklar — release'te kod imzalama çözer
 
+## WEBVIEW PIVOT (2026-11-28, commit'te — İSKELET DERLENIYOR, render debug bekliyor)
+
+Kullanıcı kararı: egui'nin tavanı yetersiz (epaint font rasterization, native blur yok,
+animasyon sınırlı) — "macOS ile tamamen aynı" egui ile imkansız. Pivot: **wry (WebView2/WKWebView)
++ HTML/CSS/JS replica**. client.rs/host.rs backend AYNEN kalır, yalnızca UI katmanı değişir.
+
+Mevcut durum:
+- crates/riflo-winapp/src/webui.rs — wry+tao iskelet, ipc handler stub, `--webui` flag
+- assets/webui/index.html — macOS LibraryView BIREBIR replica (sidebar, ambient mesh bg,
+  glass cards, pills, filter bar, 16:10 device cards, hue-spot) — demo veriyle render ediyor
+- wry 0.57.4 + tao 0.34 bağımlı (0.58 Rust 1.92 istiyor). serde/serde_json eklendi
+- macOS lokal: cargo run -p riflo-winapp → webui::run() (cross-platform — iterasyon BURADA,
+  Windows roundtrip'i gereksiz)
+
+BİLİNEN AÇIK SORUN: macOS'ta pencere açılıyor (görevde görünüyor) ama (1) içerik siyah/boş —
+with_html render edilmedi ya da timing; (2) pencere öne gelmiyor/kayboluyor — LSUIElement ya da
+NSApplication activation policy sorunu olabilir (cargo binary'si bundle değil). Debug yolu:
+wry'nin macOS'ta NSApplication sharedApplication activate gerektirdiğini kontrol et; tao'da
+EventLoopBuilder::with_user_event vs; basit test: with_html yerine with_url("data:text/html,...")
+ya da gerçek http server. WKWebView'de backdrop-filter ÇALIŞIR (Safari motoru).
+
+Sonraki adımlar sıralı:
+1. render+activation fix (üstteki)
+2. IPC: rifloUpdate(devices json) ← Rust push; connect/pair/open_connect_sheet → Rust handler
+   (app.rs discovery/DeviceEntry state'ini webui'ye taşı — daemon thread zaten var)
+3. Windows xwin build: webview2-com crate derlenmesi test edilmeli — RISKLI nokta, erken doğrula
+4. video: NV12 frame'leri WebGL texture'a — mevcut BT.709 shader GLSL olarak taşınabilir,
+   frame'ler base64/binary IPC ile değil SharedArrayBuffer veya custom protocol stream ile
+5. egui app.rs ancak webui feature-parity olunca emekliye ayrılır — parallel yaşam
+
 ## Kalan işler (2026-11-28, test köprüleri temizliği sonrası)
 
 Çözülen büyük işler (detay tarihçesi silindi — hepsi doğrulanmış durumda):

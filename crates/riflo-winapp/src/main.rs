@@ -8,6 +8,7 @@
 #[cfg(windows)]
 mod app;
 mod video_gl;
+mod webui;
 #[cfg(windows)]
 mod autostart;
 #[cfg(windows)]
@@ -27,6 +28,9 @@ mod l10n;
 #[cfg(windows)]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--webui") {
+        webui::run();
+    }
     match args.get(1).map(String::as_str) {
         Some("connect") => {
             // peer id opsiyonel: verilmezse LAN'da mDNS ile host keşfedilir
@@ -126,6 +130,6 @@ fn fatal(message: &str) {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("riflo-winapp yalnızca Windows'ta çalışır");
-    std::process::exit(1);
+    // lokal UI geliştirme köprüsü — ürün Windows'a özel
+    webui::run();
 }
