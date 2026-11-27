@@ -146,6 +146,16 @@ hiç ulaşmıyor çünkü akış 3 karede tıkanıyor). Şüpheler öncelik sır
 2. Reassembler büyük fragmentli karelerde (keyframe ~50KB) jam oluyor olabilir
 3. Harness gerçekten keyframe üretmiyor olabilir — EncodeEngine keyframe isteğini
    işliyor mu kontrol edilmeli
+GÜNCEL KANIT (20sn'lik run): ProcessOutput 40+ kez çağrılıyor — yani decode() ve
+frame_cb SÜREKLİ çalışıyor, pipeline tıkanmıyor! Önce NEED_MORE_INPUT (0xc00d6d72),
+sonra hata 0xc00d36b1'e dönüşüyor (= MF_E_TRANSFORM_TYPE_NOT_SET — output type geçersizleşmiş).
+Hiç "stream change" logu YOK ama refresh başarısızlığı da yok — stream change tetikleniyor
+ama refresh_output_type NV12 bulamadan sessizce başarısız oluyor olabilir (Err döndüğünde
+log var ama Ok(false) yolu yok — incele). MUHTEMEL KÖK: stream change sonrası output type
+yenileme düzgün çalışmıyor → decoder TYPE_NOT_SET'te kalıyor → sonsuza dek 0 kare.
+Ayrıca "decode ok" satırı yalnız 3 — frame 4+'lar decode ok basmıyor ama hata da basmıyor;
+cbn<30 gate'iyle çelişki — decode() içinde erken return yollarını tekrar incele.
+
 SONRAKİ ADIM: frame_cb giriş/çıkış timestamp logu ekip hangi karede bloklandığını gör;
 crates/riflo-net/src/dispatch.rs media pipeline backpressure davranışını incele;
 video_rx recv kullanımına bak; harness encoder çıktısının gerçekten akıp akmadığını
