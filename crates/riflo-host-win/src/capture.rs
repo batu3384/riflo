@@ -63,9 +63,39 @@ impl DxgiCapture {
             let adapter: IDXGIAdapter1 = dxgi_device
                 .GetParent()
                 .map_err(|err| HostError::DeviceCreation(err.message()))?;
-            let output = adapter
-                .EnumOutputs(output_index)
-                .map_err(|_| HostError::NoOutput(output_index))?;
+            // hibrit grafik tuzağı: EnumOutputs sırası masaüstüne bağlı output'u
+            // garanti etmez — bağlı olmayan output'ta DuplicateOutput başarılı olur ama
+            // ilk AcquireNextFrame DXGI_ERROR_INVALID_CALL verir. output_index'e kadar
+            // bağlı output'lar sayılır; bağlı olan yoksa ilk çıktıyla devam edilir.
+            let mut chosen = None;
+            let mut attached_seen = 0u32;
+            let mut idx = 0u32;
+            loop {
+                match adapter.EnumOutputs(idx) {
+                    Ok(candidate) => {
+                        let attached = candidate
+                            .GetDesc()
+                            .map(|d| d.AttachedToDesktop.as_bool())
+                            .unwrap_or(false);
+                        if chosen.is_none() {
+                            chosen = Some(candidate.clone());
+                        }
+                        if attached {
+                            if attached_seen == output_index {
+                                chosen = Some(candidate);
+                                break;
+                            }
+                            attached_seen += 1;
+                        }
+                        idx += 1;
+                        if idx > 8 {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let output = chosen.ok_or(HostError::NoOutput(output_index))?;
             let desc = output
                 .GetDesc()
                 .map_err(|err| HostError::DuplicationFailed(err.message()))?;
@@ -145,7 +175,7 @@ impl DxgiCapture {
             if self.frame_held {
                 self.duplication
                     .ReleaseFrame()
-                    .map_err(|err| HostError::AcquireFailed(err.message()))?;
+                    .map_err(|err| HostError::AcquireFailed(format!("release hr=0x{:08x} {}", err.code().0 as u32, err.message())))?;
                 self.frame_held = false;
             }
             Ok(())
@@ -158,7 +188,7 @@ impl DxgiCapture {
             let byte_len = std::mem::size_of_val(buffer) as u32;
             self.duplication
                 .GetFrameDirtyRects(byte_len, buffer.as_mut_ptr(), &mut size_needed)
-                .map_err(|err| HostError::AcquireFailed(err.message()))?;
+                .map_err(|err| HostError::AcquireFailed(format!("dirtyrects hr=0x{:08x} {}", err.code().0 as u32, err.message())))?;
             Ok(size_needed / std::mem::size_of::<RECT>() as u32)
         }
     }

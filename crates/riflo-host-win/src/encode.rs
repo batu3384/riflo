@@ -31,14 +31,17 @@ pub struct EncodedOutput {
 
 pub struct MftEncoder {
     transform: IMFTransform,
-    output_sample: IMFSample,
+    #[allow(dead_code)]
+    devmgr: Option<windows::Win32::Media::MediaFoundation::IMFDXGIDeviceManager>,
+    output_sample: Option<IMFSample>,
+    output_buf_size: u32,
     width: u32,
     height: u32,
     codec_api: Option<ICodecAPI>,
 }
 
 impl MftEncoder {
-    pub fn new(config: EncoderConfig) -> Result<Self> {
+    pub fn new(config: EncoderConfig, device: Option<&windows::Win32::Graphics::Direct3D11::ID3D11Device>) -> Result<Self> {
         unsafe {
             crate::audio::com_init()?;
             MFStartup(MF_VERSION, 0).map_err(|err| HostError::DeviceCreation(err.message()))?;
@@ -71,7 +74,7 @@ impl MftEncoder {
                 let Some(activate) = activate.take() else {
                     continue;
                 };
-                match Self::try_activate(&activate, config) {
+                match Self::try_activate(&activate, config, device) {
                     Ok(built) => {
                         encoder = Some(built);
                         break;
@@ -80,13 +83,12 @@ impl MftEncoder {
                 }
             }
             windows::Win32::System::Com::CoTaskMemFree(Some(activates.cast()));
-            let encoder = encoder.ok_or(HostError::InvalidConfig("encoder activation failed"))?;
-            let _ = last_error;
+            let encoder = encoder.ok_or(HostError::DeviceCreation(format!("encoder activation failed: {last_error}")))?;
             Ok(encoder)
         }
     }
 
-    unsafe fn try_activate(activate: &IMFActivate, config: EncoderConfig) -> Result<Self> {
+    unsafe fn try_activate(activate: &IMFActivate, config: EncoderConfig, device: Option<&windows::Win32::Graphics::Direct3D11::ID3D11Device>) -> Result<Self> {
         unsafe {
             let transform: IMFTransform = activate
                 .ActivateObject()
@@ -110,16 +112,61 @@ impl MftEncoder {
             transform
                 .SetInputType(0, &input_type, 0)
                 .map_err(|err| HostError::DeviceCreation(err.message()))?;
-            let output_sample =
-                MFCreateSample().map_err(|err| HostError::DeviceCreation(err.message()))?;
-            let buffer = MFCreateMemoryBuffer(OUTPUT_BUFFER_SIZE)
-                .map_err(|err| HostError::DeviceCreation(err.message()))?;
-            output_sample
-                .AddBuffer(&buffer)
-                .map_err(|err| HostError::DeviceCreation(err.message()))?;
+            // DXGI surface input icin zorunlu: encoder'a capture'in D3D device'ini ver.
+            // Olmadan ProcessInput DXGI_ERROR_INVALID_CALL ile reddediyordu.
+            let mut devmgr = None;
+            if let Some(device) = device {
+                use windows::Win32::Media::MediaFoundation::{
+                    MFCreateDXGIDeviceManager, MFT_MESSAGE_SET_D3D_MANAGER,
+                };
+                let mut token = 0_u32;
+                let mut mgr_opt = None;
+                MFCreateDXGIDeviceManager(&mut token, &mut mgr_opt)
+                    .map_err(|err| HostError::DeviceCreation(format!("dxgi devmgr hr=0x{:08x}", err.code().0 as u32)))?;
+                let mgr = mgr_opt.ok_or(HostError::InvalidConfig("dxgi devmgr bos"))?;
+                mgr.ResetDevice(device, token)
+                    .map_err(|err| HostError::DeviceCreation(format!("devmgr reset hr=0x{:08x}", err.code().0 as u32)))?;
+                use windows::core::Interface;
+                let raw = mgr.as_raw() as usize;
+                // E_NOTIMPL donen MFT'ler D3D-aware degil — memory-buffer fallback'e birakilir;
+                // activation'i oldurme, surface denemesi encode_frame'de elenir
+                match transform.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, raw) {
+                    Ok(()) => devmgr = Some(mgr),
+                    Err(err) => crate::diag::dlog(&format!("host: set-d3d-manager pas gecildi hr=0x{:08x}", err.code().0 as u32)),
+                }
+            }
+            use windows::Win32::Media::MediaFoundation::{
+                MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+            };
+            transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
+                .map_err(|err| HostError::DeviceCreation(format!("begin-streaming hr=0x{:08x} {}", err.code().0 as u32, err.message())))?;
+            transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
+                .map_err(|err| HostError::DeviceCreation(format!("start-of-stream hr=0x{:08x} {}", err.code().0 as u32, err.message())))?;
+            // encoder sample'i kendisi mi uretiyor yoksa biz mi verecegiz — cbSize gercek gereksinim
+            let stream_info = transform
+                .GetOutputStreamInfo(0)
+                .map_err(|err| HostError::DeviceCreation(format!("output stream info hr=0x{:08x}", err.code().0 as u32)))?;
+            let provides_samples = (stream_info.dwFlags & windows::Win32::Media::MediaFoundation::MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32) != 0;
+            let needed = (stream_info.cbSize).max(OUTPUT_BUFFER_SIZE);
+            crate::diag::dlog(&format!("host: encoder stream info provides_samples={provides_samples} cbSize={} kullanilan={needed}", stream_info.cbSize));
+            let output_sample = if provides_samples {
+                None
+            } else {
+                let sample = MFCreateSample().map_err(|err| HostError::DeviceCreation(err.message()))?;
+                let buffer = MFCreateMemoryBuffer(needed)
+                    .map_err(|err| HostError::DeviceCreation(err.message()))?;
+                sample
+                    .AddBuffer(&buffer)
+                    .map_err(|err| HostError::DeviceCreation(err.message()))?;
+                Some(sample)
+            };
             Ok(Self {
                 transform,
+                devmgr,
                 output_sample,
+                output_buf_size: needed,
                 width: config.width,
                 height: config.height,
                 codec_api,
@@ -152,9 +199,15 @@ impl MftEncoder {
             input_sample
                 .SetSampleDuration(duration_hns)
                 .map_err(|err| HostError::TextureCopy(err.message()))?;
-            self.transform
-                .ProcessInput(0, &input_sample, 0)
-                .map_err(|err| HostError::AcquireFailed(err.message()))?;
+            if let Err(err) = self.transform.ProcessInput(0, &input_sample, 0) {
+                // 0xc00d36b5 NOTACCEPTING: encoder fifo dolu — once output cek, frame'i atla;
+                // capture loop'un olmemesi lazim (eski davranis supervisor restart dongusuydu)
+                if err.code().0 as u32 == 0xc00d36b5 {
+                    let drained = self.drain_output()?;
+                    return Ok(drained);
+                }
+                return Err(HostError::AcquireFailed(format!("enc-processinput hr=0x{:08x} {}", err.code().0 as u32, err.message())));
+            }
             self.drain_output()
         }
     }
@@ -163,9 +216,12 @@ impl MftEncoder {
         unsafe {
             let mut outputs = Vec::new();
             loop {
+                // provides_samples ise None verilir, MFT kendi sample'ini dondurur;
+                // degilse bizim buffer'li sample kullanilir
+                let give = self.output_sample.clone();
                 let mut data = [MFT_OUTPUT_DATA_BUFFER {
                     dwStreamID: 0,
-                    pSample: std::mem::ManuallyDrop::new(Some(self.output_sample.clone())),
+                    pSample: std::mem::ManuallyDrop::new(give),
                     dwStatus: 0,
                     pEvents: std::mem::ManuallyDrop::new(None),
                 }];
@@ -173,18 +229,24 @@ impl MftEncoder {
                 let result = self.transform.ProcessOutput(0, &mut data, &mut status);
                 let returned =
                     std::mem::replace(&mut data[0].pSample, std::mem::ManuallyDrop::new(None));
-                drop(std::mem::ManuallyDrop::into_inner(returned));
-                if result.is_err() {
+                let returned_sample = std::mem::ManuallyDrop::into_inner(returned);
+                if let Err(err) = result {
+                    use std::sync::atomic::{AtomicU32, Ordering};
+                    static LOGGED: AtomicU32 = AtomicU32::new(0);
+                    if LOGGED.fetch_add(1, Ordering::Relaxed) < 6 {
+                        crate::diag::dlog(&format!("host: drain output hr=0x{:08x}", err.code().0 as u32));
+                    }
                     break;
                 }
-                let total_length = self
-                    .output_sample
+                // dogru sample: MFT dondurmusse o, yoksa bizimki (icine yazilmis olur)
+                let sample = returned_sample.or_else(|| self.output_sample.clone());
+                let Some(sample) = sample else { break };
+                let total_length = sample
                     .GetTotalLength()
                     .map_err(|err| HostError::TextureCopy(err.message()))?;
                 if total_length > 0 {
-                    let timestamp = self.output_sample.GetSampleTime().unwrap_or(0);
-                    let contiguous = self
-                        .output_sample
+                    let timestamp = sample.GetSampleTime().unwrap_or(0);
+                    let contiguous = sample
                         .ConvertToContiguousBuffer()
                         .map_err(|err| HostError::TextureCopy(err.message()))?;
                     {
@@ -205,21 +267,20 @@ impl MftEncoder {
                         }
                     }
                 }
-                self.output_sample
-                    .RemoveAllBuffers()
-                    .map_err(|err| HostError::TextureCopy(err.message()))?;
-                let fresh = MFCreateMemoryBuffer(OUTPUT_BUFFER_SIZE)
-                    .map_err(|err| HostError::TextureCopy(err.message()))?;
-                self.output_sample
-                    .AddBuffer(&fresh)
-                    .map_err(|err| HostError::TextureCopy(err.message()))?;
+                // bizim sample kullaniliyorsa sonraki tur icin buffer'i tazele
+                if let Some(own) = &self.output_sample {
+                    own.RemoveAllBuffers()
+                        .map_err(|err| HostError::TextureCopy(err.message()))?;
+                    let fresh = MFCreateMemoryBuffer(self.output_buf_size)
+                        .map_err(|err| HostError::TextureCopy(err.message()))?;
+                    own.AddBuffer(&fresh)
+                        .map_err(|err| HostError::TextureCopy(err.message()))?;
+                }
             }
             Ok(outputs)
         }
     }
 
-    /// Çalışma zamanında bitrate güncellemesi — ABR/kalite profili bunu kullanır.
-    /// ICodecAPI yoksa (vendor sınırı) false döner; çağıran encoder'ı yeniden kurmayı seçebilir.
     pub fn set_bitrate(&self, bitrate: u32) -> bool {
         use windows::Win32::Media::MediaFoundation::CODECAPI_AVEncCommonMeanBitRate;
         use windows::Win32::System::Variant::VARIANT;

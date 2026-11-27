@@ -1,6 +1,8 @@
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
+mod convert;
+#[cfg(windows)]
 mod decode;
 #[cfg(windows)]
 mod encode;
@@ -21,6 +23,8 @@ pub mod wire;
 
 #[cfg(windows)]
 pub use capture::{AcquiredFrame, DxgiCapture, DxgiFrameInfo};
+#[cfg(windows)]
+pub use convert::Nv12Converter;
 #[cfg(windows)]
 pub use decode::{DecodeCodec, DecodedFrame, MftDecoder};
 #[cfg(windows)]

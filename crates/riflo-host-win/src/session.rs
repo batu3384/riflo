@@ -170,7 +170,8 @@ pub fn run_capture_loop(
     let mut capture = DxgiCapture::new(output_index)?;
     let (mut width, mut height) = capture.dimensions();
     hostlog(&format!("host: capture kuruldu {}x{}", width, height));
-    let mut encoder = MftEncoder::new(control.current_config(width, height))?;
+    let mut encoder = MftEncoder::new(control.current_config(width, height), Some(capture.device()))?;
+    let mut converter = crate::Nv12Converter::new(capture.device(), capture.context(), width, height)?;
     hostlog("host: encoder kuruldu");
     let frame_duration = MftEncoder::frame_duration_hns(config.initial_fps.into());
     let mut timestamp: i64 = 0;
@@ -200,7 +201,8 @@ pub fn run_capture_loop(
                     let dims = capture.dimensions();
                     width = dims.0;
                     height = dims.1;
-                    encoder = MftEncoder::new(control.current_config(width, height))?;
+                    encoder = MftEncoder::new(control.current_config(width, height), Some(capture.device()))?;
+                    converter = crate::Nv12Converter::new(capture.device(), capture.context(), width, height)?;
                     let _ = encoder.force_keyframe();
                 }
                 Err(_) => {
@@ -223,13 +225,13 @@ pub fn run_capture_loop(
             if encoder.set_bitrate(target_bitrate) {
                 applied_bitrate = target_bitrate;
             } else {
-                encoder = MftEncoder::new(control.current_config(width, height))?;
+                encoder = MftEncoder::new(control.current_config(width, height), Some(capture.device()))?;
                 applied_bitrate = target_bitrate;
             }
         }
         // keyframe: önce kesintisiz yol (ICodecAPI), yoksa yeniden kurulum
         if control.take_keyframe_pending() && !encoder.force_keyframe() {
-            encoder = MftEncoder::new(control.current_config(width, height))?;
+            encoder = MftEncoder::new(control.current_config(width, height), Some(capture.device()))?;
         }
         // yayın listesi: ölenleri ayıkla, boşsa pipeline'ı bitir
         let targets: Vec<Arc<HostSession>> = {
@@ -246,7 +248,8 @@ pub fn run_capture_loop(
             capture.release_frame()?;
             continue;
         }
-        let outputs = encoder.encode_frame(&frame.texture, timestamp, frame_duration)?;
+        let nv12 = converter.convert(&frame.texture)?;
+        let outputs = encoder.encode_frame(nv12, timestamp, frame_duration)?;
         {
             use std::sync::atomic::AtomicU64;
             static SENT: AtomicU64 = AtomicU64::new(0);

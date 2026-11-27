@@ -1263,11 +1263,27 @@ fn draw_device_card(ui: &mut egui::Ui, device: &DeviceEntry, active: bool, hover
     );
     let side = scaled.width().min(scaled.height());
     // radyal gradyan yaklaşımı — içten dışa sönümlenen daireler
-    for step in (1..=10).rev() {
-        let t = step as f32 / 10.0;
-        let r = side * 0.75 * t;
-        let alpha = ((1.0 - t) * 0.85 * 0.55 * 255.0) as u8;
-        p.circle_filled(spot_center, r, egui::Color32::from_rgba_unmultiplied(spot.r(), spot.g(), spot.b(), alpha / 4));
+    {
+        // mesh fan — gerçek yumuşak radial glow: merkez vertex renkli, çevre
+        // vertexler transparan. konsantrik daire yaklaşımı sert halka üretiyordu.
+        use egui::epaint::{Mesh, Vertex, WHITE_UV};
+        let mut mesh = Mesh::default();
+        let r = side * 0.75;
+        let center_color = egui::Color32::from_rgba_unmultiplied(spot.r(), spot.g(), spot.b(), 150);
+        let edge_color = egui::Color32::from_rgba_unmultiplied(spot.r(), spot.g(), spot.b(), 0);
+        mesh.vertices.push(Vertex { pos: spot_center, uv: WHITE_UV, color: center_color });
+        let segments = 32;
+        for i in 0..=segments {
+            let angle = (i as f32 / segments as f32) * std::f32::consts::TAU;
+            let pos = spot_center + egui::vec2(angle.cos() * r, angle.sin() * r);
+            mesh.vertices.push(Vertex { pos, uv: WHITE_UV, color: edge_color });
+        }
+        for i in 1..=segments {
+            mesh.add_triangle(0, i as u32, (i + 1) as u32);
+        }
+        // kart sınırına clip — glow taşmasın
+        let clip = p.clip_rect().intersect(scaled);
+        p.with_clip_rect(clip).add(egui::Shape::mesh(mesh));
     }
     // zemin gölgesi — elips
     let shadow_c = spot_center + egui::vec2(0.0, side * 0.27);
