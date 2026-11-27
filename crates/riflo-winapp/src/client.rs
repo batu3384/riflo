@@ -40,6 +40,8 @@ struct Decoded {
 
 /// WndProc'un eriştiği paylaşılan durum — CreateWindowExW lparam üzerinden taşınır.
 struct WindowState {
+    // bkz ClientChannels.endpoint — pencere kapanana dek canlı kalmalı
+    _endpoint: riflo_net::RifloEndpoint,
     input_tx: tokio_mpsc::UnboundedSender<InputMessage>,
     monitor_tx: tokio_mpsc::UnboundedSender<u8>,
     monitor_count: Arc<std::sync::atomic::AtomicU32>,
@@ -119,6 +121,9 @@ pub fn pair_and_save(peer_text: Option<&str>, pin: &str) -> Result<(), String> {
 
 /// setup'tan UI thread'e geçen kanal demeti.
 struct ClientChannels {
+    // endpoint'i yaşatmak ZORUNLU — iroh endpoint'i drop edince tüm bağlantıları
+    // kapanır; pencere ömrünce yaşaması için kanal demetinde taşınır
+    endpoint: riflo_net::RifloEndpoint,
     session: Arc<ClientSession>,
     input_tx: tokio_mpsc::UnboundedSender<InputMessage>,
     monitor_tx: tokio_mpsc::UnboundedSender<u8>,
@@ -201,7 +206,16 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
     let (frame_tx, frame_rx) = std_mpsc::sync_channel::<Decoded>(1);
     let frame_tx = Mutex::new(frame_tx);
     let frame_cb: riflo_net::FrameCallback = {
-        let mut decoder = MftDecoder::new().ok().map(SendDecoder);
+        let mut decoder = match MftDecoder::new() {
+            Ok(d) => {
+                crate::app::uilog("video: MftDecoder olustu");
+                Some(SendDecoder(d))
+            }
+            Err(err) => {
+                crate::app::uilog(&format!("video: MftDecoder HATA: {err}"));
+                None
+            }
+        };
         // akış codec'i host caps seçimine bağlı — Mac host H264'e düşebilir;
         // decoder her zaman HEVC varsayarsa bitstream çözülemez (ekran donar)
         let mut active_wire_codec = 1u8;
@@ -209,6 +223,11 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
         Box::new(move |meta, bytes| {
             use riflo_host_win::DecodeCodec;
             use riflo_protocol::Codec;
+            static CB_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let cbn = CB_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if cbn < 3 {
+                crate::app::uilog(&format!("video: frame_cb #{cbn} codec={:?} len={}", meta.codec, bytes.len()));
+            }
             let wire = match meta.codec {
                 Codec::Hevc => 1u8,
                 Codec::H264 => 3u8,
@@ -217,11 +236,30 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
             if wire != active_wire_codec {
                 if let Some(codec) = DecodeCodec::from_wire(wire) {
                     decoder = riflo_host_win::MftDecoder::with_codec(codec).ok().map(SendDecoder);
+                    crate::app::uilog(&format!("video: decoder codec degisti wire={wire} olustu={}", decoder.is_some()));
                     active_wire_codec = wire;
                 }
             }
-            let Some(decoder) = decoder.as_mut().map(|d| &mut d.0) else { return };
-            let Ok(frames) = decoder.decode(bytes, meta.capture_ts_ns as i64) else { return };
+            let Some(decoder) = decoder.as_mut().map(|d| &mut d.0) else {
+                static NO_DECODER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                if NO_DECODER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 2 {
+                    crate::app::uilog("video: decoder YOK — MftDecoder olusturulamadi");
+                }
+                return;
+            };
+            let frames = match decoder.decode(bytes, meta.capture_ts_ns as i64) {
+                Ok(frames) => frames,
+                Err(err) => {
+                    static DEC_ERR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                    if DEC_ERR.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+                        crate::app::uilog(&format!("video: decode hatasi: {err}"));
+                    }
+                    return;
+                }
+            };
+            if cbn < 3 {
+                crate::app::uilog(&format!("video: decode ok — {} frame cikti", frames.len()));
+            }
             for frame in frames {
                 if let Ok(guard) = frame_tx.lock() {
                     // kanal doluysa beklemeden at — gerçek zamanlı akışta yeniden
@@ -348,6 +386,7 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
     });
 
     Ok(ClientChannels {
+        endpoint,
         session,
         input_tx,
         monitor_tx,
@@ -367,6 +406,8 @@ fn run_window(channels: ClientChannels) {
         loop {
             std::thread::sleep(std::time::Duration::from_secs(2));
             if session.connection().is_closed() {
+                let reason = session.connection().close_reason_text();
+                crate::app::uilog(&format!("video: baglanti kapandi, pencere kapatiliyor — {reason}"));
                 unsafe {
                     use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
                     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -376,6 +417,7 @@ fn run_window(channels: ClientChannels) {
             }
         }
     });
+    crate::app::uilog("video: run_window basladi");
     unsafe {
         let class_name = w!("RifloClientWindow");
         let wc = WNDCLASSW {
@@ -384,9 +426,11 @@ fn run_window(channels: ClientChannels) {
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             ..Default::default()
         };
-        RegisterClassW(&wc);
+        let atom = RegisterClassW(&wc);
+        crate::app::uilog(&format!("video: RegisterClassW atom={atom}"));
 
         let state = Box::new(WindowState {
+            _endpoint: channels.endpoint,
             input_tx: channels.input_tx,
             monitor_tx: channels.monitor_tx,
             monitor_count: channels.monitor_count,
@@ -417,10 +461,13 @@ fn run_window(channels: ClientChannels) {
         let hwnd = match hwnd {
             Ok(hwnd) if !hwnd.0.is_null() => hwnd,
             _ => {
+                let err = windows::Win32::Foundation::GetLastError();
+                crate::app::uilog(&format!("video: CreateWindowExW BASARISIZ err={err:?}"));
                 let _ = Box::from_raw(state_ptr);
                 return;
             }
         };
+        crate::app::uilog(&format!("video: pencere yaratildi hwnd={:?}", hwnd.0));
         let _ = hwnd_tx.send(hwnd.0 as usize);
 
         let mut msg = MSG::default();
@@ -492,6 +539,13 @@ unsafe extern "system" fn wndproc(
                 let mut latest = None;
                 while let Ok(frame) = state.frame_rx.try_recv() {
                     latest = Some(frame);
+                }
+                if latest.is_some() {
+                    static FRAME_LOG_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                    let n = FRAME_LOG_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if n < 3 {
+                        crate::app::uilog(&format!("video: frame alindi #{n}"));
+                    }
                 }
                 if let Some(frame) = latest {
                     *state.video_size.lock().unwrap() = (frame.width, frame.height);
@@ -732,6 +786,7 @@ pub fn connect_detached(peer: PeerId, tx: std_mpsc::Sender<crate::app::UiEvent>)
         };
         match runtime.block_on(setup(Some(peer))) {
             Ok(channels) => {
+                crate::app::uilog("video: setup tamam, pencere aciliyor");
                 let session = Arc::clone(&channels.session);
                 let _ = tx.send(crate::app::UiEvent::SessionStarted {
                     peer: peer_str,
@@ -740,6 +795,7 @@ pub fn connect_detached(peer: PeerId, tx: std_mpsc::Sender<crate::app::UiEvent>)
                 // runtime drop olmasın: net task'leri pencere ömrünce yaşamalı
                 std::mem::forget(runtime);
                 run_window(channels);
+                crate::app::uilog("video: run_window dondu — mesaj dongusu bitti");
             }
             Err(err) => {
                 let _ = tx.send(crate::app::UiEvent::SessionFailed {

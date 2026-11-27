@@ -127,6 +127,14 @@ impl RifloConnection {
         self.inner.close_reason().is_some()
     }
 
+    /// Kapanma nedeninin okunabilir özeti — teşhis logları için.
+    pub fn close_reason_text(&self) -> String {
+        match self.inner.close_reason() {
+            None => "açık".to_string(),
+            Some(reason) => format!("{reason:?}"),
+        }
+    }
+
 }
 
 async fn write_preamble(send: &mut SendStream, kind: StreamKind) -> Result<()> {
