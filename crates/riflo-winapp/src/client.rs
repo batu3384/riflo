@@ -876,6 +876,39 @@ pub fn connect_shared(peer: PeerId, tx: std_mpsc::Sender<crate::app::UiEvent>) {
                         }
                     });
                 }
+                // clipboard pump — native wndproc'un görevini devralır:
+                // yerel değişimleri uzağa, uzaktan gelenleri sisteme uygular
+                {
+                    let clip_tx = channels.clip_tx.clone();
+                    let remote_clip_rx = channels.remote_clip_rx;
+                    std::thread::spawn(move || {
+                        let mut sync = riflo_host_win::ClipboardSync::new();
+                        loop {
+                            // uzaktan gelenleri uygula — wndproc'taki kanonik kalıp
+                            while let Ok(message) = remote_clip_rx.try_recv() {
+                                use riflo_protocol::ClipboardMessage as CM;
+                                let content = match &message {
+                                    CM::Text(t) => Some(riflo_host_win::ClipboardContent::Text(t.clone())),
+                                    CM::ImagePng(b) => Some(riflo_host_win::ClipboardContent::Png(b.clone())),
+                                    _ => None,
+                                };
+                                if let Some(content) = content {
+                                    let _ = sync.apply_remote(&content);
+                                }
+                            }
+                            // yerel değişimi uzağa gönder
+                            if let Some(content) = sync.poll_local_change() {
+                                use riflo_protocol::ClipboardMessage as CM;
+                                let message = match content {
+                                    riflo_host_win::ClipboardContent::Text(t) => CM::Text(t),
+                                    riflo_host_win::ClipboardContent::Png(b) => CM::ImagePng(b),
+                                };
+                                let _ = clip_tx.send(message);
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(350));
+                        }
+                    });
+                }
                 let _ = tx.send(crate::app::UiEvent::SessionStarted {
                     peer: peer_str,
                     session,

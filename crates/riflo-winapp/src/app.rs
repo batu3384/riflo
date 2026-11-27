@@ -695,6 +695,48 @@ impl RifloApp {
     }
 }
 
+/// egui Key → USB HID usage id — macOS RemoteInputView'un keyCode eşlemesine denk.
+/// Yazılabilir karakterler burada değil, Text event'i unicode olarak iletilir.
+fn egui_key_to_hid(key: &egui::Key) -> Option<u32> {
+        use egui::Key as K;
+        Some(match key {
+            K::Enter => 0x28,
+            K::Escape => 0x29,
+            K::Backspace => 0x2a,
+            K::Tab => 0x2b,
+            K::Space => 0x2c,
+            K::ArrowDown => 0x51,
+            K::ArrowLeft => 0x50,
+            K::ArrowRight => 0x4f,
+            K::ArrowUp => 0x52,
+            K::Delete => 0x4c,
+            K::Home => 0x4a,
+            K::End => 0x4d,
+            K::PageUp => 0x4b,
+            K::PageDown => 0x4e,
+            K::F1 => 0x3a, K::F2 => 0x3b, K::F3 => 0x3c, K::F4 => 0x3d,
+            K::F5 => 0x3e, K::F6 => 0x3f, K::F7 => 0x40, K::F8 => 0x41,
+            K::F9 => 0x42, K::F10 => 0x43, K::F11 => 0x44, K::F12 => 0x45,
+            K::Insert => 0x49,
+            _ => return None,
+        })
+    }
+/// Overlay toolbar ikon düğmesi — lucide ikon + hover vurgusu.
+fn toolbar_icon_button(ui: &mut egui::Ui, icon: &str, tooltip: String) -> bool {
+    let size = egui::vec2(30.0, 30.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let tint = if resp.hovered() {
+        egui::Color32::WHITE
+    } else {
+        egui::Color32::from_rgb(190, 196, 208)
+    };
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 7.0, egui::Color32::from_white_alpha(22));
+    }
+    licons::paint(ui.painter(), icon, rect.center(), 16.0, tint);
+    resp.on_hover_text(tooltip).clicked()
+}
+
 fn peer_short(peer: &str) -> String {
     if peer.len() > 12 {
         format!("{}…{}", &peer[..6], &peer[peer.len() - 4..])
@@ -1991,6 +2033,8 @@ impl RifloApp {
         }
     }
 
+
+
     /// Oturum görünümü — macOS SessionWindowView'a denk: video tam yüzey,
     /// üstte overlay kontrol çubuğu, Escape ile çıkış.
     fn draw_session_view(&mut self, ui: &mut egui::Ui, peer: &str) {
@@ -2050,11 +2094,11 @@ impl RifloApp {
         let mut open_controls = false;
         ui.scope_builder(egui::UiBuilder::new().max_rect(bar.shrink2(egui::vec2(12.0, 6.0))), |ui| {
             ui.horizontal_centered(|ui| {
-                if ui.button(egui::RichText::new("✕").size(15.0)).on_hover_text(s("Oturumu kapat")).clicked() {
+                if toolbar_icon_button(ui, "x", s("Oturumu kapat")) {
                     close_session = true;
                 }
                 ui.separator();
-                if ui.button(egui::RichText::new("⚙").size(15.0)).on_hover_text(s("Oturum kontrolleri")).clicked() {
+                if toolbar_icon_button(ui, "settings", s("Oturum kontrolleri")) {
                     open_controls = true;
                 }
                 ui.separator();
@@ -2075,6 +2119,8 @@ impl RifloApp {
             self.session_view = None;
         }
     }
+
+
 
     /// Video alanı input'larını uzak oturuma ilet — macOS RemoteInputView denklemi.
     fn forward_video_input(
@@ -2107,25 +2153,7 @@ impl RifloApp {
                 }
             }
         }
-        if resp.clicked() || resp.drag_started() {
-            if let Some(pos) = resp.interact_pointer_pos() {
-                if let Some((x, y)) = to_remote(pos) {
-                    let _ = tx.send(InputMessage::MouseMove {
-                        mode: MouseMoveMode::Absolute,
-                        x,
-                        y,
-                    });
-                }
-            }
-            let _ = tx.send(InputMessage::MouseButton {
-                button: MouseButton::Left,
-                action: KeyAction::Down,
-            });
-        }
-        if resp.drag_released() || (resp.clicked() && !resp.drag_started()) {
-            // clicked zaten down+up çifti ister — aşağıda ayrıştırılıyor
-        }
-        // egui pointer buton durumu — basit eşleme: press/release çiftleri
+        // egui pointer buton durumu — press/release çiftleri event akışından
         ui.input(|i| {
             for event in &i.events {
                 match event {
@@ -2146,6 +2174,29 @@ impl RifloApp {
                             dx: (delta.x / 12.0) as i16,
                             dy: (delta.y / 12.0) as i16,
                         });
+                    }
+                    egui::Event::Key { key, pressed, modifiers, .. } => {
+                        // ozel tuslar HID usage ile; yazilabilir karakterler Text
+                        // event'i uzerinden unicode flag'le gider
+                        if let Some(usage) = egui_key_to_hid(key) {
+                            if *pressed || !modifiers.any() {
+                                let _ = tx.send(InputMessage::Key {
+                                    usage_id: usage,
+                                    action: if *pressed { KeyAction::Down } else { KeyAction::Up },
+                                });
+                            }
+                        }
+                    }
+                    egui::Event::Text(text) => {
+                        // video alani odaktayken yazilan karakterler — unicode key
+                        for ch in text.chars() {
+                            if ch.is_control() {
+                                continue;
+                            }
+                            let usage = riflo_protocol::UNICODE_KEY_FLAG | ch as u32;
+                            let _ = tx.send(InputMessage::Key { usage_id: usage, action: KeyAction::Down });
+                            let _ = tx.send(InputMessage::Key { usage_id: usage, action: KeyAction::Up });
+                        }
                     }
                     _ => {}
                 }
@@ -2173,7 +2224,7 @@ impl RifloApp {
                 ] {
                     if ui.button(label).clicked() {
                         let session = entry.session.clone();
-                        tokio::spawn(async move {
+                        self.rt.spawn(async move {
                             let _ = session.send_quality_profile(profile).await;
                         });
                     }
@@ -2301,6 +2352,7 @@ impl RifloApp {
         let remote = remote.to_string();
         let peer = peer.to_string();
         let tx = self.events_tx.clone();
+        let rt = self.rt.clone();
         self.rt.spawn(async move {
             let result = async {
                 let downloads = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".into()) + "\\Downloads";
@@ -2309,7 +2361,7 @@ impl RifloApp {
                 // pull yanıtı offer stream'i olarak gelir — CLI deseniyle accept loop
                 let target_for_offer = target.clone();
                 let accept_conn = conn.clone();
-                let accept = tokio::spawn(async move {
+                let accept = rt.spawn(async move {
                     let offer: riflo_net::OfferCallback = std::sync::Arc::new(move |incoming| {
                         let target = target_for_offer.clone();
                         tokio::spawn(async move {
@@ -2424,17 +2476,26 @@ impl eframe::App for RifloApp {
         // yavaş drift için düşük tempolu repaint — 4fps yeterli
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
 
-        let sidebar_w = 228.0;
-        egui::SidePanel::left(egui::Id::new("sidebar"))
-            .exact_width(sidebar_w)
-            .frame(egui::Frame::NONE)
-            .show(ctx, |ui| {
-                let rect = ui.max_rect();
-                self.draw_sidebar(ui, rect);
-            });
+        // oturum aktifken sidebar gizlenir — macOS'ta uzak masaüstü tam yüzeydir
+        if self.session_view.is_none() {
+            let sidebar_w = 228.0;
+            egui::SidePanel::left(egui::Id::new("sidebar"))
+                .exact_width(sidebar_w)
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    let rect = ui.max_rect();
+                    self.draw_sidebar(ui, rect);
+                });
+        }
 
+        let in_session = self.session_view.is_some();
+        let margin = if in_session {
+            egui::Margin::ZERO
+        } else {
+            egui::Margin { left: 30, right: 30, top: 0, bottom: 0 }
+        };
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 30, right: 30, top: 0, bottom: 0 }))
+            .frame(egui::Frame::NONE.inner_margin(margin))
             .show(ctx, |ui| {
                 if let Some(peer) = self.session_view.clone() {
                     self.draw_session_view(ui, &peer);
