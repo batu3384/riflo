@@ -19,7 +19,7 @@ public final class DecodeEngine: @unchecked Sendable {
     public func updateParameterSets(_ sets: CodecParameterSets) throws {
         let description = try Self.makeFormatDescription(sets: sets)
         let outputAttributes: [CFString: Any] = [
-            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferPixelFormatTypeKey: Self.outputPixelFormat(sets),
             kCVPixelBufferMetalCompatibilityKey: true,
             kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary
         ]
@@ -126,6 +126,14 @@ public final class DecodeEngine: @unchecked Sendable {
         session = nil
         formatDescription = nil
         lock.unlock()
+    }
+
+    /// H264 high444 (profile_idc 244) tam renk düzlem ister. Diğer akışlar 4:2:0 kalır.
+    private static func outputPixelFormat(_ sets: CodecParameterSets) -> OSType {
+        guard case .h264(let sps, _) = sets, sps.count > 1, sps[sps.startIndex + 1] == 244 else {
+            return kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        }
+        return kCVPixelFormatType_444YpCbCr8BiPlanarFullRange
     }
 
     private static func makeFormatDescription(sets: CodecParameterSets) throws -> CMFormatDescription {

@@ -6,7 +6,6 @@ import Foundation
 public enum InputInjectionError: Error {
     case accessibilityPermissionMissing
     case eventCreationFailed
-    case screenLocked
 }
 
 public final class InputInjector: @unchecked Sendable {
@@ -20,20 +19,13 @@ public final class InputInjector: @unchecked Sendable {
         AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
     }
 
-    /// SECURITY.md §9: ekran kilitliyken uzak input injection duraklatılır —
-    /// kilit ekranına yazılan parola tuşları dahil hiçbir event enjekte edilmez.
-    /// CGSession sözlüğünden okunur; anahtar yoksa kilitli değil sayılır.
-    private static var screenIsLocked: Bool {
-        guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
-        return (dict["kCGSSessionScreenIsLocked"] as? Bool)
-            ?? (dict["CGSSessionScreenIsLocked"] as? Bool)
-            ?? false
+    /// Kilit ekranı oturum katmanındaki olayları yutar. HID katmanı parola alanına ve tıklamaya ulaşır.
+    public static func deliveryTap(screenLocked: Bool) -> CGEventTapLocation {
+        screenLocked ? .cghidEventTap : .cgSessionEventTap
     }
 
-    private static func throwIfLocked() throws {
-        if screenIsLocked {
-            throw InputInjectionError.screenLocked
-        }
+    private func post(_ event: CGEvent) {
+        event.post(tap: Self.deliveryTap(screenLocked: DisplayWake.screenIsLocked))
     }
 
     // Enjeksiyon durumu: tek bir host oturumunun event sırasıyla güncellenir.
@@ -49,10 +41,18 @@ public final class InputInjector: @unchecked Sendable {
     /// Yakalanan ekranın global (top-left orijinli) sınırları — mutlak koordinatlar ve
     /// göreli hareketin sınırlanması buna göre yapılır; varsayılan ana ekran.
     private var displayBounds: CGRect = CGDisplayBounds(CGMainDisplayID())
+    private var spanPlacements: [SpanPlacement] = []
 
     public func setTargetDisplay(_ displayId: CGDirectDisplayID) {
         stateLock.lock()
         displayBounds = CGDisplayBounds(displayId)
+        spanPlacements = []
+        stateLock.unlock()
+    }
+
+    public func setSpan(_ placements: [SpanPlacement]) {
+        stateLock.lock()
+        spanPlacements = placements
         stateLock.unlock()
     }
 
@@ -70,7 +70,6 @@ public final class InputInjector: @unchecked Sendable {
     public static let unicodeKeyFlag: UInt32 = 0x8000_0000
 
     public func injectKey(hidUsage: UInt32, down: Bool) throws {
-        try Self.throwIfLocked()
         if hidUsage & Self.unicodeKeyFlag != 0 {
             // karakter, bu Mac'in klavye düzeninden bağımsız basılır (ı ş ğ @ { } …)
             guard down, let scalar = Unicode.Scalar(hidUsage & ~Self.unicodeKeyFlag) else { return }
@@ -80,7 +79,7 @@ public final class InputInjector: @unchecked Sendable {
                     throw InputInjectionError.eventCreationFailed
                 }
                 event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
-                event.post(tap: .cgSessionEventTap)
+                post(event)
             }
             return
         }
@@ -95,7 +94,7 @@ public final class InputInjector: @unchecked Sendable {
             throw InputInjectionError.eventCreationFailed
         }
         event.flags = flags
-        event.post(tap: .cgSessionEventTap)
+        post(event)
     }
 
     private static func currentLocation() -> CGPoint {
@@ -117,22 +116,22 @@ public final class InputInjector: @unchecked Sendable {
             throw InputInjectionError.eventCreationFailed
         }
         event.flags = flags
-        event.post(tap: .cgSessionEventTap)
+        post(event)
     }
 
     /// x/y 0…65535 — yakalanan ekranın tamamına normalize.
     public func injectMouseMoveAbsolute(x: Int32, y: Int32) throws {
-        try Self.throwIfLocked()
         stateLock.lock()
         let bounds = displayBounds
+        let span = spanPlacements
         stateLock.unlock()
-        let point = CGPoint(x: bounds.minX + CGFloat(x) / 65535.0 * bounds.width,
-                            y: bounds.minY + CGFloat(y) / 65535.0 * bounds.height)
+        let point = SpanMap.screenPoint(x: x, y: y, placements: span)
+            ?? CGPoint(x: bounds.minX + CGFloat(x) / 65535.0 * bounds.width,
+                       y: bounds.minY + CGFloat(y) / 65535.0 * bounds.height)
         try postMove(to: point)
     }
 
     public func injectMouseMoveRelative(dx: Int32, dy: Int32) throws {
-        try Self.throwIfLocked()
         stateLock.lock()
         let bounds = displayBounds
         stateLock.unlock()
@@ -146,7 +145,6 @@ public final class InputInjector: @unchecked Sendable {
 
     /// button: 0 sol, 1 sağ, 2 orta (protokol sözleşmesi, Windows host ile aynı).
     public func injectMouseButton(button: UInt8, down: Bool) throws {
-        try Self.throwIfLocked()
         let point = Self.currentLocation()
         let (cgButton, downType, upType): (CGMouseButton, CGEventType, CGEventType) = switch button {
         case 1: (.right, .rightMouseDown, .rightMouseUp)
@@ -177,7 +175,7 @@ public final class InputInjector: @unchecked Sendable {
         }
         event.setIntegerValueField(.mouseEventClickState, value: count)
         event.flags = flags
-        event.post(tap: .cgSessionEventTap)
+        post(event)
     }
 
     /// Oturum bitince basılı kalan tuş/modifier bırakılır — kopan bağlantı host'ta
@@ -197,12 +195,11 @@ public final class InputInjector: @unchecked Sendable {
     }
 
     public func injectScroll(dx: Int16, dy: Int16) throws {
-        try Self.throwIfLocked()
         // protokol birimi: satırın 1/10'u (≈1 pt) — piksel kaydırması trackpad gibi akıcı
         guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(dy), wheel2: Int32(dx), wheel3: 0) else {
             throw InputInjectionError.eventCreationFailed
         }
-        event.post(tap: .cgSessionEventTap)
+        post(event)
     }
 }
 

@@ -14,21 +14,27 @@ public struct CaptureConfiguration: Sendable {
     public var minimumFrameInterval: CMTime
     public var queueDepth: Int
     public var captureAudio: Bool
+    public var pixelFormat: OSType
 
-    public init(width: Int, height: Int, fps: Int, queueDepth: Int = 4, captureAudio: Bool = false) {
+    public init(width: Int, height: Int, fps: Int, queueDepth: Int = 4, captureAudio: Bool = false, pixelFormat: OSType = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange) {
         self.width = width
         self.height = height
         self.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
         self.queueDepth = queueDepth
         self.captureAudio = captureAudio
+        self.pixelFormat = pixelFormat
     }
 }
 
 public final class CaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable {
     public weak var output: (any CaptureOutput)?
     public weak var audioOutput: (any CaptureAudioOutput)?
+    /// Ekran uyuyor ya da kare akışı boş: host ekranı uyandırır.
+    public var onDisplayStalled: (@Sendable () -> Void)?
 
     private var stream: SCStream?
+    private var lastDisplay: SCDisplay?
+    private var lastConfiguration: CaptureConfiguration?
     private let outputQueue = DispatchQueue(label: "ai.riflo.capture", qos: .userInteractive)
     // ses dönüşümü + gönderimi video kare teslimini bekletmesin: ayrı kuyruk
     private let audioQueue = DispatchQueue(label: "ai.riflo.capture.audio", qos: .userInitiated)
@@ -42,13 +48,15 @@ public final class CaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable 
 
     public func start(display: SCDisplay, configuration: CaptureConfiguration) async throws {
         activeDisplay = display
+        lastDisplay = display
+        lastConfiguration = configuration
         let filter = SCContentFilter(display: display, excludingWindows: [])
         let streamConfig = SCStreamConfiguration()
         streamConfig.width = configuration.width
         streamConfig.height = configuration.height
         streamConfig.minimumFrameInterval = configuration.minimumFrameInterval
         streamConfig.queueDepth = configuration.queueDepth
-        streamConfig.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        streamConfig.pixelFormat = configuration.pixelFormat
         streamConfig.showsCursor = false
         streamConfig.captureResolution = .best
         streamConfig.capturesAudio = configuration.captureAudio
@@ -90,6 +98,13 @@ public final class CaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable 
         try? await stream.stopCapture()
     }
 
+    /// Akış susunca aynı ekranı yeniden açar. Kodlayıcıya dokunmaz.
+    public func resume() async {
+        guard let display = lastDisplay, let configuration = lastConfiguration else { return }
+        await stop()
+        try? await start(display: display, configuration: configuration)
+    }
+
     public static func availableDisplays() async throws -> [SCDisplay] {
         let content = try await SCShareableContent.current
         return content.displays
@@ -109,9 +124,15 @@ public final class CaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable 
         guard type == .screen, CMSampleBufferDataIsReady(sampleBuffer) else { return }
         guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let first = attachments.first,
-              let statusRaw = first[.status] as? Int,
-              statusRaw == SCFrameStatus.complete.rawValue
+              let statusRaw = first[.status] as? Int
         else { return }
+        if statusRaw == SCFrameStatus.idle.rawValue
+            || statusRaw == SCFrameStatus.blank.rawValue
+            || statusRaw == SCFrameStatus.suspended.rawValue {
+            onDisplayStalled?()
+            return
+        }
+        guard statusRaw == SCFrameStatus.complete.rawValue else { return }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let nanos = pts.nanosecondsSafely

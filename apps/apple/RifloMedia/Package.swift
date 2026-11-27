@@ -8,7 +8,18 @@ let package = Package(
         .library(name: "RifloMedia", targets: ["RifloMedia"])
     ],
     targets: [
-        .target(name: "RifloMedia"),
-        .testTarget(name: "RifloMediaTests", dependencies: ["RifloMedia"])
+        .target(
+            name: "CSharpEncoder",
+            path: "Sources/CSharpEncoder",
+            publicHeadersPath: "include",
+            cSettings: [
+                .unsafeFlags(["-I/opt/homebrew/include"], .when(platforms: [.macOS]))
+            ],
+            linkerSettings: [
+                .unsafeFlags(["/opt/homebrew/lib/libx264.a"], .when(platforms: [.macOS]))
+            ]
+        ),
+        .target(name: "RifloMedia", dependencies: ["CSharpEncoder"]),
+        .testTarget(name: "RifloMediaTests", dependencies: ["RifloMedia", "CSharpEncoder"])
     ]
 )

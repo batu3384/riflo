@@ -73,6 +73,49 @@ public final class PcmConverter: @unchecked Sendable {
             }
         }
 
+        return takeFrames(from: samples)
+    }
+
+    public func convert(buffer: AVAudioPCMBuffer) -> [[Int16]] {
+        guard let converter else { return [] }
+        let ratio = rifloAudioSampleRate / inputFormat.sampleRate
+        let outputCapacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio + 64)
+        guard let outputBuffer = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: outputCapacity) else { return [] }
+        var error: NSError?
+        var consumed = false
+        let status = converter.convert(to: outputBuffer, error: &error) { _, outStatus in
+            if consumed {
+                outStatus.pointee = .noDataNow
+                return nil
+            }
+            consumed = true
+            outStatus.pointee = .haveData
+            return buffer
+        }
+        guard status != .error, error == nil else { return [] }
+        let frameLength = Int(outputBuffer.frameLength)
+        guard frameLength > 0, let int16Data = outputBuffer.int16ChannelData else { return [] }
+        var samples: [Int16] = []
+        let channelCount = Int(outputBuffer.format.channelCount)
+        if outputBuffer.format.isInterleaved {
+            let base = int16Data[0]
+            for index in 0..<(frameLength * channelCount) {
+                samples.append(base[index])
+            }
+        } else {
+            for frame in 0..<frameLength {
+                for channel in 0..<min(channelCount, rifloAudioChannels) {
+                    samples.append(int16Data[channel][frame])
+                }
+                if channelCount == 1, rifloAudioChannels == 2 {
+                    samples.append(int16Data[0][frame])
+                }
+            }
+        }
+        return takeFrames(from: samples)
+    }
+
+    private func takeFrames(from samples: [Int16]) -> [[Int16]] {
         lock.lock()
         accumulated.append(contentsOf: samples)
         var frames: [[Int16]] = []
@@ -242,6 +285,59 @@ public final class AudioPlaybackEngine: @unchecked Sendable {
         engine.stop()
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
+    }
+}
+
+/// İstemci mikrofonu. 20 ms stereo 48 kHz kareler üretir; host hoparlöründe çalınır.
+public final class MicrophoneCapture: @unchecked Sendable {
+    private let engine = AVAudioEngine()
+    private var converter: PcmConverter?
+    public var onFrames: (@Sendable ([[Int16]]) -> Void)?
+
+    public init() {}
+
+    public func start() async throws {
+        let allowed = await Self.requestPermission()
+        guard allowed else { throw MediaError.captureUnavailable("mikrofon izni yok") }
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
+        try session.setActive(true)
+        #endif
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard let converter = PcmConverter(inputFormat: format) else {
+            throw MediaError.captureUnavailable("mikrofon biçimi yok")
+        }
+        self.converter = converter
+        input.removeTap(onBus: 0)
+        input.installTap(onBus: 0, bufferSize: 2048, format: format) { [weak self] buffer, _ in
+            guard let self, let frames = self.converter?.convert(buffer: buffer), !frames.isEmpty else { return }
+            self.onFrames?(frames)
+        }
+        engine.prepare()
+        try engine.start()
+    }
+
+    public func stop() {
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        converter = nil
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        #endif
+    }
+
+    private static func requestPermission() async -> Bool {
+        #if os(iOS)
+        await withCheckedContinuation { continuation in
+            AVAudioSession.sharedInstance().requestRecordPermission { continuation.resume(returning: $0) }
+        }
+        #else
+        await withCheckedContinuation { continuation in
+            AVAudioApplication.requestRecordPermission { continuation.resume(returning: $0) }
+        }
         #endif
     }
 }

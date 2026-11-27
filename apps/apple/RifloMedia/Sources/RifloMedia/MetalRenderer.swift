@@ -141,8 +141,11 @@ public final class MetalRenderer: @unchecked Sendable {
         lastVideoSize = CGSize(width: width, height: height)
         lastPixelBuffer = pixelBuffer
         sizeLock.unlock()
-        guard let yTexture = makeTexture(pixelBuffer: pixelBuffer, plane: 0, width: width, height: height, format: .r8Unorm),
-              let uvTexture = makeTexture(pixelBuffer: pixelBuffer, plane: 1, width: width / 2, height: height / 2, format: .rg8Unorm) else {
+        let uvWidth = CVPixelBufferGetWidthOfPlane(pixelBuffer, 1)
+        let uvHeight = CVPixelBufferGetHeightOfPlane(pixelBuffer, 1)
+        guard uvWidth > 0, uvHeight > 0,
+              let yTexture = makeTexture(pixelBuffer: pixelBuffer, plane: 0, width: width, height: height, format: .r8Unorm),
+              let uvTexture = makeTexture(pixelBuffer: pixelBuffer, plane: 1, width: uvWidth, height: uvHeight, format: .rg8Unorm) else {
             return
         }
         guard let commandBuffer = commandQueue.makeCommandBuffer() else { return }
