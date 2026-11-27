@@ -1,3 +1,25 @@
+## Video renderer tiling artifact — KESIN SUPHELI (siradaki is)
+
+Belirti (2026-11-28 capture): Windows client'ta harness videosu 2x2 karolu/bloklu gorunuyor
+— ust/alt yarida chroma farki, ortada dikey yarilma. Video akiyor, decode calisiyor; bu saf render/stride sorunu.
+
+Kok neden adayi (kanit zinciri hazir): decode.rs ~satir 425 — output sample
+`IMFMediaBuffer::Lock` ile contiguous kopyalaniyor. MFT decoder output'u IMF2DBuffer;
+stride width'ten buyukse (alignment) veya UV plane offset'i aligned height'a goreyse
+padding/offset yanlis yorumlanir — tam bu artifact'i uretir.
+
+Fix yolu: `buffer.cast::<IMF2DBuffer>()` -> `Lock2D(&mut ptr, &mut pitch)` — pitch'i logla,
+stride != width ise satir satir kopyala (Y: height satir x width, sonra UV: height/2 satir
+x width, plane baslangici pitch*height_degil ALIGNMENT'li olabilir — pitch ve total_length
+uzerinden hesapla). Renderer tightly-packed varsayiyor (video_gl.rs) — decode tightly-packed
+uretirse renderer'a dokunmak gerekmez.
+
+Kesin teshis icin tek build: pitch + width + total_length + height loglanmasi yeterli
+(beklenen total = pitch*height*3/2 mi yoksa width*height*3/2 mi — fark stride'i verir).
+
+Firewall notu: ilk acilista Windows Guvenlik Duvari dialogu cikiyor (kod imzasiz) —
+test PC'de "Izin ver" tiklanmali; installer/imzalama fasinda cozulecek (P3-16).
+
 ## Windows host video — COZULDU (commit 04cf7a6, 2026-11-28)
 
 Host encode pipeline uctan uca calisiyor: harness connect testi HEVC frame akisi aliyor
