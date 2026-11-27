@@ -1,3 +1,20 @@
+## Tiling artifact — GUNCEL DURUM (decode.rs stride fix commit'li ama BELIRSIZ)
+
+Lock2D satir-satir kopya eklendi (decode.rs). Son capture: karolu yapi degisti — artik
+dikey gri bandlar var ama harness pattern'i (yatay yumusak gradyan + tek wrap cizgisi)
+ile birebir eslesmiyor. `decode: pitch=` logu HIC gelmedi — Lock2D cast muhtemelen
+basarisiz (HEVC store decoder yazilim — contiguous IMFMediaBuffer veriyor olabilir,
+yani stride=width zaten packed ve artifact'in nedeni BASKA bir sey).
+
+Yonetime adaylari (siradaki oturum icin, oncelikli):
+1. NV12 buffer'i decode sonrasi dosyaya dump edip lokalde ffmpeg/py ile gorsellestir —
+   artifact decoder ciktisinda mi renderer'da mi kesinlesir.
+2. Renderer UV plane offset'i: video_gl tightly-packed w*h + w*h/2 varsayiyor —
+   harness chroma U=(128+idx) uniform oldugundan bandlar chroma'dan gelmez; LUMA
+   tarafinda satir basina ekstra/missing byte varsa bandlar aciklanir.
+3. Output dimensions 1280x896 mi kontrol — 896 SATIR UV icin h/2=448 dogru ama
+   MF 16-aligned height kullanirsa (896 zaten aligned) sorun yok.
+
 ## Video renderer tiling artifact — KESIN SUPHELI (siradaki is)
 
 Belirti (2026-11-28 capture): Windows client'ta harness videosu 2x2 karolu/bloklu gorunuyor

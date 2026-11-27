@@ -422,17 +422,60 @@ impl MftDecoder {
                     .GetTotalLength()
                     .map_err(|err| HostError::TextureCopy(err.message()))?;
                 if total_length > 0 {
-                    let mut nv12 = vec![0_u8; total_length as usize];
                     let buffer = self
                         .output_sample
                         .GetBufferByIndex(0)
                         .map_err(|err| HostError::TextureCopy(err.message()))?;
-                    let mut lock: *mut u8 = std::ptr::null_mut();
-                    buffer
-                        .Lock(&mut lock, None, None)
-                        .map_err(|err| HostError::TextureCopy(err.message()))?;
-                    std::ptr::copy_nonoverlapping(lock, nv12.as_mut_ptr(), nv12.len());
-                    let _ = buffer.Unlock();
+                    // MFT output IMF2DBuffer: stride width'ten buyukse contiguous kopya
+                    // padding'i de alir — renderer tightly-packed varsayinca karolu artifact
+                    // cikiyordu. Lock2D pitch verir; satir satir sikistir.
+                    let (dw, dh) = self.output_dimensions().unwrap_or((0, 0));
+                    let packed_len = (dw * dh * 3 / 2) as usize;
+                    let mut nv12 = vec![0_u8; packed_len.max(total_length as usize)];
+                    let mut copied_packed = false;
+                    if dw > 0 && dh > 0 {
+                        if let Ok(buf2d) = windows::core::Interface::cast::<windows::Win32::Media::MediaFoundation::IMF2DBuffer>(&buffer) {
+                            unsafe {
+                                let mut scanline: *mut u8 = std::ptr::null_mut();
+                                let mut pitch: i32 = 0;
+                                if buf2d.Lock2D(&mut scanline, &mut pitch).is_ok() {
+                                    let pitch = pitch as usize;
+                                    use std::sync::atomic::{AtomicU32, Ordering};
+                                    static LOGGED: AtomicU32 = AtomicU32::new(0);
+                                    if LOGGED.fetch_add(1, Ordering::Relaxed) < 3 {
+                                        crate::diag::dlog(&format!("decode: pitch={pitch} width={dw} height={dh} total={total_length}"));
+                                    }
+                                    let (w, h) = (dw as usize, dh as usize);
+                                    if pitch >= w && packed_len <= nv12.len() {
+                                        for row in 0..h {
+                                            let src = scanline.add(row * pitch);
+                                            let dst = nv12.as_mut_ptr().add(row * w);
+                                            std::ptr::copy_nonoverlapping(src, dst, w);
+                                        }
+                                        let uv_src_base = scanline.add(pitch * h);
+                                        let uv_dst_base = nv12.as_mut_ptr().add(w * h);
+                                        for row in 0..(h / 2) {
+                                            let src = uv_src_base.add(row * pitch);
+                                            let dst = uv_dst_base.add(row * w);
+                                            std::ptr::copy_nonoverlapping(src, dst, w);
+                                        }
+                                        nv12.truncate(packed_len);
+                                        copied_packed = true;
+                                    }
+                                    let _ = buf2d.Unlock2D();
+                                }
+                            }
+                        }
+                    }
+                    if !copied_packed {
+                        nv12.truncate(total_length as usize);
+                        let mut lock: *mut u8 = std::ptr::null_mut();
+                        buffer
+                            .Lock(&mut lock, None, None)
+                            .map_err(|err| HostError::TextureCopy(err.message()))?;
+                        std::ptr::copy_nonoverlapping(lock, nv12.as_mut_ptr(), nv12.len());
+                        let _ = buffer.Unlock();
+                    }
                     // boyutlar output type'tan okunur — decoder stream change sonrası günceller
                     let (width, height) = self.output_dimensions().unwrap_or((0, 0));
                     frames.push(DecodedFrame {
