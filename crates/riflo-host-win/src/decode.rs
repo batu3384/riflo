@@ -166,38 +166,10 @@ impl MftDecoder {
             transform
                 .SetInputType(0, &input_type, 0)
                 .map_err(|err| HostError::DeviceCreation(format!("SetInputType: {} ({:#x})", err.message(), err.code().0 as u32)))?;
-            // output type'ı decoder'ın kendi önerdiği tipten al — kendi frame size
-            // ve interlace özniteliklerini taşır; el yapımı tip ATTRIBUTENOTFOUND'a takılıyor
-            let mut output_type = None;
-            for index in 0..16_u32 {
-                match transform.GetOutputAvailableType(0, index) {
-                    Ok(candidate) => {
-                        if let Ok(subtype) = candidate.GetGUID(&MF_MT_SUBTYPE) {
-                            if subtype == MFVideoFormat_NV12 {
-                                output_type = Some(candidate);
-                                break;
-                            }
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-            let output_type = match output_type {
-                Some(t) => t,
-                None => {
-                    let handmade = make_decode_type(MFVideoFormat_NV12)?;
-                    if width > 0 && height > 0 {
-                        let packed = ((width as u64) << 32) | height as u64;
-                        handmade
-                            .SetUINT64(&MF_MT_FRAME_SIZE, packed)
-                            .map_err(|err| HostError::DeviceCreation(format!("output frame size: {}", err.message())))?;
-                    }
-                    handmade
-                }
-            };
-            transform
-                .SetOutputType(0, &output_type, 0)
-                .map_err(|err| HostError::DeviceCreation(format!("SetOutputType: {} ({:#x})", err.message(), err.code().0 as u32)))?;
+            // kanonik MFT pattern: output type başta SET EDİLMEZ — decoder ilk
+            // ProcessOutput'ta stream-change döndürür, o noktada GetOutputAvailableType
+            // gerçek çözünürlüklü tipi verir. Baştan dummy boyutla set etmek store HEVC
+            // decoder'ı sonsuz stream-change döngüsüne sokuyordu.
             let output_sample =
                 MFCreateSample().map_err(|err| HostError::DeviceCreation(err.message()))?;
             let buffer = MFCreateMemoryBuffer(DECODE_OUTPUT_BUFFER_SIZE)
