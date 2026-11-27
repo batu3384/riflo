@@ -224,8 +224,12 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
             use riflo_protocol::Codec;
             static CB_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let cbn = CB_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if cbn < 3 {
-                crate::app::uilog(&format!("video: frame_cb #{cbn} codec={:?} len={}", meta.codec, bytes.len()));
+            if cbn < 3 || meta.keyframe || cbn % 60 == 0 {
+                crate::app::uilog(&format!("video: frame_cb #{cbn} codec={:?} len={} key={}", meta.codec, bytes.len(), meta.keyframe));
+            }
+            if meta.keyframe && cbn < 40 {
+                let hex: String = bytes.iter().take(24).map(|b| format!("{b:02x}")).collect();
+                crate::app::uilog(&format!("video: keyframe ilk24: {hex}"));
             }
             let wire = match meta.codec {
                 Codec::Hevc => 1u8,

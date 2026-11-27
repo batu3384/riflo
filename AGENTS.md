@@ -156,6 +156,19 @@ yenileme düzgün çalışmıyor → decoder TYPE_NOT_SET'te kalıyor → sonsuz
 Ayrıca "decode ok" satırı yalnız 3 — frame 4+'lar decode ok basmıyor ama hata da basmıyor;
 cbn<30 gate'iyle çelişki — decode() içinde erken return yollarını tekrar incele.
 
+FİNAL TEŞHİS (26a89c8 sonrası deneyler):
+- Keyframe'ler ULAŞIYOR (frame #0/#27 key=true) — keyframe istek yolu çalışıyor
+- Bitstream DOĞRU: ilk keyframe hex 0000001a 4001... = len 26 + nal type 32 (VPS) —
+  length-prefixed HEVC, VPS/SPS/PPS in-band. wire.rs dönüşümü doğru
+- TYPE_NOT_SET stream-change olarak ele alınınca refresh ÇALIŞTI ("output type yenilendi")
+- AMA input frame size kaldırılınca sonsuz stream-change döngüsü (decode hiç dönmüyor)
+  → input type'ta frame size ZORUNLU, ama 1920x1080 dummy gerçek 640x480 ile uyuşmuyor
+DOĞRU ÇÖZÜM (kanonik MFT pattern): input type'ı MSDN'e göre yalnız MAJOR+SUBTYPE ile kur,
+OUTPUT TYPE'I HİÇ BAŞTAN SET ETME — ilk ProcessOutput stream-change döndürür, o noktada
+GetOutputAvailableType gerçek boyutlu tip verir, onu set et. Dummy frame size'a hiç
+girme. Gerekirse SPS'ten gerçek boyutu parse et (HEVC SPS parsing) ve input type'ı onunla kur.
+Ayrıca stream-change refresh döngüsüne max-iterasyon koruması koy (sonsuz loop engelle).
+
 SONRAKİ ADIM: frame_cb giriş/çıkış timestamp logu ekip hangi karede bloklandığını gör;
 crates/riflo-net/src/dispatch.rs media pipeline backpressure davranışını incele;
 video_rx recv kullanımına bak; harness encoder çıktısının gerçekten akıp akmadığını

@@ -275,6 +275,7 @@ impl MftDecoder {
                     Err(_) => break,
                 }
             }
+            crate::diag::dlog("decode: refresh — hic nv12 output type yok");
             Err(HostError::InvalidConfig("no nv12 output type after stream change"))
         }
     }
@@ -299,7 +300,13 @@ impl MftDecoder {
                     // bitstream'den öğrendi — output type'ı yenile ve drain'e devam et.
                     // Bu olmazsa boyut uyuşmazlığında decoder hiç kare üretmez.
                     const MF_E_TRANSFORM_STREAM_CHANGE: i32 = 0xC00D36B5_u32 as i32;
-                    if err.code().0 == MF_E_TRANSFORM_STREAM_CHANGE {
+                    // TYPE_NOT_SET (0xc00d36b1): store HEVC decoder stream change'i
+                    // klasik kod yerine output type'i geçersizleştirerek bildiriyor —
+                    // ikisi de aynı yenileme yoluna girer
+                    const MF_E_TRANSFORM_TYPE_NOT_SET: i32 = 0xC00D36B1_u32 as i32;
+                    if err.code().0 == MF_E_TRANSFORM_STREAM_CHANGE
+                        || err.code().0 == MF_E_TRANSFORM_TYPE_NOT_SET
+                    {
                         match self.refresh_output_type() {
                             Ok(()) => {
                                 crate::diag::dlog("decode: stream change — output type yenilendi");
