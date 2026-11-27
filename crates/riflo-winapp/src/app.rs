@@ -2498,7 +2498,7 @@ impl eframe::App for RifloApp {
 
         // oturum aktifken sidebar gizlenir — macOS'ta uzak masaüstü tam yüzeydir
         if self.session_view.is_none() {
-            let sidebar_w = 228.0;
+            let sidebar_w = 200.0;
             egui::SidePanel::left(egui::Id::new("sidebar"))
                 .exact_width(sidebar_w)
                 .frame(egui::Frame::NONE)
