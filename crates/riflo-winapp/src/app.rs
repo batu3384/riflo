@@ -435,6 +435,7 @@ pub struct RifloApp {
     hover_t: HashMap<String, f32>,
     start_time: std::time::Instant,
     lan_only: bool,
+    forgetting: Option<String>,
 }
 
 // ==================== uygulama ====================
@@ -486,6 +487,7 @@ impl RifloApp {
             hover_t: HashMap::new(),
             start_time: std::time::Instant::now(),
             lan_only: false,
+            forgetting: None,
         };
         let tx2 = tx.clone();
         app.rt.spawn(async move {
@@ -590,6 +592,26 @@ impl RifloApp {
                 }
             }
         }
+    }
+
+    /// Eşleşmeyi kaldır — trusted store'dan revoke + oturum varsa kapat + UI state.
+    fn revoke_device(&mut self, peer: &str) {
+        if let Some(entry) = self.devices.get_mut(peer) {
+            entry.trusted = false;
+        }
+        self.trusted_keys.remove(peer);
+        self.sessions.remove(peer);
+        // persistent store — arka planda (keyring/DPAPI bloklayabilir)
+        let peer_string = peer.to_string();
+        std::thread::spawn(move || {
+            let trusted = TrustedPeers::persistent("riflo-default-trusted");
+            trusted.load().ok();
+            if let Ok(peer_id) = peer_string.parse::<riflo_net::PeerId>() {
+                if let Ok(key) = riflo_crypto::DevicePublicKey::from_bytes(peer_id.as_bytes()) {
+                    let _ = trusted.revoke(&key);
+                }
+            }
+        });
     }
 
     fn connect_to(&mut self, peer_id: &str) {
@@ -1280,7 +1302,9 @@ fn begin_card(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
         .corner_radius(egui::CornerRadius::same(24))
         .inner_margin(egui::Margin::symmetric(22, 20));
     frame.show(ui, |ui| {
-        ui.set_max_width(width - 44.0);
+        // kesin genişlik — max_width yalnızca üst sınır, içerik küçükse kart
+        // büzüşüyordu (Dil kartı diğerlerinden dar görünüyordu)
+        ui.set_width(width - 44.0);
         // frame rect'i henüz çizildi — painter üzerinden gölge alttan gelmeli;
         // egui'de frame fill çizimi bizden önce olduğu için gölgeyi içeriğin
         // arkasına değil kartın hemen çevresine hafifçe uygularız
@@ -1520,6 +1544,56 @@ impl RifloApp {
                             state.privacy_shield.store(privacy, Ordering::Relaxed);
                         }
                     });
+                    ui.add_space(16.0);
+
+                    // eşleşmiş cihazlar — macOS SettingsView "Eşleşmiş cihazlar" kartı
+                    let paired: Vec<DeviceEntry> = self.devices.values().filter(|d| d.trusted).cloned().collect();
+                    let subtitle = if paired.is_empty() {
+                        s("Henüz eşleşmiş cihaz yok.")
+                    } else {
+                        s("Unutulan cihazla açık oturum kapanır.")
+                    };
+                    let mut forget_target: Option<String> = None;
+                    let mut cancel_forget = false;
+                    let mut confirm_forget: Option<String> = None;
+                    begin_card(ui, cw, |ui| {
+                        card_header(ui, s("Eşleşmiş cihazlar"), Some(subtitle));
+                        ui.add_space(6.0);
+                        if paired.is_empty() {
+                            ui.label(egui::RichText::new(s("Karşı cihazda eşleştirme kodunu gösterin, sonra listeden ona dokunun.")).font(text(13.0)).color(secondary()));
+                        }
+                        for device in &paired {
+                            let is_confirming = self.forgetting.as_deref() == Some(device.peer_id.as_str());
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
+                                licons::paint(ui.painter(), licons::for_platform(&device.platform), r.center(), 17.0, ACCENT);
+                                ui.label(egui::RichText::new(if device.name.is_empty() { s("İsimsiz cihaz") } else { device.name.clone() }).font(text(13.5)).color(egui::Color32::WHITE));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if is_confirming {
+                                        if small_danger_button(ui, s("Unut")).clicked() {
+                                            confirm_forget = Some(device.peer_id.clone());
+                                        }
+                                        if glass_button(ui, s("Vazgeç"), false).clicked() {
+                                            cancel_forget = true;
+                                        }
+                                    } else if small_danger_button(ui, s("Unut")).clicked() {
+                                        forget_target = Some(device.peer_id.clone());
+                                    }
+                                });
+                            });
+                            ui.add_space(4.0);
+                        }
+                    });
+                    if let Some(id) = forget_target {
+                        self.forgetting = Some(id);
+                    }
+                    if cancel_forget {
+                        self.forgetting = None;
+                    }
+                    if let Some(id) = confirm_forget {
+                        self.forgetting = None;
+                        self.revoke_device(&id);
+                    }
                     ui.add_space(30.0);
                 });
             });
