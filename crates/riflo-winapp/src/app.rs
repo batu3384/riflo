@@ -138,6 +138,84 @@ fn text(size: f32) -> egui::FontId { egui::FontId::proportional(size) }
 
 // ==================== vektör ikonlar (SF Symbol karşılıkları) ====================
 
+// ---------- lucide ikon sistemi ----------
+// Lucide (ISC) stroke ikonları — SF Symbol estetiğinin özgür karşılığı.
+// Beyaz rasterize edilmiş PNG'ler gömülü; çizerken tint uygulanır.
+mod licons {
+    use eframe::egui;
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    static PNGS: &[(&str, &[u8])] = &[
+        ("monitor", include_bytes!("../assets/icons/monitor.png")),
+        ("laptop", include_bytes!("../assets/icons/laptop.png")),
+        ("smartphone", include_bytes!("../assets/icons/smartphone.png")),
+        ("settings", include_bytes!("../assets/icons/settings.png")),
+        ("globe", include_bytes!("../assets/icons/globe.png")),
+        ("chevron-right", include_bytes!("../assets/icons/chevron-right.png")),
+        ("radar", include_bytes!("../assets/icons/radar.png")),
+        ("qr-code", include_bytes!("../assets/icons/qr-code.png")),
+        ("copy", include_bytes!("../assets/icons/copy.png")),
+        ("folder", include_bytes!("../assets/icons/folder.png")),
+        ("x", include_bytes!("../assets/icons/x.png")),
+        ("layout-grid", include_bytes!("../assets/icons/layout-grid.png")),
+        ("play", include_bytes!("../assets/icons/play.png")),
+        ("circle-plus", include_bytes!("../assets/icons/circle-plus.png")),
+    ];
+
+    fn decode(bytes: &[u8]) -> egui::ColorImage {
+        let decoder = png::Decoder::new(bytes);
+        let mut reader = decoder.read_info().expect("png decode");
+        let mut buf = vec![0u8; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut buf).expect("png frame");
+        egui::ColorImage::from_rgba_unmultiplied(
+            [info.width as usize, info.height as usize],
+            &buf[..info.buffer_size()],
+        )
+    }
+
+    fn texture(ctx: &egui::Context, name: &str) -> Option<egui::TextureId> {
+        // TextureHandle reference-counted — drop edilirse doku manager'dan silinir.
+        // Bu yüzden handle'ın kendisi cache'te tutulur, yalnızca id değil.
+        static CACHE: OnceLock<Mutex<HashMap<String, egui::TextureHandle>>> = OnceLock::new();
+        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut cache = cache.lock().ok()?;
+        if let Some(handle) = cache.get(name) {
+            return Some(handle.id());
+        }
+        let bytes = PNGS.iter().find(|(n, _)| *n == name)?.1;
+        let img = decode(bytes);
+        let tex = ctx.load_texture(format!("licon-{name}"), img, egui::TextureOptions::LINEAR);
+        let id = tex.id();
+        cache.insert(name.to_string(), tex);
+        Some(id)
+    }
+
+    /// İkonu merkezde `size` logical px kareye tint rengiyle çizer.
+    pub fn paint(painter: &egui::Painter, name: &str, center: egui::Pos2, size: f32, tint: egui::Color32) {
+        let Some(id) = texture(painter.ctx(), name) else { return };
+        let rect = egui::Rect::from_center_size(center, egui::vec2(size, size));
+        painter.image(id, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), tint);
+    }
+
+    /// creation callback'te tüm ikonları önceden yükle — paint sırasında
+    /// load_texture egui'de güvenilir çalışmıyor (doku GPU'ya çıkmıyor)
+    pub fn preload(ctx: &egui::Context) {
+        for (name, _) in PNGS {
+            let _ = texture(ctx, name);
+        }
+    }
+
+    /// platform adına göre ikon adı
+    pub fn for_platform(platform: &str) -> &'static str {
+        match platform {
+            "ios" => "smartphone",
+            "macos" => "laptop",
+            _ => "monitor",
+        }
+    }
+}
+
 mod icon {
     use eframe::egui;
 
@@ -670,6 +748,50 @@ fn paint_ambient(painter: &egui::Painter, rect: egui::Rect, time: f32) {
 /// cam yüzey — dolgu + üstten hafif parlama + ince kenarlık
 /// macOS tarzı yumuşak düşüş gölgesi — katmanlı genişleyen rounded rect'ler.
 /// Kartların/hapların altına çizilir; hafif aşağı ofsetli.
+/// Riflo.brand — accent→cyan diagonal gradyan (Theme.swift: topLeading→bottomTrailing).
+/// Rounded rect'i fan tessellation ile doldurur — köşe taşması yok.
+fn paint_brand_gradient(painter: &egui::Painter, rect: egui::Rect, radius: f32) {
+    use egui::epaint::{Mesh, Vertex, WHITE_UV};
+    let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    // gradyan rengi — normalize diagonal koordinat (topLeading→bottomTrailing)
+    let color_at = |pos: egui::Pos2| -> egui::Color32 {
+        let tx = (pos.x - rect.min.x) / rect.width().max(1.0);
+        let ty = (pos.y - rect.min.y) / rect.height().max(1.0);
+        let t = ((tx + ty) / 2.0).clamp(0.0, 1.0);
+        egui::Color32::from_rgb(
+            (ACCENT.r() as f32 + (CYAN.r() as f32 - ACCENT.r() as f32) * t) as u8,
+            (ACCENT.g() as f32 + (CYAN.g() as f32 - ACCENT.g() as f32) * t) as u8,
+            (ACCENT.b() as f32 + (CYAN.b() as f32 - ACCENT.b() as f32) * t) as u8,
+        )
+    };
+    // çevre noktaları — köşe yayları dahil (saat yönü)
+    let mut perimeter: Vec<egui::Pos2> = Vec::new();
+    let corners = [
+        (egui::pos2(rect.max.x - radius, rect.min.y + radius), -90.0f32, 0.0f32),   // sağ üst
+        (egui::pos2(rect.max.x - radius, rect.max.y - radius), 0.0, 90.0),          // sağ alt
+        (egui::pos2(rect.min.x + radius, rect.max.y - radius), 90.0, 180.0),        // sol alt
+        (egui::pos2(rect.min.x + radius, rect.min.y + radius), 180.0, 270.0),       // sol üst
+    ];
+    const STEPS: usize = 5;
+    for (center, a0, a1) in corners {
+        for i in 0..=STEPS {
+            let ang = (a0 + (a1 - a0) * i as f32 / STEPS as f32).to_radians();
+            perimeter.push(center + egui::vec2(ang.cos() * radius, ang.sin() * radius));
+        }
+    }
+    let mut mesh = Mesh::default();
+    let center = rect.center();
+    mesh.vertices.push(Vertex { pos: center, uv: WHITE_UV, color: color_at(center) });
+    for p in &perimeter {
+        mesh.vertices.push(Vertex { pos: *p, uv: WHITE_UV, color: color_at(*p) });
+    }
+    let n = perimeter.len() as u32;
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 fn paint_soft_shadow(painter: &egui::Painter, rect: egui::Rect, radius: f32, blur: f32, alpha: u8) {
     let layers = 5;
     for i in (1..=layers).rev() {
@@ -773,11 +895,12 @@ impl RifloApp {
             }
             let icon_color = if selected { ACCENT } else { secondary() };
             let ic_center = egui::pos2(row.min.x + 10.0 + 11.0, row.center().y);
-            match ic {
-                "devices" => icon::devices(painter, ic_center, 8.5, icon_color, 1.4),
-                "macmini" => icon::macmini(painter, ic_center, 8.5, icon_color, 1.4),
-                _ => icon::gear(painter, ic_center, 8.5, icon_color, 1.4),
-            }
+            let licon_name = match ic {
+                "devices" => "layout-grid",
+                "macmini" => "monitor",
+                _ => "settings",
+            };
+            licons::paint(painter, licon_name, ic_center, 17.0, icon_color);
             painter.text(
                 egui::pos2(row.min.x + 10.0 + 22.0 + 10.0, row.center().y),
                 egui::Align2::LEFT_CENTER, title,
@@ -838,7 +961,7 @@ impl RifloApp {
                     let p = ui.painter();
                     let globe_c = egui::pos2(rect.min.x + 12.0 + 20.0, rect.center().y);
                     p.circle_filled(globe_c, 20.0, white_alpha(18));
-                    icon::globe(p, globe_c, 11.0, ACCENT, 1.5);
+                    licons::paint(p, "globe", globe_c, 20.0, ACCENT);
                     p.text(
                         egui::pos2(rect.min.x + 12.0 + 40.0 + 12.0, rect.center().y - 10.0),
                         egui::Align2::LEFT_CENTER, s("Başka ağdaki cihaza bağlan"),
@@ -850,7 +973,7 @@ impl RifloApp {
                         s("Evden uzaktayken veya hücresel veride — QR ya da kimlikle, uçtan uca şifreli"),
                         text(11.5), secondary(),
                     );
-                    icon::chevron_right(p, egui::pos2(rect.max.x - 22.0, rect.center().y), 8.0, tertiary(), 2.0);
+                    licons::paint(p, "chevron-right", egui::pos2(rect.max.x - 22.0, rect.center().y), 18.0, tertiary());
                     if response.clicked() { connect_by_id = true; }
                     ui.add_space(22.0);
 
@@ -861,7 +984,7 @@ impl RifloApp {
                     if !nearby.is_empty() {
                         ui.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
-                            icon::radar(ui.painter(), r.center(), 9.0, CYAN);
+                            licons::paint(ui.painter(), "radar", r.center(), 18.0, CYAN);
                             ui.label(egui::RichText::new(s("Yakında bulundu")).font(bold(17.0)).color(egui::Color32::WHITE));
                             ui.label(egui::RichText::new(s("Eşleşmek için dokunun")).font(text(13.0)).color(secondary()));
                         });
@@ -964,7 +1087,7 @@ fn draw_nearby_pill(ui: &mut egui::Ui, device: &DeviceEntry) -> bool {
     // platform simgesi — 42px daire, brand gradyan %25 zemin
     let ic_c = egui::pos2(rect.min.x + 8.0 + 21.0, rect.center().y);
     p.circle_filled(ic_c, 21.0, egui::Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), 64));
-    icon::platform(p, &device.platform, ic_c, 10.0, egui::Color32::WHITE, 1.4);
+    licons::paint(p, licons::for_platform(&device.platform), ic_c, 20.0, egui::Color32::WHITE);
 
     let name = if device.name.is_empty() { s("İsimsiz cihaz") } else { device.name.clone() };
     p.text(
@@ -989,7 +1112,7 @@ fn draw_nearby_pill(ui: &mut egui::Ui, device: &DeviceEntry) -> bool {
         egui::pos2(rect.max.x - 10.0 - 32.0, rect.center().y),
         egui::vec2(60.0, 30.0),
     );
-    p.rect_filled(btn, 15.0, ACCENT);
+    paint_brand_gradient(p, btn, 15.0);
     p.text(btn.center(), egui::Align2::CENTER_CENTER, s("Eşleş"), bold(13.0), egui::Color32::WHITE);
     response.clicked()
 }
@@ -1054,7 +1177,7 @@ fn draw_device_card(ui: &mut egui::Ui, device: &DeviceEntry, active: bool, hover
     // cihaz simgesi — ultralight beyaz
     let glyph_c = spot_center - egui::vec2(0.0, side * 0.02);
     let glyph_alpha = if dimmed { 110 } else { 235 };
-    icon::platform(p, &device.platform, glyph_c, side * 0.21, egui::Color32::from_white_alpha(glyph_alpha), 1.6);
+    licons::paint(p, licons::for_platform(&device.platform), glyph_c, side * 0.42, egui::Color32::from_white_alpha(glyph_alpha));
 
     // ---- alt karartma: clear → black 0.15 → black 0.78 ----
     {
@@ -1085,7 +1208,7 @@ fn draw_device_card(ui: &mut egui::Ui, device: &DeviceEntry, active: bool, hover
     let badge_c = scaled.min + egui::vec2(14.0 + 16.0, 14.0 + 16.0);
     p.circle_filled(badge_c, 16.0, glass_fill_strong());
     p.circle_stroke(badge_c, 16.0, egui::Stroke::new(1.0, white_alpha(20)));
-    icon::platform(p, &device.platform, badge_c, 8.0, egui::Color32::WHITE, 1.3);
+    licons::paint(p, licons::for_platform(&device.platform), badge_c, 15.0, egui::Color32::WHITE);
 
     if active || device.online {
         let (label, tint, sym) = if active { (s("Etkin"), ACCENT, true) } else { (s("Çevrimiçi"), ONLINE, false) };
@@ -1098,7 +1221,7 @@ fn draw_device_card(ui: &mut egui::Ui, device: &DeviceEntry, active: bool, hover
         p.rect_filled(chip, 12.0, glass_fill());
         p.rect_stroke(chip, 12.0, egui::Stroke::new(1.0, white_alpha(20)), egui::StrokeKind::Inside);
         if sym {
-            icon::play(p, egui::pos2(chip.min.x + 13.0, chip.center().y), 5.0, tint);
+            licons::paint(p, "play", egui::pos2(chip.min.x + 13.0, chip.center().y), 12.0, tint);
         } else {
             p.circle_filled(egui::pos2(chip.min.x + 13.0, chip.center().y), 3.5, tint);
         }
@@ -1130,7 +1253,7 @@ fn draw_device_card(ui: &mut egui::Ui, device: &DeviceEntry, active: bool, hover
         let pr = 22.0 * (0.7 + 0.3 * hover_t);
         p.circle_filled(play_c, pr, egui::Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), (0.75 * alpha as f32) as u8));
         p.circle_stroke(play_c, pr, egui::Stroke::new(1.0, white_alpha((alpha as f32 * 0.2) as u8)));
-        icon::play(p, play_c, 7.0, egui::Color32::from_white_alpha(alpha));
+        licons::paint(p, "play", play_c, 16.0, egui::Color32::from_white_alpha(alpha));
     }
 
     // ---- kenarlık + gölge ----
@@ -1235,7 +1358,7 @@ impl RifloApp {
                         ui.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(egui::vec2(52.0, 52.0), egui::Sense::hover());
                             ui.painter().circle_filled(r.center(), 26.0, egui::Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), 40));
-                            icon::macmini(ui.painter(), r.center(), 13.0, ACCENT, 1.8);
+                            licons::paint(ui.painter(), "monitor", r.center(), 24.0, ACCENT);
                             ui.add_space(6.0);
                             ui.vertical(|ui| {
                                 ui.label(egui::RichText::new(host_name()).font(bold(19.0)).color(egui::Color32::WHITE));
@@ -1329,7 +1452,7 @@ impl RifloApp {
                         ui.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::hover());
                             ui.painter().circle_filled(r.center(), 20.0, white_alpha(18));
-                            icon::globe(ui.painter(), r.center(), 11.0, ACCENT, 1.5);
+                            licons::paint(ui.painter(), "globe", r.center(), 20.0, ACCENT);
                             ui.add_space(6.0);
                             ui.vertical(|ui| {
                                 ui.label(egui::RichText::new(s("Diğer cihazda: Riflo › Uzaktaki cihaza bağlan › bu kimliği yapıştırın.")).font(text(12.5)).color(secondary()));
@@ -1357,7 +1480,7 @@ impl RifloApp {
                         for device in trusted_devices {
                             ui.horizontal(|ui| {
                                 let (r, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
-                                icon::platform(ui.painter(), &device.platform, r.center(), 9.0, secondary(), 1.3);
+                                licons::paint(ui.painter(), licons::for_platform(&device.platform), r.center(), 18.0, secondary());
                                 ui.vertical(|ui| {
                                     ui.label(egui::RichText::new(if device.name.is_empty() { s("Adsız cihaz") } else { device.name.clone() }).font(bold(13.0)).color(egui::Color32::WHITE));
                                 });
@@ -1505,7 +1628,7 @@ fn plus_button(ui: &mut egui::Ui, label: String) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(w, 34.0), egui::Sense::click());
     let p = ui.painter();
     paint_glass(p, rect, rect.height() / 2.0, response.hovered());
-    icon::plus_circle(p, egui::pos2(rect.min.x + 20.0, rect.center().y), 8.0, egui::Color32::WHITE);
+    licons::paint(p, "circle-plus", egui::pos2(rect.min.x + 20.0, rect.center().y), 18.0, egui::Color32::WHITE);
     p.text(
         egui::pos2(rect.min.x + 20.0 + 10.0 + 4.0, rect.center().y),
         egui::Align2::LEFT_CENTER, label, bold(13.0), egui::Color32::WHITE,
@@ -2061,6 +2184,7 @@ pub fn run() {
         Box::new(move |cc| {
             install_fonts(&cc.egui_ctx);
             configure_style(&cc.egui_ctx);
+            licons::preload(&cc.egui_ctx);
             Ok(Box::new(RifloApp::new(handle.clone())))
         }),
     );
