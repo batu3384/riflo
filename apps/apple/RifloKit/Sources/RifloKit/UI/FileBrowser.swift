@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 /// Uzak makinenin klasörü. Klasöre girilir, dosya indirilir, seçilen klasöre yüklenir.
 public struct FileBrowser: View {
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     @Bindable var session: RemoteSession
     @Environment(\.dismiss) private var dismiss
     @State private var importing = false
@@ -15,7 +16,7 @@ public struct FileBrowser: View {
         NavigationStack {
             Group {
                 if let error = session.remoteListError, session.remoteFiles.isEmpty {
-                    ContentUnavailableView("Klasör açılamadı", systemImage: "folder.badge.questionmark", description: Text(error))
+                    ContentUnavailableView("\(L10n.s("Klasör açılamadı"))", systemImage: "folder.badge.questionmark", description: Text(error))
                 } else {
                     List(session.remoteFiles) { file in
                         Button {
@@ -52,13 +53,13 @@ public struct FileBrowser: View {
                 ToolbarItem(placement: .cancellationAction) {
                     HStack {
                         if session.canLeaveRemoteFolder {
-                            Button("Yukarı", systemImage: "chevron.up") { session.leaveRemoteFolder() }
+                            Button("\(L10n.s("Yukarı"))", systemImage: "chevron.up") { session.leaveRemoteFolder() }
                         }
                         Button("Kapat") { dismiss() }
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Yükle", systemImage: "square.and.arrow.up") { importing = true }
+                    Button("\(L10n.s("Yükle"))", systemImage: "square.and.arrow.up") { importing = true }
                         .disabled(session.remotePath.isEmpty)
                 }
             }

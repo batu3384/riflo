@@ -25,7 +25,8 @@ public enum Riflo {
     }()
 
     @MainActor public static func relativeString(_ date: Date) -> String {
-        relative.localizedString(for: date, relativeTo: .now)
+        relative.locale = Locale(identifier: L10n.active == "tr" ? "tr_TR" : "en_US")
+        return relative.localizedString(for: date, relativeTo: .now)
     }
 
     /// Her cihaza sabit, kendine özgü bir renk tonu (kimlikten türetilir).
@@ -47,9 +48,9 @@ extension Image {
 
 @MainActor extension Device {
     public var statusText: String {
-        if isOnline { return isPaired ? "Hazır · Yerel ağ" : "Yakında · eşleşmemiş" }
-        if let lastUsed { return "Son bağlantı \(Riflo.relativeString(lastUsed))" }
-        return "İnternet üzerinden"
+        if isOnline { return isPaired ? L10n.s("Hazır · Yerel ağ") : L10n.s("Yakında · eşleşmemiş") }
+        if let lastUsed { return L10n.f("Son bağlantı %@", Riflo.relativeString(lastUsed)) }
+        return L10n.s("İnternet üzerinden")
     }
 }
 
@@ -126,7 +127,7 @@ struct StatusDot: View {
         .frame(width: 14, height: 14)
         .onAppear { startPulse() }
         .onChange(of: online) { _, _ in startPulse() }
-        .accessibilityLabel(online ? "Çevrimiçi" : "Çevrimdışı")
+        .accessibilityLabel(online ? L10n.s("Çevrimiçi") : L10n.s("Çevrimdışı"))
     }
 
     private func startPulse() {

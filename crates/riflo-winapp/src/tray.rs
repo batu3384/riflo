@@ -13,21 +13,24 @@ use crate::host::HostState;
 
 /// Tray ana döngüsü — bu fonksiyon hiç dönmeyen Win32 mesaj pompasıdır.
 pub fn run(state: Arc<HostState>, device_name: String) -> ! {
+    crate::l10n::load();
     let menu = Menu::new();
-    let status = MenuItem::new("Kontrol eden yok", false, None);
-    let kill_all = MenuItem::new("Tüm bağlantıları kes", false, None);
-    let show_pin = MenuItem::new("Eşleştirme kodu göster", true, None);
-    let access = CheckMenuItem::new("Uzaktan erişim", true, true, None);
-    let approval = CheckMenuItem::new("Her bağlantıda onay iste", true, false, None);
+    let status = MenuItem::new(crate::l10n::s("Kontrol eden yok"), false, None);
+    let kill_all = MenuItem::new(crate::l10n::s("Tüm bağlantıları kes"), false, None);
+    let show_pin = MenuItem::new(crate::l10n::s("Eşleştirme kodu göster"), true, None);
+    let access = CheckMenuItem::new(crate::l10n::s("Uzaktan erişim"), true, true, None);
+    let approval = CheckMenuItem::new(crate::l10n::s("Her bağlantıda onay iste"), true, false, None);
     let autostart = CheckMenuItem::new(
-        "Windows ile başlat",
+        &crate::l10n::s("Windows ile başlat"),
         true,
         crate::autostart::is_enabled(),
         None,
     );
-    let quit = MenuItem::new("Çıkış", true, None);
+    let quit = MenuItem::new(crate::l10n::s("Çıkış"), true, None);
+    let lang_tr = CheckMenuItem::new("Türkçe", true, !crate::l10n::is_en(), None);
+    let lang_en = CheckMenuItem::new("English", true, crate::l10n::is_en(), None);
     let _ = menu.append_items(&[
-        &status, &kill_all, &show_pin, &access, &approval, &autostart, &quit,
+        &status, &kill_all, &show_pin, &access, &approval, &autostart, &lang_tr, &lang_en, &quit,
     ]);
 
     let icon_idle = app_icon(false);
@@ -48,6 +51,8 @@ pub fn run(state: Arc<HostState>, device_name: String) -> ! {
     let approval_id = approval.id().clone();
     let autostart_id = autostart.id().clone();
     let quit_id = quit.id().clone();
+    let lang_tr_id = lang_tr.id().clone();
+    let lang_en_id = lang_en.id().clone();
 
     let mut shown_session_count = usize::MAX;
     loop {
@@ -56,9 +61,9 @@ pub fn run(state: Arc<HostState>, device_name: String) -> ! {
         if count != shown_session_count {
             shown_session_count = count;
             status.set_text(if count == 0 {
-                "Kontrol eden yok".to_string()
+                crate::l10n::s("Kontrol eden yok")
             } else {
-                format!("⚠ {count} cihaz bu PC'yi kontrol ediyor")
+                crate::l10n::f("⚠ {count} cihaz bu PC'yi kontrol ediyor", count)
             });
             kill_all.set_enabled(count > 0);
             let _ = tray.set_icon(Some(if count > 0 {
@@ -111,6 +116,19 @@ pub fn run(state: Arc<HostState>, device_name: String) -> ! {
                 let enabled = !crate::autostart::is_enabled();
                 crate::autostart::set_enabled(enabled);
                 autostart.set_checked(enabled);
+            } else if event.id == lang_tr_id || event.id == lang_en_id {
+                let en = event.id == lang_en_id;
+                crate::l10n::persist(if en { 1 } else { 0 });
+                lang_tr.set_checked(!en);
+                lang_en.set_checked(en);
+                // menü metinleri yeni dilde tazelenir
+                kill_all.set_text(crate::l10n::s("Tüm bağlantıları kes"));
+                show_pin.set_text(crate::l10n::s("Eşleştirme kodu göster"));
+                access.set_text(crate::l10n::s("Uzaktan erişim"));
+                approval.set_text(crate::l10n::s("Her bağlantıda onay iste"));
+                autostart.set_text(crate::l10n::s("Windows ile başlat"));
+                quit.set_text(crate::l10n::s("Çıkış"));
+                shown_session_count = usize::MAX;
             } else if event.id == quit_id {
                 state.stop.store(true, Ordering::Relaxed);
                 std::process::exit(0);

@@ -7,6 +7,7 @@ public struct LibraryView: View {
     let banner: AnyView?
     let onOpen: (RemoteSession) -> Void
     var showsBackdrop: Bool = true
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     @State private var filter: Filter = .all
     @State private var pairing: Device?
     @State private var connectById = false
@@ -63,7 +64,7 @@ public struct LibraryView: View {
                     case .starting:
                         StartingView()
                     case .failed(let message):
-                        ContentUnavailableView("Riflo başlatılamadı", systemImage: "exclamationmark.triangle", description: Text(message))
+                        ContentUnavailableView("\(L10n.s("Riflo başlatılamadı"))", systemImage: "exclamationmark.triangle", description: Text(message))
                     case .ready:
                         if directory.devices.isEmpty {
                             EmptyLibrary()
@@ -84,25 +85,25 @@ public struct LibraryView: View {
             .rifloHideScrollLine()
         }
         .preferredColorScheme(.dark)
-        .alert("Cihaz unutulsun mu?", isPresented: Binding(
+        .alert("\(L10n.s("Cihaz unutulsun mu?"))", isPresented: Binding(
             get: { forgetting != nil },
             set: { if !$0 { forgetting = nil } }
         )) {
-            Button("Vazgeç", role: .cancel) { forgetting = nil }
-            Button("Unut", role: .destructive) {
+            Button("\(L10n.s("Vazgeç"))", role: .cancel) { forgetting = nil }
+            Button("\(L10n.s("Unut"))", role: .destructive) {
                 if let device = forgetting { directory.forget(device) }
                 forgetting = nil
             }
         } message: {
-            Text("\(forgetting?.displayName ?? "") ile eşleşme kaldırılır. Tekrar bağlanmak için karşı cihazda yeni bir eşleştirme kodu gerekir.")
+            Text(L10n.f("%@ ile eşleşme kaldırılır. Tekrar bağlanmak için karşı cihazda yeni bir eşleştirme kodu gerekir.", forgetting?.displayName ?? ""))
         }
-        .alert("Uyandırma", isPresented: Binding(
+        .alert("\(L10n.s("Uyandırma"))", isPresented: Binding(
             get: { wakeNotice != nil },
             set: { if !$0 { wakeNotice = nil } }
         )) {
-            Button("Tamam", role: .cancel) { wakeNotice = nil }
+            Button("\(L10n.s("Tamam"))", role: .cancel) { wakeNotice = nil }
         } message: {
-            Text(wakeNotice ?? "")
+            Text(L10n.s(wakeNotice ?? ""))
         }
         .sheet(item: $pairing) { device in
             PairingSheet(directory: directory, device: device) { paired in
@@ -122,7 +123,7 @@ public struct LibraryView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Cihazlarınız")
+            Text(L10n.s("Cihazlarınız"))
                 .font(.system(size: compact ? 34 : 40, weight: .bold, design: .rounded))
             let online = directory.devices.filter(\.isOnline).count
             HStack(spacing: 8) {
@@ -149,8 +150,8 @@ public struct LibraryView: View {
                     .frame(width: 40, height: 40)
                     .glassEffect(.regular, in: .circle)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Başka ağdaki cihaza bağlan").font(.headline)
-                    Text("Evden uzaktayken veya hücresel veride — QR ya da kimlikle, uçtan uca şifreli")
+                    Text(L10n.s("Başka ağdaki cihaza bağlan")).font(.headline)
+                    Text(L10n.s("Evden uzaktayken veya hücresel veride — QR ya da kimlikle, uçtan uca şifreli"))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Spacer(minLength: 0)
@@ -165,15 +166,15 @@ public struct LibraryView: View {
 
     private func summary(online: Int) -> String {
         let total = directory.pairedDevices.count
-        if total == 0 { return online > 0 ? "Yakında \(online) cihaz bulundu" : "Ağ taranıyor" }
-        return "\(total) cihaz · \(online) çevrimiçi"
+        if total == 0 { return online > 0 ? L10n.f("Yakında %d cihaz bulundu", online) : L10n.s("Ağ taranıyor") }
+        return L10n.f("%d cihaz · %d çevrimiçi", total, online)
     }
 
     private var nearby: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 RadarIcon().frame(width: 18, height: 18)
-                SectionHeader(title: "Yakında bulundu", detail: "Eşleşmek için dokunun")
+                SectionHeader(title: L10n.s("Yakında bulundu"), detail: L10n.s("Eşleşmek için dokunun"))
             }
             ScrollView(.horizontal) {
                 HStack(spacing: 12) {
@@ -192,11 +193,11 @@ public struct LibraryView: View {
         VStack(alignment: .leading, spacing: 16) {
             ViewThatFits(in: .horizontal) {
                 HStack {
-                    SectionHeader(title: "Kayıtlı cihazlar")
+                    SectionHeader(title: L10n.s("Kayıtlı cihazlar"))
                     filterBar
                 }
                 VStack(alignment: .leading, spacing: 12) {
-                    SectionHeader(title: "Kayıtlı cihazlar")
+                    SectionHeader(title: L10n.s("Kayıtlı cihazlar"))
                     ScrollView(.horizontal) { filterBar.padding(.vertical, 2) }
                         .scrollIndicators(.hidden)
                         .scrollClipDisabled()
@@ -204,9 +205,9 @@ public struct LibraryView: View {
             }
             if paired.isEmpty {
                 VStack(spacing: 12) {
-                    Text("Bu filtrede cihaz yok.")
+                    Text(L10n.s("Bu filtrede cihaz yok."))
                         .foregroundStyle(.secondary)
-                    Button("Tüm cihazları göster") {
+                    Button("\(L10n.s("Tüm cihazları göster"))") {
                         withAnimation(.snappy) { filter = .all }
                     }
                     .buttonStyle(.glass)
@@ -230,7 +231,7 @@ public struct LibraryView: View {
                     Button {
                         withAnimation(.snappy) { filter = item }
                     } label: {
-                        Label(item.rawValue, systemImage: item.symbol)
+                        Label(L10n.s(item.rawValue), systemImage: item.symbol)
                             .labelStyle(.titleOnly)
                             .font(.caption.weight(.semibold))
                             .lineLimit(1)
@@ -248,16 +249,16 @@ public struct LibraryView: View {
 
     @ViewBuilder
     private func menu(for device: Device) -> some View {
-        Button("Bağlan", systemImage: "play.fill") { open(device) }
+        Button("\(L10n.s("Bağlan"))", systemImage: "play.fill") { open(device) }
         if device.canWake && !device.isOnline {
-            Button("Uyandır", systemImage: "power") {
+            Button("\(L10n.s("Uyandır"))", systemImage: "power") {
                 wakeNotice = directory.wake(device)
-                    ? "Uyandırma paketi gönderildi. Cihaz açılırsa listede belirir."
-                    : "Bu cihaz uzaktan uyandırılamıyor. Karşı Mac'te Riflo bir kez açıkken eşleşmiş olmalı."
+                    ? L10n.s("Uyandırma paketi gönderildi. Cihaz açılırsa listede belirir.")
+                    : L10n.s("Bu cihaz uzaktan uyandırılamıyor. Karşı Mac'te Riflo bir kez açıkken eşleşmiş olmalı.")
             }
         }
         Divider()
-        Button("Cihazı unut", systemImage: "trash", role: .destructive) { forgetting = device }
+        Button("\(L10n.s("Cihazı unut"))", systemImage: "trash", role: .destructive) { forgetting = device }
     }
 
     @State private var forgetting: Device?
@@ -292,7 +293,7 @@ struct DeviceCard<CardMenu: View>: View {
                 .buttonStyle(PressableStyle())
                 .accessibilityLabel(device.displayName)
                 .accessibilityValue(device.statusText)
-                .accessibilityHint("Bağlanır")
+                .accessibilityHint(L10n.s("Bağlanır"))
                 .accessibilityIdentifier("device-\(device.id)")
             Menu { cardMenu } label: {
                 Image(systemName: "ellipsis")
@@ -304,7 +305,7 @@ struct DeviceCard<CardMenu: View>: View {
             .menuIndicator(.hidden)
             .padding(.trailing, 70)
             .padding(.bottom, 14)
-            .accessibilityLabel("Cihaz eylemleri")
+            .accessibilityLabel(L10n.s("Cihaz eylemleri"))
             .accessibilityIdentifier("device-menu-\(device.id)")
         }
         .scaleEffect(hovering ? 1.02 : 1)
@@ -329,9 +330,9 @@ struct DeviceCard<CardMenu: View>: View {
                         .glassEffect(.regular, in: .circle)
                     Spacer()
                     if session?.isAlive == true {
-                        GlassChip(text: "Açık", symbol: "play.fill", tint: Riflo.accent)
+                        GlassChip(text: L10n.s("Açık"), symbol: "play.fill", tint: Riflo.accent)
                     } else if device.isOnline {
-                        GlassChip(text: "Çevrimiçi", symbol: "circle.fill", tint: Riflo.online)
+                        GlassChip(text: L10n.s("Çevrimiçi"), symbol: "circle.fill", tint: Riflo.online)
                     }
                 }
                 Spacer(minLength: 0)
@@ -386,9 +387,9 @@ private struct NearbyPill: View {
                     .background(Riflo.brand.opacity(0.25), in: Circle())
                 VStack(alignment: .leading, spacing: 2) {
                     Text(device.displayName).font(.headline).lineLimit(1)
-                    Text(device.platform.label + " · yerel ağ").font(.caption).foregroundStyle(.secondary).lineLimit(2).minimumScaleFactor(0.8)
+                    Text(device.platform.label + L10n.s(" · yerel ağ")).font(.caption).foregroundStyle(.secondary).lineLimit(2).minimumScaleFactor(0.8)
                 }
-                Text("Eşleş")
+                Text(L10n.s("Eşleş"))
                     .font(.callout.weight(.semibold))
                     .padding(.horizontal, 14).padding(.vertical, 7)
                     .foregroundStyle(.white)
@@ -401,7 +402,7 @@ private struct NearbyPill: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(device.displayName)
         .accessibilityValue(device.statusText)
-        .accessibilityHint("Eşleştirme kodu sorar")
+        .accessibilityHint(L10n.s("Eşleştirme kodu sorar"))
         .accessibilityIdentifier("device-\(device.id)")
     }
 }
@@ -443,9 +444,9 @@ private struct StartingView: View {
     var body: some View {
         VStack(spacing: 14) {
             ProgressView().controlSize(.large)
-            Text("Riflo hazırlanıyor…").foregroundStyle(.secondary)
+            Text(L10n.s("Riflo hazırlanıyor…")).foregroundStyle(.secondary)
             if slow {
-                Text("Cihaz kimliği anahtar zincirinden okunuyor. Bir izin penceresi açıldıysa \"Her Zaman İzin Ver\"i seçin.")
+                Text(L10n.s("Cihaz kimliği anahtar zincirinden okunuyor. Bir izin penceresi açıldıysa \"Her Zaman İzin Ver\"i seçin."))
                     .font(.callout)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 380)
@@ -492,7 +493,7 @@ private struct EmptyLibrary: View {
                 withAnimation(.linear(duration: 3.5).repeatForever(autoreverses: false)) { spin = true }
             }
             VStack(spacing: 8) {
-                Text("Cihazlar aranıyor").font(.system(.title2, design: .rounded).weight(.bold))
+                Text(L10n.s("Cihazlar aranıyor")).font(.system(.title2, design: .rounded).weight(.bold))
                 Text(hint)
                     .multilineTextAlignment(.center)
                     .foregroundStyle(.secondary)
@@ -512,16 +513,16 @@ private struct EmptyLibrary: View {
 
     private var hint: String {
         #if os(iOS)
-        "Kontrol etmek istediğiniz bilgisayarda Riflo'yu açıp uzaktan erişimi etkinleştirin; aynı Wi-Fi'deyse burada belirir. iPhone kontrol eden taraftır — karşı cihazın listesinde iPhone görünmez."
+        L10n.s("Kontrol etmek istediğiniz bilgisayarda Riflo'yu açıp uzaktan erişimi etkinleştirin; aynı Wi-Fi'deyse burada belirir. iPhone kontrol eden taraftır — karşı cihazın listesinde iPhone görünmez.")
         #else
-        "Kontrol etmek istediğiniz bilgisayarda Riflo'yu açıp uzaktan erişimi etkinleştirin. Aynı ağdaysa burada kendiliğinden belirir."
+        L10n.s("Kontrol etmek istediğiniz bilgisayarda Riflo'yu açıp uzaktan erişimi etkinleştirin. Aynı ağdaysa burada kendiliğinden belirir.")
         #endif
     }
 
     @ViewBuilder private var steps: some View {
-        Step(number: 1, symbol: "desktopcomputer", text: "Bilgisayarda Riflo › Uzaktan erişimi açın")
-        Step(number: 2, symbol: "qrcode", text: "Eşleştirme kodunu gösterin")
-        Step(number: 3, symbol: "hand.tap", text: "Burada cihaza dokunup kodu girin")
+        Step(number: 1, symbol: "desktopcomputer", text: L10n.s("Bilgisayarda Riflo › Uzaktan erişimi açın"))
+        Step(number: 2, symbol: "qrcode", text: L10n.s("Eşleştirme kodunu gösterin"))
+        Step(number: 3, symbol: "hand.tap", text: L10n.s("Burada cihaza dokunup kodu girin"))
     }
 
     private struct Step: View {

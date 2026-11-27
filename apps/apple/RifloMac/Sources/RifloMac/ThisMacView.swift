@@ -6,6 +6,7 @@ import SwiftUI
 /// "Bu Mac" — bu Mac'e uzaktan erişim. Kurulumu yukarıdan aşağı tek akış:
 /// erişimi aç → izinleri ver → yeni cihaz ekle.
 struct ThisMacView: View {
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     @Bindable var host: HostService
     var showsBackdrop: Bool = true
     @Bindable private var preferences = Preferences.shared
@@ -56,11 +57,11 @@ struct ThisMacView: View {
                 }
             }
             Spacer()
-            Toggle("Uzaktan erişim", isOn: Binding(get: { host.running }, set: { host.setEnabled($0) }))
+            Toggle(L10n.s("Uzaktan erişim"), isOn: Binding(get: { host.running }, set: { host.setEnabled($0) }))
                 .toggleStyle(.switch)
                 .controlSize(.large)
                 .labelsHidden()
-                .accessibilityLabel("Uzaktan erişim")
+                .accessibilityLabel(L10n.s("Uzaktan erişim"))
                 .accessibilityIdentifier("riflo-sharing-toggle")
         }
         .padding(22)
@@ -74,9 +75,9 @@ struct ThisMacView: View {
     private var activeBanner: some View {
         HStack(spacing: 12) {
             Image(systemName: "eye.fill").foregroundStyle(Riflo.warning)
-            Text("Bu Mac şu anda uzaktan kontrol ediliyor").font(.headline)
+            Text(L10n.s("Bu Mac şu anda uzaktan kontrol ediliyor")).font(.headline)
             Spacer()
-            Button("Tüm bağlantıları kes", role: .destructive) { host.disconnectAll() }
+            Button("\(L10n.s("Tüm bağlantıları kes"))", role: .destructive) { host.disconnectAll() }
                 .buttonStyle(.glassProminent)
                 .tint(Riflo.danger)
                 .accessibilityIdentifier("riflo-terminate-all")
@@ -86,17 +87,17 @@ struct ThisMacView: View {
     }
 
     private var permissions: some View {
-        card("İzinler", subtitle: "macOS, ekranın paylaşılması ve uzaktan kontrol için iki izin ister.") {
-            PermissionRow(title: "Ekran Kaydı", detail: "Ekran görüntüsünü karşı cihaza göndermek için",
+        card(L10n.s("İzinler"), subtitle: L10n.s("macOS, ekranın paylaşılması ve uzaktan kontrol için iki izin ister.")) {
+            PermissionRow(title: L10n.s("Ekran Kaydı"), detail: L10n.s("Ekran görüntüsünü karşı cihaza göndermek için"),
                           granted: host.screenRecordingGranted, action: host.requestScreenRecording)
             Divider()
-            PermissionRow(title: "Erişilebilirlik", detail: "Karşı cihazın fare ve klavyesini bu Mac'e uygulamak için",
+            PermissionRow(title: L10n.s("Erişilebilirlik"), detail: L10n.s("Karşı cihazın fare ve klavyesini bu Mac'e uygulamak için"),
                           granted: host.accessibilityGranted, action: host.requestAccessibility)
         }
     }
 
     private var pairing: some View {
-        card("Yeni cihaz ekle", subtitle: "iPhone, iPad veya başka bir Mac'te Riflo'yu açın, bu Mac'e dokunun ve kodu girin. Her cihaz bir kez eşleşir.") {
+        card(L10n.s("Yeni cihaz ekle"), subtitle: L10n.s("iPhone, iPad veya başka bir Mac'te Riflo'yu açın, bu Mac'e dokunun ve kodu girin. Her cihaz bir kez eşleşir.")) {
             if let code = host.pairingCode {
                 HStack(alignment: .center, spacing: 26) {
                     if let qr = host.pairingQr, let image = QRCode.image(qr) {
@@ -113,14 +114,14 @@ struct ThisMacView: View {
                             .monospacedDigit()
                             .textSelection(.enabled)
                             .accessibilityIdentifier("riflo-pairing-code")
-                        Text("Kod tek kullanımlık; kullanılınca ya da 2 dakikada yenilenir.")
+                        Text(L10n.s("Kod tek kullanımlık; kullanılınca ya da 2 dakikada yenilenir."))
                             .font(.callout).foregroundStyle(.secondary)
                         Button("Bitti") { host.endPairing() }
                             .buttonStyle(.glass)
                     }
                 }
             } else {
-                Button("Eşleştirme kodu göster", systemImage: "plus.circle.fill") { host.beginPairing() }
+                Button("\(L10n.s("Eşleştirme kodu göster"))", systemImage: "plus.circle.fill") { host.beginPairing() }
                     .buttonStyle(.glassProminent)
                     .controlSize(.large)
                     .accessibilityIdentifier("riflo-pairing-start")
@@ -130,9 +131,9 @@ struct ThisMacView: View {
 
     /// Başka ağdan bağlanma: cihaz kimliği + (ilk sefer) eşleştirme kodu.
     private var remoteAccess: some View {
-        card("Başka ağdan bağlanma", subtitle: preferences.lanOnly
-             ? "Kapalı — Ayarlar'da \"Yalnızca yerel ağ\" açık. İnternet üzerinden bağlantı kurulmaz."
-             : "İnternet üzerinden uçtan uca şifreli bağlantı. Doğrudan bağlantı kurulamazsa şifreli röle kullanılır; röle içeriği göremez.") {
+        card(L10n.s("Başka ağdan bağlanma"), subtitle: preferences.lanOnly
+             ? L10n.s("Kapalı — Ayarlar'da \"Yalnızca yerel ağ\" açık. İnternet üzerinden bağlantı kurulmaz.")
+             : L10n.s("İnternet üzerinden uçtan uca şifreli bağlantı. Doğrudan bağlantı kurulamazsa şifreli röle kullanılır; röle içeriği göremez.")) {
             if !preferences.lanOnly {
                 HStack(alignment: .top, spacing: 14) {
                     Image(systemName: "globe")
@@ -141,7 +142,7 @@ struct ThisMacView: View {
                         .frame(width: 40, height: 40)
                         .glassEffect(.regular, in: .circle)
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Diğer cihazda: Riflo › Uzaktaki cihaza bağlan › bu kimliği yapıştırın. Daha önce eşleşmediyseniz yukarıdaki kodu da girin.")
+                        Text(L10n.s("Diğer cihazda: Riflo › Uzaktaki cihaza bağlan › bu kimliği yapıştırın. Daha önce eşleşmediyseniz yukarıdaki kodu da girin."))
                             .font(.callout)
                             .fixedSize(horizontal: false, vertical: true)
                         HStack {
@@ -150,7 +151,7 @@ struct ThisMacView: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1).truncationMode(.middle)
                                 .textSelection(.enabled)
-                            Button(copied ? "Kopyalandı" : "Kimliği kopyala") {
+                            Button("\(L10n.s(copied ? "Kopyalandı" : "Kimliği kopyala"))") {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(host.peerId, forType: .string)
                                 copied = true
@@ -164,18 +165,18 @@ struct ThisMacView: View {
     }
 
     private var clients: some View {
-        card("Bu Mac'e bağlanabilen cihazlar", subtitle: nil) {
+        card(L10n.s("Bu Mac'e bağlanabilen cihazlar"), subtitle: nil) {
             ForEach(host.clients) { peer in
                 HStack {
                     Image(systemName: "iphone.and.arrow.forward").foregroundStyle(.secondary).frame(width: 24)
                     VStack(alignment: .leading) {
-                        Text(peer.name.isEmpty ? "Adsız cihaz" : peer.name)
+                        Text(peer.name.isEmpty ? L10n.s("Adsız cihaz") : peer.name)
                         if let used = peer.lastUsed ?? peer.pairedAt {
                             Text(Riflo.relativeString(used)).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     Spacer()
-                    Button("Erişimi kaldır", role: .destructive) { host.revoke(peer) }
+                    Button("\(L10n.s("Erişimi kaldır"))", role: .destructive) { host.revoke(peer) }
                         .buttonStyle(.borderless)
                 }
                 if peer.id != host.clients.last?.id { Divider() }
@@ -184,34 +185,34 @@ struct ThisMacView: View {
     }
 
     private var options: some View {
-        card("Seçenekler", subtitle: nil) {
-            SwitchRow(title: "Mac açılınca Riflo'yu başlat", detail: "Mac yeniden başlasa da uzaktan erişim kendiliğinden açılır.",
+        card(L10n.s("Seçenekler"), subtitle: nil) {
+            SwitchRow(title: L10n.s("Mac açılınca Riflo'yu başlat"), detail: L10n.s("Mac yeniden başlasa da uzaktan erişim kendiliğinden açılır."),
                       isOn: Binding(get: { host.launchAtLogin }, set: { host.setLaunchAtLogin($0) }))
             Divider()
-            SwitchRow(title: "Her bağlantıda onay iste", detail: "Eşleşmiş cihazlar bile bağlanmadan önce burada onay bekler.",
+            SwitchRow(title: L10n.s("Her bağlantıda onay iste"), detail: L10n.s("Eşleşmiş cihazlar bile bağlanmadan önce burada onay bekler."),
                       isOn: $preferences.requireApproval)
                 .onChange(of: preferences.requireApproval) { host.applyApprovalPolicy() }
             Divider()
-            SwitchRow(title: "Bağlantı bitince ekranı kilitle", detail: nil, isOn: $preferences.lockOnSessionEnd)
-            SwitchRow(title: "Bağlantı sırasında ekranı karart",
-                      detail: "Uzak istemci masaüstünü görmeye devam eder; bu Mac'in ekranında yalnızca siyah görünür",
+            SwitchRow(title: L10n.s("Bağlantı bitince ekranı kilitle"), detail: nil, isOn: $preferences.lockOnSessionEnd)
+            SwitchRow(title: L10n.s("Bağlantı sırasında ekranı karart"),
+                      detail: L10n.s("Uzak istemci masaüstünü görmeye devam eder; bu Mac'in ekranında yalnızca siyah görünür"),
                       isOn: $preferences.privacyBlanking)
             Divider()
-            SwitchRow(title: "Mac'i uyanık tut", detail: "Uzaktan erişim açıkken Mac boşta uyumaz; internetten bağlanabilmek için gerekli. Ekran yine kapanır.",
+            SwitchRow(title: L10n.s("Mac'i uyanık tut"), detail: L10n.s("Uzaktan erişim açıkken Mac boşta uyumaz; internetten bağlanabilmek için gerekli. Ekran yine kapanır."),
                       isOn: $preferences.preventSleep)
                 .onChange(of: preferences.preventSleep) { host.updateSleepAssertion() }
             Divider()
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Cihaz kimliği")
-                    Text(host.peerId.isEmpty ? "Uzaktan erişim açılınca oluşur" : host.peerId)
+                    Text(L10n.s("Cihaz kimliği"))
+                    Text(host.peerId.isEmpty ? L10n.s("Uzaktan erişim açılınca oluşur") : host.peerId)
                         .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle)
                         .textSelection(.enabled)
                 }
                 Spacer()
-                Button(copied ? "Kopyalandı" : "Kopyala") {
+                Button("\(L10n.s(copied ? "Kopyalandı" : "Kopyala"))") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(host.peerId, forType: .string)
                     copied = true
@@ -270,7 +271,7 @@ private struct PermissionRow: View {
             }
             Spacer()
             if !granted {
-                Button("İzin ver", action: action).buttonStyle(.glassProminent)
+                Button("\(L10n.s("İzin ver"))", action: action).buttonStyle(.glassProminent)
             }
         }
     }

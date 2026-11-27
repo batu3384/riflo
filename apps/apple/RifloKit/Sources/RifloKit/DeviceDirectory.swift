@@ -82,7 +82,7 @@ public final class DeviceDirectory {
                 Task { @MainActor [weak self] in self?.handle(event) }
             }
         } catch {
-            status = .failed("Yerel ağ taranamıyor. Yerel Ağ iznini kontrol edin.")
+            status = .failed(L10n.s("Yerel ağ taranamıyor. Yerel Ağ iznini kontrol edin."))
         }
         #endif
         let monitor = NWPathMonitor()
@@ -179,7 +179,7 @@ public final class DeviceDirectory {
         case notReady, rejected(String)
         public var errorDescription: String? {
             switch self {
-            case .notReady: "Riflo henüz hazır değil."
+            case .notReady: L10n.s("Riflo henüz hazır değil.")
             case .rejected(let message): message
             }
         }
@@ -207,11 +207,11 @@ public final class DeviceDirectory {
     /// QR kodu: `riflo://pair?v=1&id=…&pin=…&ip=…&port=…`
     public func pair(qr text: String) async throws -> Device {
         guard let components = URLComponents(string: text), components.scheme == "riflo", components.host == "pair" else {
-            throw PairError.rejected("Bu bir Riflo eşleştirme kodu değil.")
+            throw PairError.rejected(L10n.s("Bu bir Riflo eşleştirme kodu değil."))
         }
         let items = Dictionary((components.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { a, _ in a })
         guard items["v"] == "1", let id = items["id"], !id.isEmpty, let pin = items["pin"], pin.count == 6 else {
-            throw PairError.rejected("Eşleştirme kodu geçersiz veya eski.")
+            throw PairError.rejected(L10n.s("Eşleştirme kodu geçersiz veya eski."))
         }
         let address = items["ip"].flatMap { ip in items["port"].flatMap(UInt16.init).map { Device.LanAddress(ip: ip, port: $0) } }
         let device = self.device(id: id) ?? Device(
@@ -231,12 +231,12 @@ public final class DeviceDirectory {
     private static func pairMessage(_ error: Error) -> String {
         let text = "\(error)".lowercased()
         if isWrongCode(error) {
-            return "Kod yanlış veya süresi dolmuş. Karşı cihazdaki güncel kodu girin."
+            return L10n.s("Kod yanlış veya süresi dolmuş. Karşı cihazdaki güncel kodu girin.")
         }
         if text.contains("timeout") || text.contains("unreachable") || text.contains("connect") {
-            return "Cihaza ulaşılamadı. Aynı ağda ve Riflo'nun açık olduğundan emin olun."
+            return L10n.s("Cihaza ulaşılamadı. Aynı ağda ve Riflo'nun açık olduğundan emin olun.")
         }
-        return (error as? RifloError)?.userFacingMessage ?? "Eşleştirme başarısız oldu."
+        return (error as? RifloError)?.userFacingMessage ?? L10n.s("Eşleştirme başarısız oldu.")
     }
 
     public func forget(_ device: Device) {

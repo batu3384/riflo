@@ -38,17 +38,17 @@ public final class RemoteSession: Identifiable {
         public var id: UInt8 { rawValue }
         public var label: String {
             switch self {
-            case .smooth: "Akıcı"
-            case .balanced: "Dengeli"
-            case .sharp: "Keskin"
+            case .smooth: L10n.s("Akıcı")
+            case .balanced: L10n.s("Dengeli")
+            case .sharp: L10n.s("Keskin")
             }
         }
 
         public var hint: String {
             switch self {
-            case .smooth: "En fazla 8 Mb/s"
-            case .balanced: "En fazla 20 Mb/s · 60 kare"
-            case .sharp: "Bit hızı serbest · 30 kare"
+            case .smooth: L10n.s("En fazla 8 Mb/s")
+            case .balanced: L10n.s("En fazla 20 Mb/s · 60 kare")
+            case .sharp: L10n.s("Bit hızı serbest · 30 kare")
             }
         }
     }
@@ -144,7 +144,7 @@ public final class RemoteSession: Identifiable {
 
     /// iOS arka planda görüntü durur; bağlantı ve ses sürer.
     public private(set) var videoPaused = false
-    public var path: String { device.isOnline ? "Yerel ağ" : "İnternet" }
+    public var path: String { device.isOnline ? L10n.s("Yerel ağ") : L10n.s("İnternet") }
 
     private let client: RifloClientHandle
     private let onClose: (String) -> Void
@@ -203,8 +203,8 @@ public final class RemoteSession: Identifiable {
             switch self.state {
             case .connecting, .reconnecting:
                 self.didFail(self.device.isOnline
-                    ? "Cihaz yanıt vermedi. Karşı tarafta Riflo'nun açık ve uzaktan erişimin etkin olduğundan emin olun."
-                    : "Cihaza internet üzerinden ulaşılamadı. Karşı cihaz açık, uyanık ve çevrimiçi olmalı.")
+                    ? L10n.s("Cihaz yanıt vermedi. Karşı tarafta Riflo'nun açık ve uzaktan erişimin etkin olduğundan emin olun.")
+                    : L10n.s("Cihaza internet üzerinden ulaşılamadı. Karşı cihaz açık, uyanık ve çevrimiçi olmalı."))
             default:
                 break
             }
@@ -277,7 +277,7 @@ public final class RemoteSession: Identifiable {
                 box.set(session)
                 await self?.didConnect(session)
             } catch {
-                let message = (error as? RifloError)?.userFacingMessage ?? "Bağlantı kurulamadı."
+                let message = (error as? RifloError)?.userFacingMessage ?? L10n.s("Bağlantı kurulamadı.")
                 await self?.didFail(message)
             }
         }
@@ -434,7 +434,7 @@ public final class RemoteSession: Identifiable {
             guard !Task.isCancelled else { return }
             if probe.rtt != nil { everAnswered = true; missedPings = 0 } else if everAnswered { missedPings += 1 }
             if probe.closed || missedPings >= 4 {
-                scheduleReconnect("Bağlantı koptu.")
+                scheduleReconnect(L10n.s("Bağlantı koptu."))
                 return
             }
             let frames = sink.frames.take()
@@ -629,9 +629,9 @@ public final class RemoteSession: Identifiable {
             transferActive = true
             transferTone = .active
             transferFraction = nil
-            transferText = "\(dest.lastPathComponent) alınıyor…"
+            transferText = L10n.f("%@ alınıyor…", dest.lastPathComponent)
         } catch {
-            finishTransfer("Dosya alınamadı", tone: .failed)
+            finishTransfer(L10n.s("Dosya alınamadı"), tone: .failed)
         }
     }
 
@@ -672,12 +672,12 @@ public final class RemoteSession: Identifiable {
                         self.remoteFiles = collected.files
                         self.remoteListError = nil
                     } else {
-                        self.remoteListError = "Klasör açılamadı"
+                        self.remoteListError = L10n.s("Klasör açılamadı")
                     }
                 }
             })
         } catch {
-            remoteListError = "Klasör açılamadı"
+            remoteListError = L10n.s("Klasör açılamadı")
         }
     }
 
@@ -696,18 +696,18 @@ public final class RemoteSession: Identifiable {
         expectedDownload = file.name
         transferActive = true
         transferTone = .active
-        transferText = "\(file.name) indiriliyor…"
+        transferText = L10n.f("%@ indiriliyor…", file.name)
         do {
             try session.pullFile(path: file.path) { status in
                 Task { @MainActor [weak self] in
                     guard let self, status != 0 else { return }
                     self.expectedDownload = nil
-                    self.finishTransfer("İndirilemedi: \(file.name)", tone: .failed)
+                    self.finishTransfer(L10n.f("İndirilemedi: %@", file.name), tone: .failed)
                 }
             }
         } catch {
             expectedDownload = nil
-            finishTransfer("İndirilemedi: \(file.name)", tone: .failed)
+            finishTransfer(L10n.f("İndirilemedi: %@", file.name), tone: .failed)
         }
     }
 
@@ -718,20 +718,20 @@ public final class RemoteSession: Identifiable {
         let name = url.lastPathComponent
         transferActive = true
         transferTone = .active
-        transferText = "\(name) yükleniyor…"
+        transferText = L10n.f("%@ yükleniyor…", name)
         Task.detached { [weak self] in
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
                 try session.sendFile(into: directory, path: url.path) { done, total in
-                    Task { @MainActor [weak self] in self?.progress(name: name, done: done, total: total, verb: "yükleniyor") }
+                    Task { @MainActor [weak self] in self?.progress(name: name, done: done, total: total, verb: .uploading) }
                 } done: { status in
                     Task { @MainActor [weak self] in
-                        self?.finishTransfer(status == 0 ? "\(name) klasöre kondu" : "Yüklenemedi: \(name)", tone: status == 0 ? .success : .failed)
+                        self?.finishTransfer(status == 0 ? L10n.f("%@ klasöre kondu", name) : L10n.f("Yüklenemedi: %@", name), tone: status == 0 ? .success : .failed)
                         if status == 0 { self?.refreshRemote(path: directory) }
                     }
                 }
             } catch {
-                await self?.finishTransfer("Yüklenemedi: \(name)", tone: .failed)
+                await self?.finishTransfer(L10n.f("Yüklenemedi: %@", name), tone: .failed)
             }
         }
     }
@@ -749,9 +749,9 @@ public final class RemoteSession: Identifiable {
             try session.acceptFile(transferId: offer.transferId, destPath: dest.path)
             transferActive = true
             transferTone = .active
-            transferText = "\(dest.lastPathComponent) indiriliyor…"
+            transferText = L10n.f("%@ indiriliyor…", dest.lastPathComponent)
         } catch {
-            finishTransfer("İndirilemedi", tone: .failed)
+            finishTransfer(L10n.s("İndirilemedi"), tone: .failed)
         }
     }
 
@@ -783,7 +783,7 @@ public final class RemoteSession: Identifiable {
                     self.microphone?.stop()
                     self.microphone = nil
                     self.microphoneOn = false
-                    self.finishTransfer("Mikrofon açılamadı", tone: .failed)
+                    self.finishTransfer(L10n.s("Mikrofon açılamadı"), tone: .failed)
                 }
             }
         }
@@ -796,43 +796,54 @@ public final class RemoteSession: Identifiable {
         transferTone = .active
         transferFraction = nil
         lastProgressPaint = .distantPast
-        transferText = "\(url.lastPathComponent) gönderiliyor…"
+        transferText = L10n.f("%@ gönderiliyor…", url.lastPathComponent)
         let path = url.path
         let name = url.lastPathComponent
         Task.detached { [weak self] in
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
                 try session.sendFile(path: path) { done, total in
-                    Task { @MainActor [weak self] in self?.progress(name: name, done: done, total: total, verb: "gönderiliyor") }
+                    Task { @MainActor [weak self] in self?.progress(name: name, done: done, total: total, verb: .sending) }
                 } done: { status in
                     Task { @MainActor [weak self] in
-                        self?.finishTransfer(status == 0 ? "\(name) gönderildi" : "Gönderilemedi: \(name)", tone: status == 0 ? .success : .failed)
+                        self?.finishTransfer(status == 0 ? L10n.f("%@ gönderildi", name) : L10n.f("Gönderilemedi: %@", name), tone: status == 0 ? .success : .failed)
                     }
                 }
             } catch {
-                await self?.finishTransfer("Gönderilemedi: \(name)", tone: .failed)
+                await self?.finishTransfer(L10n.f("Gönderilemedi: %@", name), tone: .failed)
             }
         }
     }
 
     private func receiveProgress(done: UInt64, total: UInt64, status: Int32) {
         switch status {
-        case 0: progress(name: nil, done: done, total: total, verb: "alınıyor")
+        case 0: progress(name: nil, done: done, total: total, verb: .receiving)
         case 1: finishTransfer(downloadsLabel)
-        case -2: finishTransfer("Aktarım iptal edildi", tone: .cancelled)
-        default: finishTransfer("Dosya alınamadı", tone: .failed)
+        case -2: finishTransfer(L10n.s("Aktarım iptal edildi"), tone: .cancelled)
+        default: finishTransfer(L10n.s("Dosya alınamadı"), tone: .failed)
         }
     }
 
     private var downloadsLabel: String {
         #if os(macOS)
-        "İndirilenler klasörüne kaydedildi"
+        L10n.s("İndirilenler klasörüne kaydedildi")
         #else
-        "Dosyalar › Riflo klasörüne kaydedildi"
+        L10n.s("Dosyalar › Riflo klasörüne kaydedildi")
         #endif
     }
 
-    private func progress(name: String?, done: UInt64, total: UInt64, verb: String) {
+    enum TransferVerb {
+        case receiving, uploading, sending
+        var word: String {
+            switch self {
+            case .receiving: L10n.s("alınıyor")
+            case .uploading: L10n.s("yükleniyor")
+            case .sending: L10n.s("gönderiliyor")
+            }
+        }
+    }
+
+    private func progress(name: String?, done: UInt64, total: UInt64, verb: TransferVerb) {
         guard total > 0 else { return }
         let fraction = min(1, Double(done) / Double(total))
         let now = Date()
@@ -843,7 +854,8 @@ public final class RemoteSession: Identifiable {
         transferTone = .active
         let percent = Int((fraction * 100).rounded())
         transferFraction = fraction
-        transferText = "\(name.map { "\($0) " } ?? "Dosya ")\(verb) · %\(percent)"
+        let base = (name.map { "\($0) " } ?? L10n.s("Dosya ")) + verb.word
+        transferText = L10n.isEnglish ? "\(base) · \(percent)%" : "\(base) · %\(percent)"
     }
 
     private func finishTransfer(_ text: String, tone: TransferTone = .success) {

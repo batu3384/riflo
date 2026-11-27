@@ -104,22 +104,22 @@ public struct RemoteShortcut: Identifiable, Hashable, Sendable {
 
     static let cmd: UInt32 = 0xE3, shift: UInt32 = 0xE1, ctrl: UInt32 = 0xE0, alt: UInt32 = 0xE2
 
-    public static let mac: [RemoteShortcut] = [
+    @MainActor public static var mac: [RemoteShortcut] = [
         .init(id: "mission", title: "Mission Control", symbol: "rectangle.3.group", modifiers: [ctrl], key: 0x52),
         .init(id: "spotlight", title: "Spotlight", symbol: "magnifyingglass", modifiers: [cmd], key: 0x2C),
-        .init(id: "switcher", title: "Uygulama değiştir (⌘⇥)", symbol: "square.stack.3d.up", modifiers: [cmd], key: 0x2B),
-        .init(id: "desktop", title: "Masaüstünü göster", symbol: "menubar.dock.rectangle", modifiers: [], key: 0x44),
-        .init(id: "shot", title: "Ekran görüntüsü (⌘⇧4)", symbol: "camera.viewfinder", modifiers: [cmd, shift], key: 0x21),
-        .init(id: "forcequit", title: "Uygulamadan çıkmaya zorla", symbol: "xmark.octagon", modifiers: [cmd, alt], key: 0x29),
-        .init(id: "lock", title: "Ekranı kilitle", symbol: "lock", modifiers: [ctrl, cmd], key: 0x14)
+        .init(id: "switcher", title: L10n.s("Uygulama değiştir (⌘⇥)"), symbol: "square.stack.3d.up", modifiers: [cmd], key: 0x2B),
+        .init(id: "desktop", title: L10n.s("Masaüstünü göster"), symbol: "menubar.dock.rectangle", modifiers: [], key: 0x44),
+        .init(id: "shot", title: L10n.s("Ekran görüntüsü (⌘⇧4)"), symbol: "camera.viewfinder", modifiers: [cmd, shift], key: 0x21),
+        .init(id: "forcequit", title: L10n.s("Uygulamadan çıkmaya zorla"), symbol: "xmark.octagon", modifiers: [cmd, alt], key: 0x29),
+        .init(id: "lock", title: L10n.s("Ekranı kilitle"), symbol: "lock", modifiers: [ctrl, cmd], key: 0x14)
     ]
 
-    public static let windows: [RemoteShortcut] = [
+    @MainActor public static var windows: [RemoteShortcut] = [
         .init(id: "cad", title: "Ctrl + Alt + Del", symbol: "exclamationmark.shield", modifiers: [ctrl, alt], key: 0x4C),
-        .init(id: "taskmgr", title: "Görev Yöneticisi", symbol: "list.bullet.rectangle", modifiers: [ctrl, shift], key: 0x29),
-        .init(id: "alttab", title: "Pencere değiştir (Alt+Tab)", symbol: "square.stack.3d.up", modifiers: [alt], key: 0x2B),
-        .init(id: "desktop", title: "Masaüstünü göster", symbol: "menubar.dock.rectangle", modifiers: [cmd], key: 0x07),
-        .init(id: "start", title: "Başlat menüsü", symbol: "square.grid.2x2", modifiers: [ctrl], key: 0x29),
-        .init(id: "lock", title: "Ekranı kilitle", symbol: "lock", modifiers: [cmd], key: 0x0F)
+        .init(id: "taskmgr", title: L10n.s("Görev Yöneticisi"), symbol: "list.bullet.rectangle", modifiers: [ctrl, shift], key: 0x29),
+        .init(id: "alttab", title: L10n.s("Pencere değiştir (Alt+Tab)"), symbol: "square.stack.3d.up", modifiers: [alt], key: 0x2B),
+        .init(id: "desktop", title: L10n.s("Masaüstünü göster"), symbol: "menubar.dock.rectangle", modifiers: [cmd], key: 0x07),
+        .init(id: "start", title: L10n.s("Başlat menüsü"), symbol: "square.grid.2x2", modifiers: [ctrl], key: 0x29),
+        .init(id: "lock", title: L10n.s("Ekranı kilitle"), symbol: "lock", modifiers: [cmd], key: 0x0F)
     ]
 }

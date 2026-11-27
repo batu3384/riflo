@@ -120,7 +120,7 @@ final class HostController: NSObject, @unchecked Sendable {
     }
 
     func beginPairing() throws -> String {
-        guard let handle else { throw RifloError.operationFailed("host başlatılmadı") }
+        guard let handle else { throw RifloError.operationFailed(L10n.s("host başlatılmadı")) }
         return try handle.beginPairing(ttl: 120)
     }
 
@@ -142,7 +142,7 @@ final class HostController: NSObject, @unchecked Sendable {
     }
 
     func revokePeer(_ peerId: String) throws {
-        guard let handle else { throw RifloError.operationFailed("host başlatılmadı") }
+        guard let handle else { throw RifloError.operationFailed(L10n.s("host başlatılmadı")) }
         try handle.revokePeer(peerId)
     }
 
@@ -336,12 +336,12 @@ final class HostController: NSObject, @unchecked Sendable {
                     self.capture = nil
                     self.encoder = nil
                     if (try? await self.startCapturePipeline(display: display)) != nil {
-                        self.tellClients("Keskin görüntü açılamadı. Dengeli görüntüye dönüldü.")
+                        self.tellClients(L10n.s("Keskin görüntü açılamadı. Dengeli görüntüye dönüldü."))
                         return
                     }
                 }
                 await MainActor.run { [weak self] in
-                    self?.service?.reportError("Ekran yakalanamadı. Sistem Ayarları › Gizlilik › Ekran Kaydı iznini kontrol edin.")
+                    self?.service?.reportError(L10n.s("Ekran yakalanamadı. Sistem Ayarları › Gizlilik › Ekran Kaydı iznini kontrol edin."))
                 }
             }
         }
@@ -726,7 +726,7 @@ final class HostController: NSObject, @unchecked Sendable {
     private func leaveSharpBecauseOfLoad() {
         guard sharpMode else { return }
         sharpMode = false
-        scheduleReplace(notice: "Keskin mod işlemciyi aştı. Dengeli görüntüye dönüldü.")
+        scheduleReplace(notice: L10n.s("Keskin mod işlemciyi aştı. Dengeli görüntüye dönüldü."))
     }
 
     private func scheduleReplace(notice: String?) {
@@ -776,7 +776,7 @@ final class HostController: NSObject, @unchecked Sendable {
                 capture = nil
                 encoder = nil
                 if (try? await startCapturePipeline(display: display)) != nil {
-                    tellClients("Keskin görüntü açılamadı. Dengeli görüntüye dönüldü.")
+                    tellClients(L10n.s("Keskin görüntü açılamadı. Dengeli görüntüye dönüldü."))
                 }
             }
         }
@@ -816,7 +816,7 @@ final class HostController: NSObject, @unchecked Sendable {
                 self.applyPrivacyShield()
             } catch {
                 await MainActor.run { [weak self] in
-                    self?.service?.reportError("Ekran değiştirilemedi: \(error.localizedDescription)")
+                    self?.service?.reportError(L10n.f("Ekran değiştirilemedi: %@", error.localizedDescription))
                 }
             }
         }

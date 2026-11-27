@@ -3,6 +3,7 @@ import SwiftUI
 /// Eşleştirme: karşı cihazın ekranındaki 6 haneli kod. Altı hane girilince
 /// kendiliğinden gönderilir; başarıda oturum hemen açılır.
 struct PairingSheet: View {
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     let directory: DeviceDirectory
     let device: Device
     let onPaired: (Device) -> Void
@@ -20,10 +21,10 @@ struct PairingSheet: View {
                 .foregroundStyle(Riflo.accent)
                 .padding(.top, 8)
             VStack(spacing: 6) {
-                Text("\(device.displayName) ile eşleş")
+                Text(L10n.f("%@ ile eşleş", device.displayName))
                     .font(.title2.weight(.semibold))
                     .multilineTextAlignment(.center)
-                Text("O cihazda Riflo'da görünen 6 haneli eşleştirme kodunu girin.")
+                Text(L10n.s("O cihazda Riflo'da görünen 6 haneli eşleştirme kodunu girin."))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -38,13 +39,13 @@ struct PairingSheet: View {
                     .transition(.opacity)
             }
             HStack(spacing: 12) {
-                Button("Vazgeç", role: .cancel) { dismiss() }
+                Button("\(L10n.s("Vazgeç"))", role: .cancel) { dismiss() }
                     .buttonStyle(.glass)
                     .controlSize(.large)
                 Button {
                     submit()
                 } label: {
-                    if working { ProgressView().controlSize(.small) } else { Text("Eşleş ve bağlan") }
+                    if working { ProgressView().controlSize(.small) } else { Text(L10n.s("Eşleş ve bağlan")) }
                 }
                 .buttonStyle(.glassProminent)
                 .controlSize(.large)
@@ -151,6 +152,7 @@ struct CodeField: View {
 
 /// Başka ağdaki (internet) bir cihaza bağlanma: kimlik + ilk seferde eşleştirme kodu.
 struct ConnectByIdSheet: View {
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     let directory: DeviceDirectory
     let onOpen: (RemoteSession) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -174,15 +176,15 @@ struct ConnectByIdSheet: View {
                     .frame(width: 44, height: 44)
                     .glassEffect(.regular, in: .circle)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Uzaktaki cihaza bağlan").font(.system(.title2, design: .rounded).weight(.bold))
-                    Text("Farklı ağdaki cihazlar için — uçtan uca şifreli").font(.caption).foregroundStyle(.secondary)
+                    Text(L10n.s("Uzaktaki cihaza bağlan")).font(.system(.title2, design: .rounded).weight(.bold))
+                    Text(L10n.s("Farklı ağdaki cihazlar için — uçtan uca şifreli")).font(.caption).foregroundStyle(.secondary)
                 }
             }
             #if os(iOS)
             Button {
                 scanning = true
             } label: {
-                Label("Karşı cihazın ekranındaki QR kodu tara", systemImage: "qrcode.viewfinder")
+                Label("\(L10n.s("Karşı cihazın ekranındaki QR kodu tara"))", systemImage: "qrcode.viewfinder")
                     .font(.headline)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
@@ -192,11 +194,11 @@ struct ConnectByIdSheet: View {
             .accessibilityIdentifier("riflo-remote-scan")
             Text("ya da kimlikle").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
             #endif
-            Text("Karşı bilgisayarda Riflo'da görünen cihaz kimliğini yapıştırın. İlk bağlantıda oradaki eşleştirme kodunu da girin; sonraki bağlantılarda kod gerekmez.")
+            Text(L10n.s("Karşı bilgisayarda Riflo'da görünen cihaz kimliğini yapıştırın. İlk bağlantıda oradaki eşleştirme kodunu da girin; sonraki bağlantılarda kod gerekmez."))
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            TextField("Cihaz kimliği (64 karakter)", text: $peerId, axis: .vertical)
+            TextField(L10n.s("Cihaz kimliği (64 karakter)"), text: $peerId, axis: .vertical)
                 .font(.system(.callout, design: .monospaced))
                 .textFieldStyle(.roundedBorder)
                 .lineLimit(2...3)
@@ -205,7 +207,7 @@ struct ConnectByIdSheet: View {
                 .autocorrectionDisabled()
                 #endif
             if validId && !alreadyPaired {
-                Text("Eşleştirme kodu").font(.callout.weight(.semibold))
+                Text(L10n.s("Eşleştirme kodu")).font(.callout.weight(.semibold))
                 CodeField(code: $code, focused: $codeFocused, disabled: working)
             }
             if let error {
@@ -214,11 +216,11 @@ struct ConnectByIdSheet: View {
             }
             HStack {
                 Spacer()
-                Button("Vazgeç", role: .cancel) { dismiss() }.buttonStyle(.glass)
+                Button("\(L10n.s("Vazgeç"))", role: .cancel) { dismiss() }.buttonStyle(.glass)
                 Button {
                     submit()
                 } label: {
-                    if working { ProgressView().controlSize(.small) } else { Text(alreadyPaired ? "Bağlan" : "Eşleş ve bağlan") }
+                    if working { ProgressView().controlSize(.small) } else { Text(alreadyPaired ? L10n.s("Bağlan") : L10n.s("Eşleş ve bağlan")) }
                 }
                 .buttonStyle(.glassProminent)
                 .disabled(!validId || working || (!alreadyPaired && code.count != 6))

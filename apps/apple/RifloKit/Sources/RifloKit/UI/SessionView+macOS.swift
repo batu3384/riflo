@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 /// macOS oturum penceresi: görüntü pencerenin tamamında; araç çubuğu üst kenara
 /// yaklaşınca belirir, birkaç saniye hareketsizlikte kaybolur.
 public struct SessionWindowView: View {
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     @Bindable var session: RemoteSession
     let onClose: () -> Void
     @State private var chromeVisible = true
@@ -40,7 +41,7 @@ public struct SessionWindowView: View {
                         .strokeBorder(Riflo.accent, lineWidth: 3)
                         .padding(6)
                         .overlay {
-                            Text("Bırakınca karşıya gönderilir")
+                            Text(L10n.s("Bırakınca karşıya gönderilir"))
                                 .font(.title3.weight(.medium))
                                 .foregroundStyle(.white)
                                 .padding(.horizontal, 18).padding(.vertical, 10)
@@ -77,14 +78,14 @@ public struct SessionWindowView: View {
             switch result {
             case .success(let urls): urls.forEach(session.sendFile)
             case .failure(let error):
-                if !isUserCancellation(error) { fileError = "Dosya seçilemedi. Tekrar deneyin." }
+                if !isUserCancellation(error) { fileError = L10n.s("Dosya seçilemedi. Tekrar deneyin.") }
             }
         }
-        .alert("Dosya gönderilemedi", isPresented: Binding(
+        .alert("\(L10n.s("Dosya gönderilemedi"))", isPresented: Binding(
             get: { fileError != nil },
             set: { if !$0 { fileError = nil } }
         )) {
-            Button("Tamam", role: .cancel) { fileError = nil }
+            Button("\(L10n.s("Tamam"))", role: .cancel) { fileError = nil }
         } message: {
             Text(fileError ?? "")
         }
@@ -100,10 +101,10 @@ public struct SessionWindowView: View {
                 Image(systemName: session.device.symbol).foregroundStyle(.secondary)
                 Text(session.device.displayName).font(.callout.weight(.semibold))
                 if !session.device.isOnline {
-                    Label("İnternet", systemImage: "globe")
+                    Label("\(L10n.s("İnternet"))", systemImage: "globe")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(Riflo.cyan)
-                        .help("Farklı ağ üzerinden uçtan uca şifreli bağlantı")
+                        .help(L10n.s("Farklı ağ üzerinden uçtan uca şifreli bağlantı"))
                 }
                 SessionStatsLabel(session: session)
                 QualitySwitch(session: session, embedded: true)
@@ -111,23 +112,23 @@ public struct SessionWindowView: View {
                     Image(systemName: session.microphoneOn ? "mic.fill" : "mic")
                         .foregroundStyle(session.microphoneOn ? Riflo.accent : .primary)
                 }
-                .accessibilityLabel(session.microphoneOn ? "Mikrofonu kapat" : "Mikrofonu aç")
-                .help("Sesiniz karşı bilgisayarın hoparlöründen duyulur")
+                .accessibilityLabel(session.microphoneOn ? L10n.s("Mikrofonu kapat") : L10n.s("Mikrofonu aç"))
+                .help(L10n.s("Sesiniz karşı bilgisayarın hoparlöründen duyulur"))
                 if session.receivingAudio {
                     Button { session.audioMuted.toggle() } label: {
                         Image(systemName: session.audioMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                             .accessibilityIdentifier("riflo-audio-active")
                     }
-                    .accessibilityLabel(session.audioMuted ? "Sesi aç" : "Sesi kapat")
-                    .help(session.audioMuted ? "Sesi aç" : "Sesi kapat")
+                    .accessibilityLabel(session.audioMuted ? L10n.s("Sesi aç") : L10n.s("Sesi kapat"))
+                    .help(session.audioMuted ? L10n.s("Sesi aç") : L10n.s("Sesi kapat"))
                 }
                 Divider().frame(height: 16)
                 Button { browsing = true } label: { Image(systemName: "folder") }
                     .accessibilityLabel("Dosyalar")
-                    .help("Uzak klasörlere bak, indir veya bu klasöre yükle")
+                    .help(L10n.s("Uzak klasörlere bak, indir veya bu klasöre yükle"))
                 Button { importing = true } label: { Image(systemName: "arrow.up.doc") }
-                    .accessibilityLabel("Dosya gönder")
-                    .help("Dosya gönder (ya da dosyayı görüntünün üstüne bırakın)")
+                    .accessibilityLabel(L10n.s("Dosya gönder"))
+                    .help(L10n.s("Dosya gönder (ya da dosyayı görüntünün üstüne bırakın)"))
                 Button { chatOpen = true } label: {
                     Image(systemName: "bubble.left.and.bubble.right")
                         .overlay(alignment: .topTrailing) { ChatBadge(count: session.unreadChat).offset(x: 8, y: -6) }
@@ -141,7 +142,7 @@ public struct SessionWindowView: View {
                 ShortcutsMenu(session: session) { typing = true }
                     .menuIndicator(.hidden)
                     .fixedSize()
-                    .help("Sistem kısayolları ve metin gönderme")
+                    .help(L10n.s("Sistem kısayolları ve metin gönderme"))
                 SessionOptionsMenu(session: session)
                     .menuIndicator(.hidden)
                     .fixedSize()
@@ -155,8 +156,8 @@ public struct SessionWindowView: View {
                 Button(role: .destructive, action: onClose) {
                     Image(systemName: "xmark")
                 }
-                .accessibilityLabel("Bağlantıyı kes")
-                .help("Bağlantıyı kes")
+                .accessibilityLabel(L10n.s("Bağlantıyı kes"))
+                .help(L10n.s("Bağlantıyı kes"))
                 .accessibilityIdentifier("riflo-disconnect-button")
             }
             .buttonStyle(.borderless)

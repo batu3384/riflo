@@ -52,10 +52,10 @@ final class HostService {
     var permissionsReady: Bool { screenRecordingGranted && accessibilityGranted }
 
     var statusText: String {
-        if !running { return "Uzaktan erişim kapalı" }
-        if activeSessions > 0 { return activeSessions == 1 ? "Bir cihaz bu Mac'i kontrol ediyor" : "\(activeSessions) cihaz bağlı" }
-        if !permissionsReady { return "İzin bekleniyor" }
-        return "Bağlantılara hazır"
+        if !running { return L10n.s("Uzaktan erişim kapalı") }
+        if activeSessions > 0 { return activeSessions == 1 ? L10n.s("Bir cihaz bu Mac'i kontrol ediyor") : L10n.f("%d cihaz bağlı", activeSessions) }
+        if !permissionsReady { return L10n.s("İzin bekleniyor") }
+        return L10n.s("Bağlantılara hazır")
     }
 
     var menuBarSymbol: String {
@@ -88,7 +88,7 @@ final class HostService {
             applyApprovalPolicy()
             refreshClients()
         } catch {
-            self.error = "Uzaktan erişim başlatılamadı: \(error.localizedDescription)"
+            self.error = L10n.f("Uzaktan erişim başlatılamadı: %@", error.localizedDescription)
             running = false
         }
     }
@@ -218,7 +218,7 @@ final class HostService {
         if controller.pairingPinStatus() == .exhausted {
             pairingCode = nil
             pairingQr = nil
-            error = "Çok fazla yanlış deneme. Bu pencere bitene kadar yeni kod yok."
+            error = L10n.s("Çok fazla yanlış deneme. Bu pencere bitene kadar yeni kod yok.")
             return
         }
         do {
@@ -226,7 +226,7 @@ final class HostService {
             pairingCode = pin
             pairingQr = controller.pairingQrPayload(pin: pin)
         } catch {
-            self.error = "Eşleştirme kodu üretilemedi."
+            self.error = L10n.s("Eşleştirme kodu üretilemedi.")
             return
         }
         pairingTask?.cancel()
@@ -238,7 +238,7 @@ final class HostService {
                 if controller.pairingPinStatus() == .exhausted {
                     self.pairingCode = nil
                     self.pairingQr = nil
-                    self.error = "Çok fazla yanlış deneme. Bu pencere bitene kadar yeni kod yok."
+                    self.error = L10n.s("Çok fazla yanlış deneme. Bu pencere bitene kadar yeni kod yok.")
                     return
                 }
                 guard controller.pairingPinStatus() != .valid, let fresh = try? controller.beginPairing() else { continue }
@@ -338,7 +338,7 @@ final class HostService {
         do {
             if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
         } catch {
-            self.error = "Oturum açılışı ayarlanamadı. Uygulamayı Uygulamalar klasörüne taşıyıp tekrar deneyin."
+            self.error = L10n.s("Oturum açılışı ayarlanamadı. Uygulamayı Uygulamalar klasörüne taşıyıp tekrar deneyin.")
         }
         refreshPermissions()
     }

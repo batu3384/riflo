@@ -67,7 +67,7 @@ struct MainWindow: View {
                 BrandMark(size: 36)
                 VStack(alignment: .leading, spacing: 0) {
                     Text("Riflo").font(.system(.headline, design: .rounded).weight(.bold))
-                    Text(model.host.running ? "Bu Mac paylaşımda" : "Uzaktan masaüstü")
+                    Text(model.host.running ? L10n.s("Bu Mac paylaşımda") : L10n.s("Uzaktan masaüstü"))
                         .font(.caption2).foregroundStyle(.secondary)
                         .contentTransition(.opacity)
                 }
@@ -249,12 +249,12 @@ private struct SharingPrompt: View {
                 .glassEffect(.regular, in: .circle)
             VStack(alignment: .leading, spacing: 3) {
                 Text("Bu Mac'i iPhone'dan kontrol edin").font(.headline)
-                Text("Uzaktan erişim kapalı — iPhone ve diğer cihazlar bu Mac'i göremez. Açtığınızda yalnızca eşleştirdiğiniz cihazlar bağlanabilir.")
+                Text(L10n.s("Uzaktan erişim kapalı — iPhone ve diğer cihazlar bu Mac'i göremez. Açtığınızda yalnızca eşleştirdiğiniz cihazlar bağlanabilir."))
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 12)
-            Button("Uzaktan erişimi aç") {
+            Button("\(L10n.s("Uzaktan erişimi aç"))") {
                 host.setEnabled(true)
                 NotificationCenter.default.post(name: .rifloShowThisMac, object: nil)
             }

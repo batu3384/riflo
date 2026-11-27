@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 /// iPhone/iPad oturumu: görüntü ekranın tamamında. Kontroller köşedeki küçük
 /// tutamaktan açılır; klavye açıkken tuş çubuğu (Esc, Tab, ⌃⌥⌘⇧, oklar) üstünde durur.
 public struct SessionScreen: View {
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     @Bindable var session: RemoteSession
     let onClose: () -> Void
     @Environment(\.scenePhase) private var scenePhase
@@ -99,13 +100,13 @@ public struct SessionScreen: View {
             switch result {
             case .success(let url): session.sendFile(url: url)
             case .failure(let error):
-                if !isUserCancellation(error) { hint = "Dosya seçilemedi. Tekrar deneyin." }
+                if !isUserCancellation(error) { hint = L10n.s("Dosya seçilemedi. Tekrar deneyin.") }
             }
         }
         .onAppear {
             if !controlsHintShown {
                 hintSticky = true
-                hint = "Tutamaç: kontrolleri açıp kapatır"
+                hint = L10n.s("Tutamaç: kontrolleri açıp kapatır")
             }
         }
         .task(id: ControlIdle(open: controlsOpen, tick: idleTick, hold: controlsHold)) {
@@ -150,16 +151,16 @@ public struct SessionScreen: View {
                             }
                             .buttonStyle(.plain)
                             .glassEffect(.regular.interactive(), in: .circle)
-                            .accessibilityLabel(session.audioMuted ? "Sesi aç" : "Sesi kapat")
+                            .accessibilityLabel(session.audioMuted ? L10n.s("Sesi aç") : L10n.s("Sesi kapat"))
                         }
-                        round("chevron.up", label: "Kontrolleri gizle", hint: "Kontrolleri gizler; geri getirmek için ekranın sağ üst köşesine dokunun") { controlsOpen = false }
+                        round("chevron.up", label: L10n.s("Kontrolleri gizle"), hint: L10n.s("Kontrolleri gizler; geri getirmek için ekranın sağ üst köşesine dokunun")) { controlsOpen = false }
                     }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 44, maximum: 44), spacing: 8)], alignment: .trailing, spacing: 8) {
-                        round("keyboard", label: keyboard ? "Klavyeyi gizle" : "Klavyeyi göster", active: keyboard, hint: "Yazılım klavyesini açar; yazdıklarınız uzak bilgisayara gider") { keyboard.toggle() }
+                        round("keyboard", label: keyboard ? L10n.s("Klavyeyi gizle") : L10n.s("Klavyeyi göster"), active: keyboard, hint: L10n.s("Yazılım klavyesini açar; yazdıklarınız uzak bilgisayara gider")) { keyboard.toggle() }
                             .accessibilityIdentifier("riflo-keyboard-toggle")
-                        round("mic", label: session.microphoneOn ? "Mikrofonu kapat" : "Mikrofonu aç", active: session.microphoneOn, hint: "Sesiniz karşı bilgisayarın hoparlöründen duyulur") { session.toggleMicrophone() }
-                        round("folder", label: "Dosyalar", hint: "Uzak klasörlere bakın, indirin veya seçilen klasöre yükleyin") { browsing = true }
-                        round("arrow.up.doc", label: "Dosya gönder", hint: "Bu cihazdan uzak bilgisayara dosya aktarır") { importing = true }
+                        round("mic", label: session.microphoneOn ? L10n.s("Mikrofonu kapat") : L10n.s("Mikrofonu aç"), active: session.microphoneOn, hint: L10n.s("Sesiniz karşı bilgisayarın hoparlöründen duyulur")) { session.toggleMicrophone() }
+                        round("folder", label: L10n.s("Dosyalar"), hint: L10n.s("Uzak klasörlere bakın, indirin veya seçilen klasöre yükleyin")) { browsing = true }
+                        round("arrow.up.doc", label: L10n.s("Dosya gönder"), hint: L10n.s("Bu cihazdan uzak bilgisayara dosya aktarır")) { importing = true }
                             .accessibilityIdentifier("riflo-send-file-button")
                         round("bubble.left.and.bubble.right", label: "Sohbet") { chatOpen = true }
                             .overlay(alignment: .topTrailing) { ChatBadge(count: session.unreadChat).offset(x: 6, y: -6) }
@@ -168,20 +169,20 @@ public struct SessionScreen: View {
                             .font(.body)
                             .frame(width: 44, height: 44)
                             .glassEffect(.regular.interactive(), in: .circle)
-                        round("arrow.down.right.and.arrow.up.left", label: "Ekrana sığdır") { zoomReset += 1 }
+                        round("arrow.down.right.and.arrow.up.left", label: L10n.s("Ekrana sığdır")) { zoomReset += 1 }
                         round(preferences.directTouch ? "hand.tap" : "rectangle.and.hand.point.up.left",
-                              label: preferences.directTouch ? "Dokunmatik mod (trackpad'e geç)" : "Trackpad modu (dokunmatiğe geç)",
+                              label: preferences.directTouch ? L10n.s("Dokunmatik mod (trackpad'e geç)") : L10n.s("Trackpad modu (dokunmatiğe geç)"),
                               active: preferences.directTouch) {
                             preferences.directTouch.toggle()
                             hintSticky = false
-                            hint = preferences.directTouch ? "Dokunmatik: dokunduğunuz yere tıklanır" : "Trackpad: parmağınızla imleci kaydırın"
+                            hint = preferences.directTouch ? L10n.s("Dokunmatik: dokunduğunuz yere tıklanır") : L10n.s("Trackpad: parmağınızla imleci kaydırın")
                         }
                         .accessibilityIdentifier("riflo-pointer-mode")
                         SessionOptionsMenu(session: session)
                             .font(.body)
                             .frame(width: 44, height: 44)
                             .glassEffect(.regular.interactive(), in: .circle)
-                        round("xmark", label: "Bağlantıyı kes", tint: Riflo.danger, action: onClose)
+                        round("xmark", label: L10n.s("Bağlantıyı kes"), tint: Riflo.danger, action: onClose)
                             .accessibilityIdentifier("riflo-disconnect-button")
                     }
                     .frame(width: 220)
@@ -189,7 +190,7 @@ public struct SessionScreen: View {
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .topTrailing)))
             } else {
-                round("ellipsis", label: "Kontrolleri göster") { controlsOpen = true }
+                round("ellipsis", label: L10n.s("Kontrolleri göster")) { controlsOpen = true }
                     .accessibilityIdentifier("riflo-controls-handle")
             }
         }
@@ -246,8 +247,8 @@ private struct KeyBar: View {
         ("⌃", "Control", 0xE0), ("⌥", "Option", 0xE2), ("⌘", "Command", 0xE3), ("⇧", "Shift", 0xE1)
     ]
     private let keys: [(String, String, UInt32)] = [
-        ("esc", "Escape", 0x29), ("tab", "Tab", 0x2B), ("←", "Sol ok", 0x50), ("↑", "Yukarı ok", 0x52),
-        ("↓", "Aşağı ok", 0x51), ("→", "Sağ ok", 0x4F), ("⌦", "Enter", 0x4C)
+        ("esc", "Escape", 0x29), ("tab", "Tab", 0x2B), ("←", L10n.s("Sol ok"), 0x50), ("↑", L10n.s("Yukarı ok"), 0x52),
+        ("↓", L10n.s("Aşağı ok"), 0x51), ("→", L10n.s("Sağ ok"), 0x4F), ("⌦", "Enter", 0x4C)
     ]
 
     var body: some View {

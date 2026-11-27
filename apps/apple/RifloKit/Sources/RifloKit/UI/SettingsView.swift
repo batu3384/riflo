@@ -6,6 +6,7 @@ public struct ClientSettingsForm: View {
     @Bindable private var preferences = Preferences.shared
     let directory: DeviceDirectory
     var showsBackdrop: Bool = true
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     @State private var copied = false
     @State private var forgetting: Device?
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -18,30 +19,44 @@ public struct ClientSettingsForm: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                card("Oturum", subtitle: nil) {
-                    SettingToggle(title: "Panoyu paylaş", detail: "Kopyaladığınız metin ve görüntü karşı cihaza gider.", isOn: $preferences.clipboardSync)
+                                card(L10n.s("Dil"), subtitle: nil) {
+                    Picker(selection: Binding(
+                        get: { appLanguage },
+                        set: { appLanguage = $0; L10n.setPreference($0) }
+                    )) {
+                        Text(L10n.s("Sistem")).tag("system")
+                        Text("Türkçe").tag("tr")
+                        Text("English").tag("en")
+                    } label: {
+                        Text(L10n.s("Uygulama dili"))
+                    }
+                    .pickerStyle(.menu)
+                    .frame(minHeight: 44)
+                }
+                card(L10n.s("Oturum"), subtitle: nil) {
+                    SettingToggle(title: L10n.s("Panoyu paylaş"), detail: L10n.s("Kopyaladığınız metin ve görüntü karşı cihaza gider."), isOn: $preferences.clipboardSync)
                     #if os(iOS)
                     Divider().overlay(.white.opacity(0.08))
                     SettingToggle(
-                        title: "Dokunmatik mod",
-                        detail: "Açıkken dokunduğunuz yer tıklanır. Kapalıyken parmak imleci kaydırır.",
+                        title: L10n.s("Dokunmatik mod"),
+                        detail: L10n.s("Açıkken dokunduğunuz yer tıklanır. Kapalıyken parmak imleci kaydırır."),
                         isOn: $preferences.directTouch
                     )
                     #endif
                 }
-                card("Ağ", subtitle: "Açıkken internet üzerinden bağlantı kurulmaz. Değişiklik uygulama yeniden açılınca geçerli olur.") {
-                    SettingToggle(title: "Yalnızca yerel ağ", detail: nil, isOn: $preferences.lanOnly)
+                card(L10n.s("Ağ"), subtitle: L10n.s("Açıkken internet üzerinden bağlantı kurulmaz. Değişiklik uygulama yeniden açılınca geçerli olur.")) {
+                    SettingToggle(title: L10n.s("Yalnızca yerel ağ"), detail: nil, isOn: $preferences.lanOnly)
                 }
-                card("Bu cihaz", subtitle: "Uçtan uca şifreli. Yalnızca eşleştiğiniz cihazlar bağlanabilir; eşleştirme her cihaz için bir kez yapılır.") {
+                card(L10n.s("Bu cihaz"), subtitle: L10n.s("Uçtan uca şifreli. Yalnızca eşleştiğiniz cihazlar bağlanabilir; eşleştirme her cihaz için bir kez yapılır.")) {
                     HStack(spacing: 12) {
-                        Text(directory.localPeerId.isEmpty ? "Kimlik henüz yok" : directory.localPeerId)
+                        Text(directory.localPeerId.isEmpty ? L10n.s("Kimlik henüz yok") : directory.localPeerId)
                             .font(.system(.caption, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .textSelection(.enabled)
                         Spacer(minLength: 8)
-                        Button(copied ? "Kopyalandı" : "Kimliği kopyala", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                        Button("\(L10n.s(copied ? "Kopyalandı" : "Kimliği kopyala"))", systemImage: copied ? "checkmark" : "doc.on.doc") {
                             copy(directory.localPeerId)
                             copied = true
                         }
@@ -50,9 +65,9 @@ public struct ClientSettingsForm: View {
                         .frame(minHeight: 44)
                     }
                 }
-                card("Eşleşmiş cihazlar", subtitle: directory.pairedDevices.isEmpty ? "Henüz eşleşmiş cihaz yok." : "Unutulan cihazla açık oturum kapanır.") {
+                card(L10n.s("Eşleşmiş cihazlar"), subtitle: directory.pairedDevices.isEmpty ? L10n.s("Henüz eşleşmiş cihaz yok.") : L10n.s("Unutulan cihazla açık oturum kapanır.")) {
                     if directory.pairedDevices.isEmpty {
-                        Text("Karşı cihazda eşleştirme kodunu gösterin, sonra listeden ona dokunun.")
+                        Text(L10n.s("Karşı cihazda eşleştirme kodunu gösterin, sonra listeden ona dokunun."))
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -65,7 +80,7 @@ public struct ClientSettingsForm: View {
                             Text(device.displayName)
                                 .lineLimit(1)
                             Spacer(minLength: 8)
-                            Button("Unut", role: .destructive) { forgetting = device }
+                            Button("\(L10n.s("Unut"))", role: .destructive) { forgetting = device }
                                 .buttonStyle(.borderless)
                                 .frame(minHeight: 44)
                         }
@@ -88,17 +103,17 @@ public struct ClientSettingsForm: View {
             try? await Task.sleep(for: .seconds(1.6))
             copied = false
         }
-        .alert("Cihaz unutulsun mu?", isPresented: Binding(
+        .alert("\(L10n.s("Cihaz unutulsun mu?"))", isPresented: Binding(
             get: { forgetting != nil },
             set: { if !$0 { forgetting = nil } }
         )) {
-            Button("Vazgeç", role: .cancel) { forgetting = nil }
-            Button("Unut", role: .destructive) {
+            Button("\(L10n.s("Vazgeç"))", role: .cancel) { forgetting = nil }
+            Button("\(L10n.s("Unut"))", role: .destructive) {
                 if let device = forgetting { directory.forget(device) }
                 forgetting = nil
             }
         } message: {
-            Text("\(forgetting?.displayName ?? "") ile eşleşme kaldırılır. Açık oturum kapanır. Tekrar bağlanmak için karşı cihazda yeni bir eşleştirme kodu gerekir.")
+            Text(L10n.f("%@ ile eşleşme kaldırılır. Açık oturum kapanır. Tekrar bağlanmak için karşı cihazda yeni bir eşleştirme kodu gerekir.", forgetting?.displayName ?? ""))
         }
     }
 

@@ -2,7 +2,7 @@ import Testing
 @testable import RifloKit
 import RifloCore
 
-@Suite struct KeyTextTests {
+@MainActor @Suite struct KeyTextTests {
     private func keys(_ events: [InputEvent]) -> [String] {
         events.compactMap { if case .key(let usage, let down) = $0 { return "\(usage)\(down ? "+" : "-")" } else { return nil } }
     }

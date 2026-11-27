@@ -4,6 +4,7 @@ import RifloMedia
 
 /// Bağlanırken / koptuğunda ekranın ortasındaki durum kartı.
 struct SessionStatusOverlay: View {
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     let session: RemoteSession
     let onClose: () -> Void
 
@@ -17,32 +18,32 @@ struct SessionStatusOverlay: View {
                     .frame(width: 52, height: 52)
                     .glassEffect(.regular, in: .circle)
                 ProgressView().controlSize(.large)
-                Text("\(session.device.displayName) bağlanıyor…").font(.headline)
-                Text(session.device.isOnline ? "Yerel ağ" : "İnternet üzerinden — biraz sürebilir")
+                Text(L10n.f("%@ bağlanıyor…", session.device.displayName)).font(.headline)
+                Text(session.device.isOnline ? L10n.s("Yerel ağ") : L10n.s("İnternet üzerinden — biraz sürebilir"))
                     .font(.callout).foregroundStyle(.secondary)
                 if session.device.isPaired {
-                    Text("Karşı cihaz onay istiyorsa orada \"İzin Ver\"e basın.")
+                    Text(L10n.s("Karşı cihaz onay istiyorsa orada \"İzin Ver\"e basın."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                Button("Vazgeç", action: onClose).buttonStyle(.glass)
+                Button("\(L10n.s("Vazgeç"))", action: onClose).buttonStyle(.glass)
             }
         case .reconnecting(let attempt):
             card {
                 ProgressView().controlSize(.large)
-                Text("Bağlantı yeniden kuruluyor…").font(.headline)
-                Text("Deneme \(attempt)/4 · ağ geçişi veya kısa bir kesinti olabilir")
+                Text(L10n.s("Bağlantı yeniden kuruluyor…")).font(.headline)
+                Text(L10n.f("Deneme %d/4 · ağ geçişi veya kısa bir kesinti olabilir", attempt))
                     .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                Button("Bağlantıyı kes", action: onClose).buttonStyle(.glass)
+                Button("\(L10n.s("Bağlantıyı kes"))", action: onClose).buttonStyle(.glass)
             }
         case .failed(let message):
             card {
                 Image(systemName: "wifi.exclamationmark")
                     .font(.system(size: 34, weight: .light))
                     .foregroundStyle(Riflo.warning)
-                Text("Bağlantı kurulamadı").font(.headline)
+                Text(L10n.s("Bağlantı kurulamadı")).font(.headline)
                 Text(message).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 HStack {
-                    Button("Kapat", action: onClose).buttonStyle(.glass)
+                    Button("\(L10n.s("Kapat"))", action: onClose).buttonStyle(.glass)
                     Button("Tekrar dene") { session.reconnect() }
                         .buttonStyle(.glassProminent)
                         .keyboardShortcut(.defaultAction)
@@ -53,15 +54,15 @@ struct SessionStatusOverlay: View {
                 Image(systemName: "pause.circle")
                     .font(.system(size: 34, weight: .light))
                     .foregroundStyle(Riflo.brand)
-                Text("Görüntü durdu").font(.headline)
-                Text("Bağlantı ve ses sürüyor. Uygulamaya dönünce görüntü devam eder.")
+                Text(L10n.s("Görüntü durdu")).font(.headline)
+                Text(L10n.s("Bağlantı ve ses sürüyor. Uygulamaya dönünce görüntü devam eder."))
                     .font(.callout).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
         case .connected where !session.hasVideo:
             card {
                 ProgressView()
-                Text("Görüntü bekleniyor…").font(.callout).foregroundStyle(.secondary)
+                Text(L10n.s("Görüntü bekleniyor…")).font(.callout).foregroundStyle(.secondary)
             }
         default:
             EmptyView()
@@ -80,6 +81,7 @@ struct SessionStatusOverlay: View {
 
 /// Canlı ölçüm etiketi: "60 fps · 12 ms". Renk gecikmeye göre değişir.
 struct SessionStatsLabel: View {
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     let session: RemoteSession
     // izleme modu görünür olsun: kullanıcı neden tıklamaların gitmediğini anlamalı
 
@@ -103,7 +105,7 @@ struct SessionStatsLabel: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(session.hasVideo ? "riflo-video-frames" : "riflo-stats")
-        .help("Bağlantı detayları")
+        .help(L10n.s("Bağlantı detayları"))
         .popover(isPresented: $showDetail, arrowEdge: .top) {
             ConnectionDetailPanel(session: session)
                 .padding(16)
@@ -120,7 +122,7 @@ struct SessionStatsLabel: View {
         let stats = session.stats
         var lines = ["\(session.path) · \(stats.codec)"]
         if stats.videoSize.width > 0 { lines.append("\(Int(stats.videoSize.width))×\(Int(stats.videoSize.height))") }
-        if let rtt = stats.rttMs { lines.append(String(format: "Ağ gecikmesi %.1f ms", rtt)) }
+        if let rtt = stats.rttMs { lines.append(String(format: L10n.s("Ağ gecikmesi %.1f ms"), rtt)) }
         if let latency = stats.latencyMs { lines.append(String(format: "Ekran gecikmesi %.1f ms", latency)) }
         return lines.joined(separator: "\n")
     }
@@ -128,6 +130,7 @@ struct SessionStatsLabel: View {
 
 /// Dosya aktarımı bildirimi — alttan kayan cam şerit.
 struct TransferToast: View {
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     let session: RemoteSession
     var body: some View {
         if let text = session.transferText {
@@ -147,8 +150,8 @@ struct TransferToast: View {
                                 .frame(width: max(4, 240 * fraction), height: 4)
                         }
                         .clipShape(Capsule())
-                        .accessibilityLabel("Aktarım ilerlemesi")
-                        .accessibilityValue("\(Int((fraction * 100).rounded())) yüzde")
+                        .accessibilityLabel(L10n.s("Aktarım ilerlemesi"))
+                        .accessibilityValue(L10n.f("%d yüzde", Int((fraction * 100).rounded())))
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
@@ -174,28 +177,30 @@ struct TransferToast: View {
 
 /// Sistem kısayolları menüsü — karşı cihazın platformuna göre.
 struct ShortcutsMenu: View {
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     let session: RemoteSession
     let onTypeText: () -> Void
 
     var body: some View {
         Menu {
-            Section(session.device.platform == .windows ? "Windows kısayolları" : "Mac kısayolları") {
+            Section(session.device.platform == .windows ? L10n.s("Windows kısayolları") : L10n.s("Mac kısayolları")) {
                 ForEach(session.shortcuts) { shortcut in
                     Button(shortcut.title, systemImage: shortcut.symbol) { session.send(shortcut) }
                 }
             }
             Divider()
-            Button("Metin gönder…", systemImage: "text.cursor", action: onTypeText)
+            Button("\(L10n.s("Metin gönder…"))", systemImage: "text.cursor", action: onTypeText)
         } label: {
             Image(systemName: "command")
         }
-        .accessibilityLabel("Kısayollar")
+        .accessibilityLabel(L10n.s("Kısayollar"))
         .accessibilityIdentifier("riflo-shortcuts-menu")
     }
 }
 
 /// Uzun metni ya da parolayı tuş vuruşu olarak gönderir.
 struct TypeTextSheet: View {
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     let session: RemoteSession
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
@@ -204,8 +209,8 @@ struct TypeTextSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("Metin gönder").font(.system(.title2, design: .rounded).weight(.bold))
-            Text("Yazdığınız metin, imlecin bulunduğu yere tuş tuş yazılır. Parola alanlarında da çalışır.")
+            Text(L10n.s("Metin gönder")).font(.system(.title2, design: .rounded).weight(.bold))
+            Text(L10n.s("Yazdığınız metin, imlecin bulunduğu yere tuş tuş yazılır. Parola alanlarında da çalışır."))
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             TextField("Metin", text: $text, axis: .vertical)
@@ -219,8 +224,8 @@ struct TypeTextSheet: View {
             Toggle("Sonunda Enter'a bas", isOn: $pressReturn)
             HStack {
                 Spacer()
-                Button("Vazgeç", role: .cancel) { dismiss() }.buttonStyle(.glass)
-                Button("Gönder") {
+                Button("\(L10n.s("Vazgeç"))", role: .cancel) { dismiss() }.buttonStyle(.glass)
+                Button("\(L10n.s("Gönder"))") {
                     session.typeText(pressReturn ? text + "\n" : text)
                     dismiss()
                 }
@@ -240,6 +245,7 @@ struct TypeTextSheet: View {
 
 /// Görüntü kalitesi — menüye gömülü değil; oturum açıkken tek dokunuş.
 struct QualitySwitch: View {
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     @Bindable var session: RemoteSession
     var embedded = false
     var onPick: () -> Void = {}
@@ -271,7 +277,7 @@ struct QualitySwitch: View {
         .modifier(QualityChrome(embedded: embedded))
         .help(session.quality.hint)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Görüntü kalitesi")
+        .accessibilityLabel(L10n.s("Görüntü kalitesi"))
         .overlay(alignment: .bottom) {
             if !embedded {
                 Text(session.quality.hint)
@@ -298,24 +304,25 @@ private struct QualityChrome: ViewModifier {
 
 /// Ekran ve oturum seçenekleri. Kalite ayrı durur; burada yalnızca ekran, ses ve izleme kalır.
 struct SessionOptionsMenu: View {
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     @Bindable var session: RemoteSession
 
     var body: some View {
         Menu {
             if session.monitors.count > 1 {
-                Picker("Ekran", selection: Binding(get: { session.activeMonitor }, set: { session.selectMonitor($0) })) {
-                    Text("Tümü").tag(UInt8(255))
+                Picker(L10n.s("Ekran"), selection: Binding(get: { session.activeMonitor }, set: { session.selectMonitor($0) })) {
+                    Text(L10n.s("Tümü")).tag(UInt8(255))
                     ForEach(session.monitors, id: \.monitor_id) { monitor in
-                        Text("Ekran \(monitor.monitor_id + 1) · \(monitor.width)×\(monitor.height)").tag(monitor.monitor_id)
+                        Text(L10n.f("Ekran %d · %d×%d", monitor.monitor_id + 1, monitor.width, monitor.height)).tag(monitor.monitor_id)
                     }
                 }
             }
-            Toggle("Sesi kapat", isOn: $session.audioMuted)
-            Toggle("Yalnızca izle (kontrol etme)", isOn: $session.viewOnly)
+            Toggle(L10n.s("Sesi kapat"), isOn: $session.audioMuted)
+            Toggle(L10n.s("Yalnızca izle (kontrol etme)"), isOn: $session.viewOnly)
         } label: {
             Image(systemName: "slider.horizontal.3")
         }
-        .accessibilityLabel("Oturum seçenekleri")
+        .accessibilityLabel(L10n.s("Oturum seçenekleri"))
         .accessibilityIdentifier("riflo-quality-menu")
     }
 }
@@ -328,7 +335,7 @@ func isUserCancellation(_ error: Error) -> Bool {
 extension View {
     /// Gelen dosya teklifi — kullanıcı açıkça kabul etmeden hiçbir şey yazılmaz.
     func fileOfferAlert(_ session: RemoteSession) -> some View {
-        alert("Dosya alınsın mı?", isPresented: Binding(
+        alert("\(L10n.s("Dosya alınsın mı?"))", isPresented: Binding(
             get: { session.incomingOffer != nil },
             // butonlar kararı kendisi verir; kapanış sırası kabulü reddetmesin
             set: { _ in }
@@ -337,7 +344,7 @@ extension View {
             Button("Reddet", role: .cancel) { session.rejectIncomingOffer() }
         } message: {
             if let offer = session.incomingOffer {
-                Text("\(session.device.displayName) \"\(offer.name)\" dosyasını gönderiyor (\(ByteCountFormatter.string(fromByteCount: Int64(offer.size), countStyle: .file))).")
+                Text(L10n.f("%@ \"%@\" dosyasını gönderiyor (%@).", session.device.displayName, offer.name, ByteCountFormatter.string(fromByteCount: Int64(offer.size), countStyle: .file)))
             }
         }
     }
@@ -345,12 +352,13 @@ extension View {
 
 /// Bağlantı kalitesi detay paneli — telemetri ızgarası.
 struct ConnectionDetailPanel: View {
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     let session: RemoteSession
 
     var body: some View {
         let stats = session.stats
         VStack(alignment: .leading, spacing: 10) {
-            Text("Bağlantı")
+            Text(L10n.s("Bağlantı"))
                 .font(.headline)
             Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 7) {
                 GridRow {
@@ -363,18 +371,18 @@ struct ConnectionDetailPanel: View {
                 }
                 if stats.videoSize.width > 0 {
                     GridRow {
-                        Text("Çözünürlük").foregroundStyle(.secondary)
+                        Text(L10n.s("Çözünürlük")).foregroundStyle(.secondary)
                         Text("\(Int(stats.videoSize.width))×\(Int(stats.videoSize.height))")
                             .font(.system(.body, design: .monospaced))
                     }
                 }
                 GridRow {
-                    Text("Kare hızı").foregroundStyle(.secondary)
+                    Text(L10n.s("Kare hızı")).foregroundStyle(.secondary)
                     Text("\(stats.fps) fps").font(.system(.body, design: .monospaced))
                 }
                 if let rtt = stats.rttMs {
                     GridRow {
-                        Text("Ağ gecikmesi").foregroundStyle(.secondary)
+                        Text(L10n.s("Ağ gecikmesi")).foregroundStyle(.secondary)
                         Text(String(format: "%.1f ms", rtt)).font(.system(.body, design: .monospaced))
                     }
                 }
@@ -385,13 +393,13 @@ struct ConnectionDetailPanel: View {
                     }
                 }
                 GridRow {
-                    Text("Kalite").foregroundStyle(.secondary)
+                    Text(L10n.s("Kalite")).foregroundStyle(.secondary)
                     Text(session.quality.label).font(.system(.body, design: .monospaced))
                 }
                 if session.receivingAudio {
                     GridRow {
-                        Text("Ses").foregroundStyle(.secondary)
-                        Text("Açık").font(.system(.body, design: .monospaced))
+                        Text(L10n.s("Ses")).foregroundStyle(.secondary)
+                        Text(L10n.s("Açık")).font(.system(.body, design: .monospaced))
                     }
                 }
             }
@@ -414,6 +422,7 @@ public struct ChatMessageItem: Identifiable {
 
 /// Sohbet paneli — veri kaynağından bağımsız; client RemoteSession'a, host kendi store'una bağlar.
 public struct ChatPanel: View {
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     let messages: [ChatMessageItem]
     let onSend: (String) -> Void
     var onAppearAction: () -> Void = {}
@@ -440,8 +449,8 @@ public struct ChatPanel: View {
                                 Image(systemName: "bubble.left.and.bubble.right")
                                     .font(.title2)
                                     .foregroundStyle(Riflo.brand)
-                                Text("Karşı tarafla yazışın").font(.headline)
-                                Text("Mesajlar uçtan uca şifreli gider.")
+                                Text(L10n.s("Karşı tarafla yazışın")).font(.headline)
+                                Text(L10n.s("Mesajlar uçtan uca şifreli gider."))
                                     .font(.callout).foregroundStyle(.secondary)
                                     .multilineTextAlignment(.center)
                             }
@@ -512,7 +521,7 @@ public struct ChatPanel: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
-                .accessibilityLabel("Gönder")
+                .accessibilityLabel(L10n.s("Gönder"))
                 .accessibilityIdentifier("riflo-chat-send")
             }
             .padding(12)

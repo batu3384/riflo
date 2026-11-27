@@ -17,6 +17,7 @@ mod identity;
 mod qrwindow;
 #[cfg(windows)]
 mod tray;
+mod l10n;
 
 #[cfg(windows)]
 fn main() {

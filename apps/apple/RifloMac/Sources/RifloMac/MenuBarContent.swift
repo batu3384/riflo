@@ -4,13 +4,14 @@ import SwiftUI
 /// Menü çubuğu: uzaktan erişim durumu ve hızlı eylemler. Pencere kapalıyken
 /// bu Mac'in kontrol edildiği her zaman buradan görünür.
 struct MenuBarContent: View {
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     let model: AppModel
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Text(model.host.statusText)
         if model.host.activeSessions > 0 {
-            Button("Tüm bağlantıları kes") { model.host.disconnectAll() }
+            Button("\(L10n.s("Tüm bağlantıları kes"))") { model.host.disconnectAll() }
         }
         if model.host.activeSessions > 0 {
             let unread = model.host.chat.unread
@@ -18,7 +19,7 @@ struct MenuBarContent: View {
                 HostChatWindow.shared.show(store: model.host.chat)
             }
         }
-        Toggle("Uzaktan erişim", isOn: Binding(get: { model.host.running }, set: { model.host.setEnabled($0) }))
+        Toggle(L10n.s("Uzaktan erişim"), isOn: Binding(get: { model.host.running }, set: { model.host.setEnabled($0) }))
         Button("Yeni cihaz ekle…") {
             model.host.setEnabled(true)
             model.host.beginPairing()
@@ -27,7 +28,7 @@ struct MenuBarContent: View {
         Divider()
         let paired = model.directory.pairedDevices
         if !paired.isEmpty {
-            Section("Bağlan") {
+            Section(L10n.s("Bağlan")) {
                 ForEach(paired.prefix(8)) { device in
                     Button {
                         if let session = model.directory.connect(device) {
@@ -41,9 +42,9 @@ struct MenuBarContent: View {
             }
             Divider()
         }
-        Button("Riflo'yu aç") { showMain(thisMac: false) }
+        Button("\(L10n.s("Riflo'yu aç"))") { showMain(thisMac: false) }
             .keyboardShortcut("o")
-        Button("Çıkış") { NSApp.terminate(nil) }
+        Button("\(L10n.s("Çıkış"))") { NSApp.terminate(nil) }
             .keyboardShortcut("q")
     }
 

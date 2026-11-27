@@ -40,12 +40,12 @@ private struct PromptView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             if let approval = host.pendingApproval {
-                header("person.badge.shield.checkmark", title: "Bağlantı isteği",
-                       detail: "\(approval.deviceName) bu Mac'i görmek ve kontrol etmek istiyor.")
-                buttons(deny: "Reddet", allow: "İzin Ver") { host.resolveApproval($0) }
+                header("person.badge.shield.checkmark", title: L10n.s("Bağlantı isteği"),
+                       detail: L10n.f("%@ bu Mac'i görmek ve kontrol etmek istiyor.", approval.deviceName))
+                buttons(deny: L10n.s("Reddet"), allow: L10n.s("İzin Ver")) { host.resolveApproval($0) }
             } else if let file = host.pendingFile {
                 header("arrow.down.doc", title: "Gelen dosya",
-                       detail: "\"\(file.name)\" (\(ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))) İndirilenler klasörüne kaydedilsin mi?")
+                       detail: L10n.f("\"%@\" (%@) İndirilenler klasörüne kaydedilsin mi?", file.name, ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file)))
                 buttons(deny: "Reddet", allow: "Kaydet") { host.resolveFile($0) }
             }
         }
