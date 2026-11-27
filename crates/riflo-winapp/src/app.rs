@@ -365,7 +365,12 @@ mod icon {
 pub enum UiEvent {
     PeerFound(DiscoveredPeer),
     PeerLost(String),
-    SessionStarted { peer: String, session: Arc<ClientSession> },
+    SessionStarted {
+        peer: String,
+        session: Arc<ClientSession>,
+        frame_slot: crate::video_gl::SharedFrameSlot,
+        input_tx: tokio::sync::mpsc::UnboundedSender<riflo_protocol::InputMessage>,
+    },
     SessionFailed { peer: String, error: String },
     PairResult(Result<(), String>),
     ChatMessage { peer: String, text: String },
@@ -387,6 +392,9 @@ struct SessionEntry {
     chat_log: Vec<(bool, String)>,
     chat_draft: String,
     monitor_count: u8,
+    frame_slot: crate::video_gl::SharedFrameSlot,
+    renderer: Option<Arc<crate::video_gl::Nv12Renderer>>,
+    input_tx: tokio::sync::mpsc::UnboundedSender<riflo_protocol::InputMessage>,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -409,12 +417,20 @@ enum Sheet {
     Files(String),
 }
 
+impl Sheet {
+    fn is_none(&self) -> bool {
+        matches!(self, Sheet::None)
+    }
+}
+
 pub struct RifloApp {
     section: Section,
     sheet: Sheet,
     trusted_keys: std::collections::HashSet<String>,
     devices: HashMap<String, DeviceEntry>,
     sessions: HashMap<String, SessionEntry>,
+    /// aktif oturum görünümü — Some(peer) ise tam ekran video + overlay
+    session_view: Option<String>,
     events_tx: std_mpsc::Sender<UiEvent>,
     events_rx: std_mpsc::Receiver<UiEvent>,
     rt: tokio::runtime::Handle,
@@ -470,6 +486,7 @@ impl RifloApp {
         let app = Self {
             section: Section::Devices,
             sheet: Sheet::None,
+            session_view: None,
             trusted_keys,
             devices: HashMap::new(),
             sessions: HashMap::new(),
@@ -555,19 +572,25 @@ impl RifloApp {
                         if device.name == name { device.online = false; }
                     }
                 }
-                UiEvent::SessionStarted { peer, session } => {
+                UiEvent::SessionStarted { peer, session, frame_slot, input_tx } => {
                     let tx = self.events_tx.clone();
                     let peer_for_cb = peer.clone();
                     session.set_chat_callback(Box::new(move |text| {
                         let _ = tx.send(UiEvent::ChatMessage { peer: peer_for_cb.clone(), text });
                     }));
                     let count = crate::client::monitor_count_for(&session);
+                    let renderer = Arc::new(crate::video_gl::Nv12Renderer::new(frame_slot.clone()));
                     self.sessions.insert(peer.clone(), SessionEntry {
                         session,
                         chat_log: Vec::new(),
                         chat_draft: String::new(),
                         monitor_count: count,
+                        frame_slot,
+                        renderer: Some(renderer),
+                        input_tx,
                     });
+                    // bağlanınca oturum görünümüne geç
+                    self.session_view = Some(peer.clone());
                 }
                 UiEvent::SessionFailed { peer, error } => {
                     self.connect_status = format!("{peer}: {error}");
@@ -620,7 +643,7 @@ impl RifloApp {
         uilog(&format!("video: connect_to tetiklendi {peer_id}"));
         let Ok(peer) = peer_id.parse::<PeerId>() else { return };
         let tx = self.events_tx.clone();
-        crate::client::connect_detached(peer, tx);
+        crate::client::connect_shared(peer, tx);
     }
 
     /// cihaz kartına dokunma — macOS open(_:): eşleşmemişse pairing sheet,
@@ -669,6 +692,14 @@ impl RifloApp {
                 }
             }
         });
+    }
+}
+
+fn peer_short(peer: &str) -> String {
+    if peer.len() > 12 {
+        format!("{}…{}", &peer[..6], &peer[peer.len() - 4..])
+    } else {
+        peer.to_string()
     }
 }
 
@@ -1960,6 +1991,168 @@ impl RifloApp {
         }
     }
 
+    /// Oturum görünümü — macOS SessionWindowView'a denk: video tam yüzey,
+    /// üstte overlay kontrol çubuğu, Escape ile çıkış.
+    fn draw_session_view(&mut self, ui: &mut egui::Ui, peer: &str) {
+        {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            static LOGGED: AtomicBool = AtomicBool::new(false);
+            if !LOGGED.swap(true, Ordering::Relaxed) {
+                uilog("ui: session view acildi");
+            }
+        }
+        let Some(entry) = self.sessions.get(peer) else {
+            self.session_view = None;
+            return;
+        };
+        let frame_info = entry
+            .frame_slot
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|f| (f.width, f.height)));
+        // siyah zemin — video letterbox alanının dışı
+        let rect = ui.max_rect();
+        ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
+        if let (Some(renderer), Some((vw, vh))) = (entry.renderer.clone(), frame_info) {
+            let fit = crate::video_gl::fit_rect(rect, vw, vh);
+            {
+                use std::sync::atomic::{AtomicBool, Ordering};
+                static LOGGED: AtomicBool = AtomicBool::new(false);
+                if !LOGGED.swap(true, Ordering::Relaxed) {
+                    uilog(&format!("ui: video paint yolu — fit {:?} video {}x{}", fit, vw, vh));
+                }
+            }
+            ui.painter().add(renderer.paint_callback(fit));
+            // input yakalama — video alanına hover/drag; egui event'lerini uzağa ilet
+            let resp = ui.interact(fit, egui::Id::new("video-surface"), egui::Sense::click_and_drag());
+            self.forward_video_input(ui, &resp, fit, (vw, vh), peer);
+        } else {
+            {
+                use std::sync::atomic::{AtomicBool, Ordering};
+                static LOGGED: AtomicBool = AtomicBool::new(false);
+                if !LOGGED.swap(true, Ordering::Relaxed) {
+                    uilog(&format!("ui: video bekleniyor — renderer={} frame={:?}", entry.renderer.is_some(), frame_info));
+                }
+            }
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                s("Bağlanılıyor…"),
+                text(15.0),
+                egui::Color32::from_rgb(160, 168, 180),
+            );
+        }
+        // overlay toolbar — üstte yarı saydam şerit (macOS oturum chrome'u)
+        let bar_h = 44.0;
+        let bar = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), bar_h));
+        ui.painter().rect_filled(bar, 0.0, egui::Color32::from_black_alpha(120));
+        let mut close_session = false;
+        let mut open_controls = false;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(bar.shrink2(egui::vec2(12.0, 6.0))), |ui| {
+            ui.horizontal_centered(|ui| {
+                if ui.button(egui::RichText::new("✕").size(15.0)).on_hover_text(s("Oturumu kapat")).clicked() {
+                    close_session = true;
+                }
+                ui.separator();
+                if ui.button(egui::RichText::new("⚙").size(15.0)).on_hover_text(s("Oturum kontrolleri")).clicked() {
+                    open_controls = true;
+                }
+                ui.separator();
+                ui.label(egui::RichText::new(peer_short(peer)).font(text(12.0)).color(egui::Color32::from_rgb(200, 205, 215)));
+            });
+        });
+        if open_controls {
+            self.sheet = Sheet::SessionControls(peer.to_string());
+        }
+        if close_session {
+            if let Some(entry) = self.sessions.remove(peer) {
+                entry.session.connection().close(0, b"user closed");
+            }
+            self.session_view = None;
+        }
+        // Escape çıkışı
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) && self.sheet.is_none() {
+            self.session_view = None;
+        }
+    }
+
+    /// Video alanı input'larını uzak oturuma ilet — macOS RemoteInputView denklemi.
+    fn forward_video_input(
+        &mut self,
+        ui: &egui::Ui,
+        resp: &egui::Response,
+        fit: egui::Rect,
+        video: (u32, u32),
+        peer: &str,
+    ) {
+        use riflo_protocol::{InputMessage, KeyAction, MouseButton, MouseMoveMode};
+        let Some(entry) = self.sessions.get(peer) else { return };
+        let tx = &entry.input_tx;
+        let to_remote = |pos: egui::Pos2| -> Option<(i32, i32)> {
+            if !fit.contains(pos) {
+                return None;
+            }
+            let nx = ((pos.x - fit.min.x) / fit.width()).clamp(0.0, 1.0);
+            let ny = ((pos.y - fit.min.y) / fit.height()).clamp(0.0, 1.0);
+            Some(((nx * 65535.0) as i32, (ny * 65535.0) as i32))
+        };
+        if let Some(pos) = resp.hover_pos() {
+            if resp.hovered() {
+                if let Some((x, y)) = to_remote(pos) {
+                    let _ = tx.send(InputMessage::MouseMove {
+                        mode: MouseMoveMode::Absolute,
+                        x,
+                        y,
+                    });
+                }
+            }
+        }
+        if resp.clicked() || resp.drag_started() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if let Some((x, y)) = to_remote(pos) {
+                    let _ = tx.send(InputMessage::MouseMove {
+                        mode: MouseMoveMode::Absolute,
+                        x,
+                        y,
+                    });
+                }
+            }
+            let _ = tx.send(InputMessage::MouseButton {
+                button: MouseButton::Left,
+                action: KeyAction::Down,
+            });
+        }
+        if resp.drag_released() || (resp.clicked() && !resp.drag_started()) {
+            // clicked zaten down+up çifti ister — aşağıda ayrıştırılıyor
+        }
+        // egui pointer buton durumu — basit eşleme: press/release çiftleri
+        ui.input(|i| {
+            for event in &i.events {
+                match event {
+                    egui::Event::PointerButton { button, pressed, .. } if resp.hovered() || resp.dragged() => {
+                        let b = match button {
+                            egui::PointerButton::Primary => MouseButton::Left,
+                            egui::PointerButton::Secondary => MouseButton::Right,
+                            egui::PointerButton::Middle => MouseButton::Middle,
+                            _ => MouseButton::Left,
+                        };
+                        let _ = tx.send(InputMessage::MouseButton {
+                            button: b,
+                            action: if *pressed { KeyAction::Down } else { KeyAction::Up },
+                        });
+                    }
+                    egui::Event::MouseWheel { delta, .. } if resp.hovered() => {
+                        let _ = tx.send(InputMessage::Scroll {
+                            dx: (delta.x / 12.0) as i16,
+                            dy: (delta.y / 12.0) as i16,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+
     fn draw_session_sheet(&mut self, ui: &mut egui::Ui, peer: &str) {
         let mut close = false;
         let mut open_files = false;
@@ -2243,10 +2436,14 @@ impl eframe::App for RifloApp {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 30, right: 30, top: 0, bottom: 0 }))
             .show(ctx, |ui| {
-                match self.section {
-                    Section::Devices => self.draw_devices_page(ui),
-                    Section::ThisPc => self.draw_thispc_page(ui),
-                    Section::Settings => self.draw_settings_page(ui),
+                if let Some(peer) = self.session_view.clone() {
+                    self.draw_session_view(ui, &peer);
+                } else {
+                    match self.section {
+                        Section::Devices => self.draw_devices_page(ui),
+                        Section::ThisPc => self.draw_thispc_page(ui),
+                        Section::Settings => self.draw_settings_page(ui),
+                    }
                 }
 
                 // sheet'ler — modal katman: karartma + ortalanmış kart. Area
@@ -2288,6 +2485,9 @@ pub fn run() {
     });
 
     let options = eframe::NativeOptions {
+        // glow zorunlu — video PaintCallback'leri glow backend'de çalışır;
+        // wgpu varsayılanı callback'leri sessizce yutuyordu
+        renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1100.0, 720.0])
             .with_min_inner_size([860.0, 560.0])

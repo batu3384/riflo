@@ -836,7 +836,9 @@ pub fn push_command(local: &str, dir: Option<&str>, peer_text: Option<&str>) -> 
 /// UI'dan gelen bağlanma — kendi thread'inde çalışır, sonucu kanala bildirir.
 /// Bağlanınca video penceresi açılır (mevcut akış); oturum handle'ı UI'a döner
 /// ki kalite/monitör/sohbet ana pencereden yönetilebilsin.
-pub fn connect_detached(peer: PeerId, tx: std_mpsc::Sender<crate::app::UiEvent>) {
+/// egui-paylaşımlı bağlantı — video frame'leri native pencere yerine egui içinde
+/// render edilir (macOS oturum mimarisi: video + overlay kontroller tek yüzeyde).
+pub fn connect_shared(peer: PeerId, tx: std_mpsc::Sender<crate::app::UiEvent>) {
     let peer_str = peer.to_string();
     std::thread::spawn(move || {
         let runtime = match tokio::runtime::Runtime::new() {
@@ -851,16 +853,39 @@ pub fn connect_detached(peer: PeerId, tx: std_mpsc::Sender<crate::app::UiEvent>)
         };
         match runtime.block_on(setup(Some(peer))) {
             Ok(channels) => {
-                crate::app::uilog("video: setup tamam, pencere aciliyor");
+                crate::app::uilog("video: setup tamam — egui paylasimli mod");
                 let session = Arc::clone(&channels.session);
+                let frame_slot = crate::video_gl::new_shared_frame();
+                let input_tx = channels.input_tx.clone();
+                // frame forwarder: decode thread'in çıkışını egui paylaşım slotuna taşı
+                {
+                    let slot = frame_slot.clone();
+                    let rx = channels.frame_rx;
+                    std::thread::spawn(move || {
+                        let mut seq = 0u64;
+                        while let Ok(frame) = rx.recv() {
+                            seq += 1;
+                            if let Ok(mut guard) = slot.lock() {
+                                *guard = Some(crate::video_gl::SharedFrame {
+                                    nv12: frame.nv12,
+                                    width: frame.width,
+                                    height: frame.height,
+                                    seq,
+                                });
+                            }
+                        }
+                    });
+                }
                 let _ = tx.send(crate::app::UiEvent::SessionStarted {
                     peer: peer_str,
                     session,
+                    frame_slot,
+                    input_tx,
                 });
-                // runtime drop olmasın: net task'leri pencere ömrünce yaşamalı
+                // runtime canlı kalmalı — bağlantı ömrünce; channels parçaları
+                // zaten forwarder'a devredildi, endpoint runtime task'larında yaşıyor
                 std::mem::forget(runtime);
-                run_window(channels);
-                crate::app::uilog("video: run_window dondu — mesaj dongusu bitti");
+                std::mem::forget(channels.endpoint);
             }
             Err(err) => {
                 crate::app::uilog(&format!("video: setup HATA: {err}"));
@@ -872,3 +897,4 @@ pub fn connect_detached(peer: PeerId, tx: std_mpsc::Sender<crate::app::UiEvent>)
         }
     });
 }
+

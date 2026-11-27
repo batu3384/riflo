@@ -240,3 +240,17 @@ MfEsDecode klonu: /tmp/MfEsDecode (yeniden klonlanabilir: github roman380/MfEsDe
   her ProcessInput sonrası, capture_ts_ns/100 hns dönüşümü, SetSampleDuration(1)
 - KALAN: renderer creation/render_nv12 doğrulanmadı — loglarda renderer satırı yok, neden bakılmalı;
   sonra PrintWindow ile görsel doğrulama + HEVC + commit + test köprülerinin temizliği
+
+## egui video integration (2026-12-02, commit YOK — working tree)
+- video egui'ye tasindi: connect_shared() client.rs'de — run_window YERINE frame forwarder
+  thread (decoder ciktisini SharedFrameSlot'a yazar), UiEvent::SessionStarted genisletildi
+  (frame_slot + input_tx). connect_detached KALDIRILDI.
+- crates/riflo-winapp/src/video_gl.rs: Nv12Renderer — egui PaintCallback + glow GL,
+  BT.709 full-range shader, Y+UV texture, fit_rect letterbox. Derleniyor (macOS check dahil).
+- app.rs: draw_session_view (video tam alan + overlay toolbar: kapat, kontroller, peer id,
+  Escape cikis) + forward_video_input (egui mouse/scroll → InputMessage normalize 0-65535).
+  session_view: Option<String> alani; SessionStarted'da otomatik aciliyor.
+- KLAVYE input henuz egui'den iletilmiyor — yalnizca mouse/scroll. Win32 native pencere
+  yolu hala client.rs'de (run_window + wndproc) ama connect artik onu kullanmiyor.
+- dogrulama durumu: frame'ler paylasimli modda decode ediliyor, video-gl paint callback
+  calisip calismadigi HENUZ dogrulanmadi — PrintWindow ana pencere yakalamasi yapilacak

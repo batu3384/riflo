@@ -7,6 +7,7 @@
 
 #[cfg(windows)]
 mod app;
+mod video_gl;
 #[cfg(windows)]
 mod autostart;
 #[cfg(windows)]
