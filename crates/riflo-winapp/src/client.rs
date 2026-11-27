@@ -151,8 +151,24 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
     let frame_tx = Mutex::new(frame_tx);
     let frame_cb: riflo_net::FrameCallback = {
         let mut decoder = MftDecoder::new().ok().map(SendDecoder);
+        // akış codec'i host caps seçimine bağlı — Mac host H264'e düşebilir;
+        // decoder her zaman HEVC varsayarsa bitstream çözülemez (ekran donar)
+        let mut active_wire_codec = 1u8;
         let frame_tx = frame_tx;
         Box::new(move |meta, bytes| {
+            use riflo_host_win::DecodeCodec;
+            use riflo_protocol::Codec;
+            let wire = match meta.codec {
+                Codec::Hevc => 1u8,
+                Codec::H264 => 3u8,
+                _ => active_wire_codec,
+            };
+            if wire != active_wire_codec {
+                if let Some(codec) = DecodeCodec::from_wire(wire) {
+                    decoder = riflo_host_win::MftDecoder::with_codec(codec).ok().map(SendDecoder);
+                    active_wire_codec = wire;
+                }
+            }
             let Some(decoder) = decoder.as_mut().map(|d| &mut d.0) else { return };
             let Ok(frames) = decoder.decode(bytes, meta.capture_ts_ns as i64) else { return };
             for frame in frames {
