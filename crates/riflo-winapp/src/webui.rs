@@ -2,30 +2,144 @@
 //! macOS SwiftUI arayüzünün birebir HTML/CSS/JS replikası assets/webui/ altında.
 //! IPC: JS `window.ipc.postMessage` → Rust handler; Rust `evaluate_script` ile push.
 
-use std::sync::mpsc::Sender;
+use crate::app::uilog;
+use riflo_crypto::TrustedPeers;
+use riflo_net::{DiscoveredPeer, PeerId};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
-/// WebUI'dan Rust'a gelen komutlar.
-#[derive(Debug, serde::Deserialize)]
-#[serde(tag = "cmd")]
-pub enum UiCommand {
-    #[serde(rename = "connect")]
-    Connect { peer: String },
-    #[serde(rename = "pair")]
-    Pair { peer: String, pin: String },
-    #[serde(rename = "open_connect_sheet")]
-    OpenConnectSheet,
-    #[serde(rename = "ready")]
-    Ready,
+/// JS tarafına push edilen cihaz kaydı.
+#[derive(Clone, serde::Serialize)]
+struct DeviceJson {
+    peer_id: String,
+    name: String,
+    platform: String,
+    online: bool,
+    trusted: bool,
 }
 
-pub struct WebUI {
-    // ileride: device push kanalı vs
+#[derive(Default)]
+struct UiState {
+    devices: HashMap<String, DeviceJson>,
+    session_state: Option<serde_json::Value>,
+    pair_code: Option<String>,
+    dirty: bool,
+}
+
+/// IPC'den gelen komutlar — event loop'ta işlenir.
+#[derive(Debug)]
+enum Cmd {
+    Connect { peer: String },
+    Pair { peer: String, pin: String },
+    PairStart,
+    PairEnd,
+    Disconnect,
+    Forget { peer: String },
+    Setting { key: String, value: serde_json::Value },
+    SessionAction(String),
+    OpenConnectSheet,
+}
+
+fn parse_cmd(body: &str) -> Option<Cmd> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    let cmd = v.get("cmd")?.as_str()?;
+    match cmd {
+        "connect" => Some(Cmd::Connect { peer: v.get("peer")?.as_str()?.to_string() }),
+        "pair" => Some(Cmd::Pair {
+            peer: v.get("peer")?.as_str()?.to_string(),
+            pin: v.get("pin")?.as_str()?.to_string(),
+        }),
+        "pair_start" => Some(Cmd::PairStart),
+        "pair_end" => Some(Cmd::PairEnd),
+        "disconnect" => Some(Cmd::Disconnect),
+        "forget" => Some(Cmd::Forget { peer: v.get("peer")?.as_str()?.to_string() }),
+        "setting" => Some(Cmd::Setting {
+            key: v.get("key")?.as_str()?.to_string(),
+            value: v.get("value").cloned().unwrap_or(serde_json::Value::Null),
+        }),
+        "open_connect_sheet" => Some(Cmd::OpenConnectSheet),
+        other if other.starts_with("session_") => Some(Cmd::SessionAction(other.to_string())),
+        _ => None,
+    }
 }
 
 pub fn run() -> ! {
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
     use tao::window::WindowBuilder;
     use wry::WebViewBuilder;
+
+    std::panic::set_hook(Box::new(|info| {
+        uilog(&format!("PANIC webui: {info}"));
+    }));
+    uilog("webui: run() girildi");
+    crate::l10n::load();
+
+    // host daemon arka planda — egui akışıyla aynı
+    std::thread::spawn(crate::host::run);
+
+    // tokio runtime — discovery/session task'ları için
+    let runtime = tokio::runtime::Runtime::new().expect("webui runtime");
+    let rt_handle = runtime.handle().clone();
+    std::thread::spawn(move || {
+        runtime.block_on(std::future::pending::<()>());
+    });
+
+    let state = Arc::new(Mutex::new(UiState::default()));
+    let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<Cmd>();
+    // egui UiEvent kanalı — connect_shared buna yazar
+    let (uievent_tx, uievent_rx) = std::sync::mpsc::channel::<crate::app::UiEvent>();
+
+    // trusted kayıtları state'e önceden yükle
+    {
+        let state = Arc::clone(&state);
+        rt_handle.spawn(async move {
+            let trusted = TrustedPeers::persistent("riflo-default-trusted");
+            trusted.load().ok();
+            if let Ok(records) = trusted.records() {
+                let mut guard = state.lock().unwrap();
+                for record in records {
+                    let Ok(peer_id) = riflo_net::PeerId::from_bytes(record.public_key.as_bytes()) else {
+                        continue;
+                    };
+                    guard.devices.insert(peer_id.to_string(), DeviceJson {
+                        peer_id: peer_id.to_string(),
+                        name: record.metadata.name.clone(),
+                        platform: String::new(),
+                        online: false,
+                        trusted: true,
+                    });
+                    guard.dirty = true;
+                }
+            }
+        });
+    }
+
+    // mDNS discovery — bulunan peer'lari state'e yaz
+    {
+        let state = Arc::clone(&state);
+        rt_handle.spawn(async move {
+            let Ok(browser) = riflo_net::MdnsBrowser::start() else {
+                uilog("webui: mdns browser baslatilamadi");
+                return;
+            };
+            loop {
+                match browser.next_event().await {
+                    Ok(riflo_net::BrowseEvent::Found(peer)) => {
+                        apply_peer_found(&state, &peer);
+                    }
+                    Ok(riflo_net::BrowseEvent::Lost(name)) => {
+                        let mut guard = state.lock().unwrap();
+                        if let Some(d) = guard.devices.get_mut(&name) {
+                            // trusted kayıtlar kalır — sadece offline'a düş
+                            d.online = false;
+                            guard.dirty = true;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+    }
 
     let event_loop = EventLoopBuilder::new().build();
     let window = WindowBuilder::new()
@@ -35,25 +149,233 @@ pub fn run() -> ! {
         .build(&event_loop)
         .expect("pencere");
 
-    let html = include_str!("../assets/webui/index.html");
-    let _webview = WebViewBuilder::new()
+    let html = std::env::var("RIFLO_WEBUI_HTML")
+        .ok()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_else(|| include_str!("../assets/webui/index.html").to_string());
+    uilog(&format!("webui: html {} bytes", html.len()));
+
+    let cmd_tx_ipc = cmd_tx.clone();
+    let builder = WebViewBuilder::new()
         .with_html(html)
-        .with_ipc_handler(|req| {
+        .with_ipc_handler(move |req| {
             let body = req.body();
-            eprintln!("ipc: {body}");
+            if let Some(cmd) = parse_cmd(body) {
+                let _ = cmd_tx_ipc.send(cmd);
+            }
         })
-        .with_transparent(false)
-        .build(&window)
-        .expect("webview");
+        .with_transparent(false);
+
+    // pencereyi once gorunur yap — webview2 hic gosterilmemis hwnd'de 0x80070578
+    window.set_visible(true);
+
+    let mut webview = None;
+    let mut builder = Some(builder);
+    // aktif session input kanallari — session komutlarini iletmek icin
+    let mut active_input_tx: Option<tokio::sync::mpsc::UnboundedSender<riflo_protocol::InputMessage>> = None;
+    let mut active_peer: Option<String> = None;
 
     event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::Wait;
-        if let tao::event::Event::WindowEvent {
-            event: tao::event::WindowEvent::CloseRequested,
-            ..
-        } = event
-        {
-            *control_flow = ControlFlow::Exit;
+        *control_flow = ControlFlow::WaitUntil(std::time::Instant::now() + std::time::Duration::from_millis(200));
+        match event {
+            tao::event::Event::WindowEvent {
+                event: tao::event::WindowEvent::CloseRequested,
+                ..
+            } => *control_flow = ControlFlow::Exit,
+            tao::event::Event::RedrawRequested(_) | tao::event::Event::Resumed => {
+                if webview.is_none() && builder.is_some() {
+                    match builder.take().unwrap().build(&window) {
+                        Ok(wv) => {
+                            uilog("webui: webview kuruldu");
+                            webview = Some(wv);
+                        }
+                        Err(e) => uilog(&format!("webui: webview hata {e:?}")),
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        // IPC komutlarini isle
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                Cmd::Connect { peer } => {
+                    if let Ok(p) = peer.parse::<PeerId>() {
+                        uilog(&format!("webui: connect {peer}"));
+                        crate::client::connect_shared(p, uievent_tx.clone());
+                    }
+                }
+                Cmd::Pair { peer, pin } => {
+                    uilog(&format!("webui: pair {peer}"));
+                    let tx = uievent_tx.clone();
+                    std::thread::spawn(move || {
+                        let result = crate::client::pair_and_save(Some(&peer), &pin);
+                        let _ = tx.send(crate::app::UiEvent::PairResult(result));
+                    });
+                }
+                Cmd::PairStart => {
+                    uilog("webui: pair_start");
+                    let pin = crate::host::request_pairing_arm();
+                    let mut guard = state.lock().unwrap();
+                    guard.pair_code = pin;
+                    guard.dirty = true;
+                }
+                Cmd::PairEnd => {
+                    crate::host::cancel_pairing_arm();
+                    let mut guard = state.lock().unwrap();
+                    guard.pair_code = None;
+                    guard.dirty = true;
+                }
+                Cmd::Disconnect => {
+                    uilog("webui: disconnect");
+                    active_input_tx = None;
+                    active_peer = None;
+                    let mut guard = state.lock().unwrap();
+                    guard.session_state = Some(serde_json::json!({"state": "closed"}));
+                    guard.dirty = true;
+                }
+                Cmd::Forget { peer } => {
+                    uilog(&format!("webui: forget {peer}"));
+                    let trusted = TrustedPeers::persistent("riflo-default-trusted");
+                    trusted.load().ok();
+                    if let Ok(pk) = peer.parse::<PeerId>() {
+                        if let Ok(key) = riflo_crypto::DevicePublicKey::from_bytes(pk.as_bytes()) {
+                            let _ = trusted.revoke(&key);
+                        }
+                    }
+                    state.lock().unwrap().devices.remove(&peer);
+                    state.lock().unwrap().dirty = true;
+                }
+                Cmd::Setting { key, value } => {
+                    uilog(&format!("webui: setting {key}={value}"));
+                    if key == "language" {
+                        if let Some(lang) = value.as_str() {
+                            crate::l10n::save_preference(lang);
+                        }
+                    }
+                }
+                Cmd::SessionAction(action) => {
+                    uilog(&format!("webui: {action}"));
+                    // kalite/monitors/files/chat — sonraki fazda session kanalina baglanir
+                }
+                Cmd::OpenConnectSheet => {}
+            }
+        }
+
+        // egui UiEvent'lerini isle (connect_shared sonuclari)
+        while let Ok(ev) = uievent_rx.try_recv() {
+            match ev {
+                crate::app::UiEvent::SessionStarted { peer, session: _, frame_slot: _, input_tx } => {
+                    uilog(&format!("webui: session started {peer}"));
+                    active_input_tx = Some(input_tx);
+                    active_peer = Some(peer);
+                    let mut guard = state.lock().unwrap();
+                    guard.session_state = Some(serde_json::json!({"state": "connected"}));
+                    guard.dirty = true;
+                }
+                crate::app::UiEvent::SessionFailed { peer, error } => {
+                    uilog(&format!("webui: session failed {peer}: {error}"));
+                    let mut guard = state.lock().unwrap();
+                    guard.session_state = Some(serde_json::json!({"state": "failed", "message": error}));
+                    guard.dirty = true;
+                }
+                crate::app::UiEvent::PairResult(Ok(())) => {
+                    uilog("webui: pair ok");
+                    // trusted listesi degisti — yeniden yukle
+                    let state2 = Arc::clone(&state);
+                    rt_handle.spawn(async move {
+                        let trusted = TrustedPeers::persistent("riflo-default-trusted");
+                        trusted.load().ok();
+                        if let Ok(records) = trusted.records() {
+                            let mut guard = state2.lock().unwrap();
+                            for record in records {
+                                let Ok(peer_id) = riflo_net::PeerId::from_bytes(record.public_key.as_bytes()) else { continue };
+                                guard.devices.entry(peer_id.to_string()).or_insert_with(|| DeviceJson {
+                                    peer_id: peer_id.to_string(),
+                                    name: record.metadata.name.clone(),
+                                    platform: String::new(),
+                                    online: false,
+                                    trusted: true,
+                                }).trusted = true;
+                                guard.dirty = true;
+                            }
+                        }
+                    });
+                }
+                crate::app::UiEvent::PairResult(Err(e)) => {
+                    uilog(&format!("webui: pair hata {e}"));
+                }
+                crate::app::UiEvent::PeerFound(peer) => apply_peer_found(&state, &peer),
+                crate::app::UiEvent::PeerLost(name) => {
+                    let mut guard = state.lock().unwrap();
+                    if let Some(d) = guard.devices.get_mut(&name) {
+                        d.online = false;
+                        guard.dirty = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // state dirty ise JS'e push
+        let push = {
+            let mut guard = state.lock().unwrap();
+            if guard.dirty {
+                guard.dirty = false;
+                let devices: Vec<&DeviceJson> = guard.devices.values().collect();
+                let mut payload = serde_json::json!({ "devices": devices });
+                if let Some(ss) = &guard.session_state {
+                    payload["session"] = ss.clone();
+                    // session durumu tek seferlik — tekrar gonderme
+                    if ss.get("state").and_then(|s| s.as_str()) == Some("closed") {
+                        guard.session_state = None;
+                    }
+                }
+                // local peer id — kimlikten
+                if let Ok(identity) = crate::identity::load_identity() {
+                    if let Ok(peer) = riflo_net::PeerId::from_bytes(identity.public_key().as_bytes()) {
+                        payload["peer_id"] = serde_json::Value::String(peer.to_string());
+                    }
+                }
+                payload["lang"] = serde_json::Value::String(crate::l10n::preference());
+                match &guard.pair_code {
+                    Some(pin) => payload["pair_code"] = serde_json::Value::String(pin.clone()),
+                    None => payload["pair_code"] = serde_json::Value::Null,
+                }
+                Some(payload)
+            } else {
+                None
+            }
+        };
+        if let (Some(wv), Some(payload)) = (&webview, push) {
+            let json = serde_json::to_string(&payload).unwrap_or_default();
+            let escaped = json.replace('\\', "\\\\").replace('\'', "\\'");
+            let script = format!("if(window.rifloUpdate) rifloUpdate('{escaped}')");
+            let _ = wv.evaluate_script(&script);
         }
     });
+}
+
+fn apply_peer_found(state: &Arc<Mutex<UiState>>, peer: &DiscoveredPeer) {
+    let id = peer.peer_id.to_string();
+    let direct = !peer.direct_addrs.is_empty();
+    let mut guard = state.lock().unwrap();
+    let entry = guard.devices.entry(id.clone()).or_insert_with(|| DeviceJson {
+        peer_id: id.clone(),
+        name: String::new(),
+        platform: String::new(),
+        online: false,
+        trusted: false,
+    });
+    if let Some(name) = &peer.device_name {
+        if !name.is_empty() {
+            entry.name = name.clone();
+        }
+    }
+    if let Some(platform) = &peer.platform {
+        entry.platform = platform.clone();
+    }
+    // direct addr varsa LAN'da online; trusted kayitlar direct tasimaz
+    entry.online = direct || entry.online;
+    guard.dirty = true;
 }

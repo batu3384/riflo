@@ -423,3 +423,31 @@ fn unregister_session(state: &HostState, flag: &Arc<AtomicBool>) {
         sessions.retain(|s| !Arc::ptr_eq(s, flag));
     }
 }
+
+/// WebUI "Eşleştirme kodu göster" — host pairing'i 2 dakikalığına arm eder,
+/// üretilen PIN'i döner. Tray kalıbıyla aynı: süre dolmadan tekrar basılırsa aynı kod.
+pub fn request_pairing_arm() -> Option<String> {
+    let state = HOST_STATE.get()?;
+    let mut cache = state.pin_cache.lock().ok()?;
+    let fresh = cache
+        .as_ref()
+        .map(|(_, t)| t.elapsed().as_secs() < 90)
+        .unwrap_or(false);
+    let pin = if fresh {
+        cache.as_ref().unwrap().0.clone()
+    } else {
+        let pin = state.pairing.arm(120).unwrap_or_else(|_| "------".into());
+        *cache = Some((pin.clone(), std::time::Instant::now()));
+        pin
+    };
+    Some(pin)
+}
+
+pub fn cancel_pairing_arm() {
+    if let Some(state) = HOST_STATE.get() {
+        state.pairing.disarm();
+        if let Ok(mut cache) = state.pin_cache.lock() {
+            *cache = None;
+        }
+    }
+}

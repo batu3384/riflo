@@ -216,7 +216,7 @@ h1.title {
 }
 .card-spot {
   position: absolute; inset: 0;
-  background: radial-gradient(circle 62% at 50% 42%, var(--spot, rgba(46,168,255,0.4)), transparent 75%);
+  background: radial-gradient(ellipse 70% 62% at 50% 40%, var(--spot, rgba(46,168,255,0.4)), transparent 70%);
   opacity: 0.85;
 }
 .card.offline .card-spot { opacity: 0.35; filter: saturate(0.3); }
@@ -228,7 +228,7 @@ h1.title {
 }
 .card-glyph {
   position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%);
-  width: 34%; color: rgba(255,255,255,0.92);
+  width: 27%; color: rgba(255,255,255,0.88);
   filter: drop-shadow(0 3px 6px rgba(0,0,0,0.45));
 }
 .card-shade {
@@ -286,6 +286,194 @@ h1.title {
   display: none; align-items: center; justify-content: center;
 }
 .card:hover .card-menu-btn { display: flex; }
+
+/* ---- sayfa gecisleri ---- */
+.page { display: none; }
+.page.active { display: block; animation: pagein 0.24s ease-out; }
+@keyframes pagein { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+
+/* ---- kart bloklari (Bu PC / Ayarlar) ---- */
+.block {
+  border-radius: 18px; padding: 18px 20px; margin-bottom: 16px;
+}
+.block-title { font-size: 16px; font-weight: 700; margin-bottom: 3px; }
+.block-sub { font-size: 12.5px; color: var(--text-2); line-height: 1.45; margin-bottom: 12px; }
+.rowline { display: flex; align-items: center; gap: 12px; padding: 9px 0; }
+.rowline + .rowline { border-top: 1px solid rgba(255,255,255,0.06); }
+.rowline-label { flex: 1; min-width: 0; }
+.rowline-title { font-size: 14px; font-weight: 600; }
+.rowline-detail { font-size: 12px; color: var(--text-2); margin-top: 1px; }
+
+/* macOS tarzi toggle */
+.toggle {
+  width: 44px; height: 26px; border-radius: 13px; flex-shrink: 0;
+  background: rgba(255,255,255,0.16); border: none; cursor: pointer;
+  position: relative; transition: background 0.2s;
+}
+.toggle::after {
+  content: ""; position: absolute; top: 3px; left: 3px;
+  width: 20px; height: 20px; border-radius: 50%;
+  background: #fff; box-shadow: 0 2px 5px rgba(0,0,0,0.3);
+  transition: transform 0.2s cubic-bezier(0.2,0.9,0.3,1.2);
+}
+.toggle.on { background: var(--online); }
+.toggle.on::after { transform: translateX(18px); }
+
+/* aksiyon butonlari */
+.btn {
+  padding: 8px 16px; border-radius: 11px; border: none; cursor: pointer;
+  font-family: inherit; font-size: 13.5px; font-weight: 600;
+  background: var(--glass-strong); color: var(--text);
+  border: 1px solid var(--glass-border);
+  transition: background 0.15s, transform 0.12s;
+}
+.btn:hover { background: rgba(255,255,255,0.14); }
+.btn:active { transform: scale(0.97); }
+.btn-primary {
+  background: linear-gradient(135deg, var(--accent), rgb(30,110,240));
+  border: none; color: #fff;
+  box-shadow: 0 3px 12px rgba(46,168,255,0.35);
+}
+.btn-primary:hover { background: linear-gradient(135deg, rgb(66,178,255), rgb(40,120,250)); }
+.btn-danger { color: rgb(255,99,99); }
+.btn-danger:hover { background: rgba(255,80,80,0.12); }
+
+/* kod gosterimi */
+.pair-code {
+  font-size: 34px; font-weight: 800; letter-spacing: 8px;
+  text-align: center; padding: 16px 0 8px;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+  text-shadow: 0 0 22px rgba(46,168,255,0.4);
+}
+.peerid-box {
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 12px; color: var(--text-2); word-break: break-all;
+  background: rgba(0,0,0,0.25); border-radius: 10px; padding: 10px 12px;
+  margin-bottom: 10px; -webkit-user-select: text; user-select: text;
+}
+
+/* ---- sheet (modal) ---- */
+.sheet-backdrop {
+  position: fixed; inset: 0; z-index: 40;
+  background: rgba(0,0,0,0.45);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  display: none; align-items: center; justify-content: center;
+  animation: fadein 0.18s ease-out;
+}
+.sheet-backdrop.open { display: flex; }
+@keyframes fadein { from { opacity: 0; } to { opacity: 1; } }
+.sheet {
+  width: 400px; max-width: calc(100vw - 60px);
+  border-radius: 22px; padding: 26px 26px 22px;
+  background: rgba(30,32,38,0.85);
+  backdrop-filter: blur(50px) saturate(1.5); -webkit-backdrop-filter: blur(50px) saturate(1.5);
+  border: 1px solid rgba(255,255,255,0.12);
+  box-shadow: 0 24px 80px rgba(0,0,0,0.6), inset 0 1px 0 rgba(255,255,255,0.08);
+  animation: sheetin 0.28s cubic-bezier(0.2,0.9,0.3,1.15);
+}
+@keyframes sheetin { from { opacity: 0; transform: scale(0.92) translateY(14px); } to { opacity: 1; transform: none; } }
+.sheet-title { font-size: 20px; font-weight: 800; text-align: center; margin-bottom: 6px; }
+.sheet-sub { font-size: 13px; color: var(--text-2); text-align: center; line-height: 1.5; margin-bottom: 18px; }
+.sheet-input {
+  width: 100%; padding: 13px 15px; border-radius: 12px;
+  background: rgba(0,0,0,0.35); border: 1px solid rgba(255,255,255,0.14);
+  color: var(--text); font-size: 15px; font-family: inherit;
+  outline: none; margin-bottom: 10px;
+  transition: border-color 0.15s, box-shadow 0.15s;
+  -webkit-user-select: text; user-select: text;
+}
+.sheet-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(46,168,255,0.2); }
+.sheet-input.code-input {
+  text-align: center; font-size: 26px; font-weight: 800; letter-spacing: 10px;
+  font-variant-numeric: tabular-nums; padding: 12px;
+}
+.sheet-input::placeholder { color: var(--text-3); font-weight: 400; letter-spacing: normal; }
+.sheet-note { font-size: 11.5px; color: var(--text-3); text-align: center; margin-bottom: 16px; line-height: 1.4; }
+.sheet-actions { display: flex; gap: 10px; }
+.sheet-actions .btn { flex: 1; padding: 11px; font-size: 14px; }
+.sheet-error {
+  display: none; font-size: 12.5px; color: rgb(255,99,99);
+  text-align: center; margin-bottom: 10px;
+}
+.sheet-error.visible { display: block; }
+
+/* secici (dil) */
+.seg-row { display: flex; gap: 6px; }
+.seg {
+  flex: 1; padding: 8px; border-radius: 10px; border: 1px solid transparent;
+  background: var(--glass); color: var(--text-2); cursor: pointer;
+  font-family: inherit; font-size: 13px; font-weight: 600; text-align: center;
+  transition: all 0.15s;
+}
+.seg.active { background: rgba(46,168,255,0.32); color: #fff; border-color: rgba(46,168,255,0.35); }
+
+/* eslesmis cihaz satiri */
+.paired-row { display: flex; align-items: center; gap: 11px; padding: 8px 0; }
+.paired-row + .paired-row { border-top: 1px solid rgba(255,255,255,0.06); }
+.paired-icon {
+  width: 34px; height: 34px; border-radius: 50%; flex-shrink: 0;
+  background: rgba(46,168,255,0.2);
+  display: flex; align-items: center; justify-content: center;
+}
+.paired-icon svg { width: 16px; height: 16px; color: #fff; }
+.paired-name { flex: 1; font-size: 14px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.forget-btn {
+  background: none; border: none; color: rgb(255,99,99); cursor: pointer;
+  font-family: inherit; font-size: 12.5px; font-weight: 600; padding: 5px 9px;
+  border-radius: 8px;
+}
+.forget-btn:hover { background: rgba(255,80,80,0.12); }
+
+/* ---- session view (tam ekran video) ---- */
+.session {
+  position: fixed; inset: 0; z-index: 30; display: none;
+  background: #000;
+}
+.session.open { display: block; }
+.session canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.session-toolbar {
+  position: absolute; left: 50%; bottom: 26px; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 4px;
+  padding: 8px 10px; border-radius: 999px;
+  background: rgba(24,26,32,0.62);
+  backdrop-filter: blur(30px) saturate(1.4); -webkit-backdrop-filter: blur(30px) saturate(1.4);
+  border: 1px solid rgba(255,255,255,0.12);
+  box-shadow: 0 12px 40px rgba(0,0,0,0.5);
+  opacity: 0; transition: opacity 0.25s;
+}
+.session:hover .session-toolbar, .session-toolbar:hover { opacity: 1; }
+.tb-btn {
+  width: 42px; height: 42px; border-radius: 50%; border: none;
+  background: transparent; color: rgba(255,255,255,0.85); cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  transition: background 0.14s, color 0.14s;
+}
+.tb-btn:hover { background: rgba(255,255,255,0.12); color: #fff; }
+.tb-btn svg { width: 19px; height: 19px; }
+.tb-btn.close-btn:hover { background: rgba(255,70,70,0.35); }
+.tb-sep { width: 1px; height: 24px; background: rgba(255,255,255,0.14); margin: 0 4px; }
+.session-title {
+  position: absolute; top: 18px; left: 50%; transform: translateX(-50%);
+  padding: 7px 16px; border-radius: 999px;
+  background: rgba(24,26,32,0.55);
+  backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px);
+  border: 1px solid rgba(255,255,255,0.1);
+  font-size: 13px; font-weight: 600; color: rgba(255,255,255,0.85);
+  opacity: 0; transition: opacity 0.25s; pointer-events: none;
+}
+.session:hover .session-title { opacity: 1; }
+.session-status {
+  position: absolute; inset: 0; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 14px;
+  color: var(--text-2); font-size: 14.5px;
+}
+.session-spinner {
+  width: 34px; height: 34px; border-radius: 50%;
+  border: 2.5px solid rgba(255,255,255,0.15); border-top-color: var(--accent);
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
 </style>
 </head>
 <body>
@@ -318,7 +506,7 @@ h1.title {
   </nav>
 
   <main class="content">
-    <div class="content-inner" id="page-devices">
+    <div class="content-inner page active" id="page-devices">
       <h1 class="title" data-l10n="Cihazlarınız">Cihazlarınız</h1>
       <div class="summary">
         <span class="status-dot"></span>
@@ -360,8 +548,164 @@ h1.title {
         <div class="grid" id="device-grid"></div>
       </div>
     </div>
+
+    <!-- ===== BU PC SAYFASI ===== -->
+    <div class="content-inner page" id="page-thispc">
+      <h1 class="title" data-l10n="Bu PC">Bu PC</h1>
+      <div class="summary">
+        <span class="status-dot"></span>
+        <span id="thispc-status">Uzak erişim açık</span>
+      </div>
+
+      <div class="block glass">
+        <div class="rowline">
+          <div class="rowline-label">
+            <div class="rowline-title" data-l10n="Uzaktan erişim">Uzaktan erişim</div>
+            <div class="rowline-detail" data-l10n="Eşleşmiş cihazlar bu PC'ye bağlanabilir">Eşleşmiş cihazlar bu PC'ye bağlanabilir</div>
+          </div>
+          <button class="toggle on" id="remote-toggle" aria-label="Uzaktan erişim"></button>
+        </div>
+      </div>
+
+      <div class="block glass" id="pair-block">
+        <div class="block-title" data-l10n="Yeni cihaz ekle">Yeni cihaz ekle</div>
+        <div class="block-sub" data-l10n="iPhone, iPad veya başka bir bilgisayar eklemek için kodu karşı cihaza girin">iPhone, iPad veya başka bir bilgisayar eklemek için kodu karşı cihaza girin</div>
+        <div id="pair-code-area" style="display:none">
+          <div class="pair-code" id="pair-code">···</div>
+          <div class="sheet-note" data-l10n="Kod tek kullanımlık; kullanılınca ya da 2 dakikada yenilenir.">Kod tek kullanımlık; kullanılınca ya da 2 dakikada yenilenir.</div>
+          <div style="display:flex; justify-content:center"><button class="btn" id="pair-done" data-l10n="Bitti">Bitti</button></div>
+        </div>
+        <div id="pair-start-area" style="display:flex; justify-content:center">
+          <button class="btn btn-primary" id="pair-show" data-l10n="Eşleştirme kodu göster">Eşleştirme kodu göster</button>
+        </div>
+      </div>
+
+      <div class="block glass">
+        <div class="block-title" data-l10n="Başka ağdan bağlanma">Başka ağdan bağlanma</div>
+        <div class="block-sub" data-l10n="Diğer cihazda: Riflo › Uzaktaki cihaza bağlan › bu kimliği yapıştır">Diğer cihazda: Riflo › Uzaktaki cihaza bağlan › bu kimliği yapıştır</div>
+        <div class="peerid-box" id="local-peerid">—</div>
+        <button class="btn" id="copy-peerid" data-l10n="Kimliği kopyala">Kimliği kopyala</button>
+      </div>
+
+      <div class="block glass">
+        <div class="block-title" data-l10n="Bu PC'ye bağlanabilen cihazlar">Bu PC'ye bağlanabilen cihazlar</div>
+        <div id="paired-list"><div class="block-sub" data-l10n="Henüz eşleşmiş cihaz yok">Henüz eşleşmiş cihaz yok</div></div>
+      </div>
+    </div>
+
+    <!-- ===== AYARLAR SAYFASI ===== -->
+    <div class="content-inner page" id="page-settings">
+      <h1 class="title" data-l10n="Ayarlar">Ayarlar</h1>
+      <div class="summary" style="visibility:hidden">.</div>
+
+      <div class="block glass">
+        <div class="block-title" data-l10n="Dil">Dil</div>
+        <div class="seg-row" id="lang-row" style="margin-top:10px">
+          <button class="seg active" data-lang="system" data-l10n="Sistem">Sistem</button>
+          <button class="seg" data-lang="tr">Türkçe</button>
+          <button class="seg" data-lang="en">English</button>
+        </div>
+      </div>
+
+      <div class="block glass">
+        <div class="block-title" data-l10n="Oturum">Oturum</div>
+        <div class="rowline">
+          <div class="rowline-label">
+            <div class="rowline-title" data-l10n="Panoyu paylaş">Panoyu paylaş</div>
+            <div class="rowline-detail" data-l10n="Kopyaladığınız metin ve görüntüler iki cihaz arasında eşitlenir">Kopyaladığınız metin ve görüntüler iki cihaz arasında eşitlenir</div>
+          </div>
+          <button class="toggle on" id="clipboard-toggle"></button>
+        </div>
+      </div>
+
+      <div class="block glass">
+        <div class="block-title" data-l10n="Ağ">Ağ</div>
+        <div class="rowline">
+          <div class="rowline-label">
+            <div class="rowline-title" data-l10n="Yalnızca yerel ağ">Yalnızca yerel ağ</div>
+            <div class="rowline-detail" data-l10n="Açıkken internet üzerinden bağlantı kurulmaz">Açıkken internet üzerinden bağlantı kurulmaz</div>
+          </div>
+          <button class="toggle" id="lanonly-toggle"></button>
+        </div>
+      </div>
+
+      <div class="block glass">
+        <div class="block-title" data-l10n="Bu cihaz">Bu cihaz</div>
+        <div class="block-sub" data-l10n="Uçtan uca şifreli. Yalnızca eşleştiğiniz cihazlar bağlanabilir.">Uçtan uca şifreli. Yalnızca eşleştiğiniz cihazlar bağlanabilir.</div>
+        <div class="peerid-box" id="settings-peerid">—</div>
+        <button class="btn" id="copy-peerid2" data-l10n="Kimliği kopyala">Kimliği kopyala</button>
+      </div>
+
+      <div class="block glass">
+        <div class="block-title" data-l10n="Eşleşmiş cihazlar">Eşleşmiş cihazlar</div>
+        <div class="block-sub" data-l10n="Karşı cihazda eşleştirme kodunu gösterin, sonra listeden ona dokunun">Karşı cihazda eşleştirme kodunu gösterin, sonra listeden ona dokunun</div>
+        <div id="settings-paired-list"></div>
+      </div>
+    </div>
   </main>
 </div>
+
+<!-- ===== CONNECT SHEET ===== -->
+<div class="sheet-backdrop" id="connect-sheet">
+  <div class="sheet">
+    <div class="sheet-title" data-l10n="Uzak cihaza bağlan">Uzak cihaza bağlan</div>
+    <div class="sheet-sub" data-l10n="Bağlanmak istediğiniz cihazın kimliğini yapıştırın">Bağlanmak istediğiniz cihazın kimliğini yapıştırın</div>
+    <input class="sheet-input" id="connect-input" placeholder="a1b2c3…" data-l10n-placeholder="Cihaz kimliği">
+    <div class="sheet-error" id="connect-error"></div>
+    <div class="sheet-note" data-l10n="Kimlik, karşı cihazın Bu PC sayfasında bulunur">Kimlik, karşı cihazın Bu PC sayfasında bulunur</div>
+    <div class="sheet-actions">
+      <button class="btn" id="connect-cancel" data-l10n="Vazgeç">Vazgeç</button>
+      <button class="btn btn-primary" id="connect-go" data-l10n="Bağlan">Bağlan</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== PAIRING SHEET ===== -->
+<div class="sheet-backdrop" id="pair-sheet">
+  <div class="sheet">
+    <div class="sheet-title" data-l10n="Eşleştirme kodu">Eşleştirme kodu</div>
+    <div class="sheet-sub"><span id="pair-sheet-devname">—</span> <span data-l10n="cihazında gösterilen 6 haneli kodu girin">cihazında gösterilen 6 haneli kodu girin</span></div>
+    <input class="sheet-input code-input" id="pair-input" maxlength="6" inputmode="numeric" placeholder="——————">
+    <div class="sheet-error" id="pair-error"></div>
+    <div class="sheet-note" data-l10n="Kod cihazın Bu PC sayfasında ya da tepsi menüsünde gösterilir">Kod cihazın Bu PC sayfasında ya da tepsi menüsünde gösterilir</div>
+    <div class="sheet-actions">
+      <button class="btn" id="pair-cancel" data-l10n="Vazgeç">Vazgeç</button>
+      <button class="btn btn-primary" id="pair-go" data-l10n="Eşleş ve bağlan">Eşleş ve bağlan</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== SESSION VIEW ===== -->
+<div class="session" id="session-view">
+  <canvas id="video-canvas"></canvas>
+  <div class="session-status" id="session-status">
+    <div class="session-spinner"></div>
+    <div id="session-status-text">Bağlanıyor…</div>
+  </div>
+  <div class="session-title" id="session-title">—</div>
+  <div class="session-toolbar">
+    <button class="tb-btn" id="tb-quality" title="Kalite">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></svg>
+    </button>
+    <button class="tb-btn" id="tb-monitor" title="Monitör">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+    </button>
+    <button class="tb-btn" id="tb-files" title="Dosyalar">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/></svg>
+    </button>
+    <button class="tb-btn" id="tb-chat" title="Sohbet">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg>
+    </button>
+    <div class="tb-sep"></div>
+    <button class="tb-btn" id="tb-settings" title="Ayarlar">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+    </button>
+    <button class="tb-btn close-btn" id="tb-close" title="Kapat">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+    </button>
+  </div>
+</div>
+
 
 <script>
 // ---- platform glifleri (lucide monitor/laptop/smartphone, ince stroke) ----
@@ -384,13 +728,13 @@ function hueFor(id) {
 }
 function spotColor(id, online) {
   const hue = hueFor(id);
-  const light = online ? 0.42 : 0.22;
-  return `hsla(${hue}, 55%, ${light * 100}%, 0.85)`;
+  const light = online ? 0.50 : 0.28;
+  return `hsla(${hue}, 68%, ${light * 100}%, 0.9)`;
 }
 function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
 
 // ---- state: Rust IPC'den doldurulur ----
-const state = { devices: [], filter: 'all', lang: 'tr' };
+const state = { devices: [], filter: 'all', lang: 'tr', langPref: 'system' };
 
 function render() {
   const devs = state.devices;
@@ -400,8 +744,8 @@ function render() {
 
   document.getElementById('summary-text').textContent =
     paired.length === 0
-      ? (online > 0 ? `Yakında ${online} cihaz bulundu` : 'Ağ taranıyor')
-      : `${paired.length} cihaz · ${online} çevrimiçi`;
+      ? (online > 0 ? (currentLang() === 'tr' ? `Yakında ${online} cihaz bulundu` : `${online} device${online>1?'s':''} found nearby`) : T('Ağ taranıyor'))
+      : (currentLang() === 'tr' ? `${paired.length} cihaz · ${online} çevrimiçi` : `${paired.length} device${paired.length>1?'s':''} · ${online} online`);
 
   // nearby
   const nsec = document.getElementById('nearby-section');
@@ -413,9 +757,9 @@ function render() {
         <div class="pill-icon">${GLYPHS[glyphFor(d.platform)]}</div>
         <div class="pill-text">
           <div class="pill-name">${esc(d.name || 'İsimsiz cihaz')}</div>
-          <div class="pill-sub">${esc(platformLabel(d.platform))} · yerel ağ</div>
+          <div class="pill-sub">${esc(platformLabel(d.platform))} · ${T("yerel ağ")}</div>
         </div>
-        <button class="pill-pair" data-pair="${esc(d.peer_id)}">Eşleş</button>
+        <button class="pill-pair" data-pair="${esc(d.peer_id)}">${T("Eşleş")}</button>
       </div>`).join('');
   } else { nsec.style.display = 'none'; nrow.innerHTML = ''; }
 
@@ -428,9 +772,9 @@ function render() {
   });
   document.getElementById('device-grid').innerHTML = filtered.map(d => {
     const status = d.online
-      ? (d.trusted ? 'Hazır · Yerel ağ' : 'Yakında · eşleşmemiş')
-      : 'İnternet üzerinden';
-    const chip = d.online ? `<div class="card-chip"><span class="dot"></span>Çevrimiçi</div>` : '';
+      ? (d.trusted ? T('Hazır · Yerel ağ') : (currentLang() === 'tr' ? 'Yakında · eşleşmemiş' : 'Nearby · unpaired'))
+      : T('İnternet üzerinden');
+    const chip = d.online ? `<div class="card-chip"><span class="dot"></span>${T("Çevrimiçi")}</div>` : '';
     return `
     <div class="card ${d.online ? '' : 'offline'}" data-connect="${esc(d.peer_id)}" style="--spot:${spotColor(d.peer_id, d.online)}">
       <div class="card-face">
@@ -458,14 +802,14 @@ function platformLabel(p) {
 }
 
 // ---- IPC ----
-function ipc(msg) {
+function sendCmd(msg) {
   if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify(msg));
 }
 document.addEventListener('click', e => {
   const connect = e.target.closest('[data-connect]');
-  if (connect) { ipc({ cmd: 'connect', peer: connect.dataset.connect }); return; }
+  if (connect) { sendCmd({ cmd: 'connect', peer: connect.dataset.connect }); const nm = connect.querySelector('.card-name') ? connect.querySelector('.card-name').textContent : ''; openSession(connect.dataset.connect, nm); return; }
   const pair = e.target.closest('[data-pair]');
-  if (pair) { e.stopPropagation(); ipc({ cmd: 'pair', peer: pair.dataset.pair }); return; }
+  if (pair) { e.stopPropagation(); window._pairPeer = pair.dataset.pair; const nm = pair.closest('.pill') ? pair.closest('.pill').querySelector('.pill-name').textContent : ''; document.getElementById('pair-sheet-devname').textContent = nm; document.getElementById('pair-input').value = ''; openSheet('pair-sheet'); return; }
   const filter = e.target.closest('[data-filter]');
   if (filter) {
     state.filter = filter.dataset.filter;
@@ -473,16 +817,228 @@ document.addEventListener('click', e => {
     render();
     return;
   }
-  if (e.target.closest('#remote-entry')) { ipc({ cmd: 'open_connect_sheet' }); return; }
+  if (e.target.closest('#remote-entry')) { openSheet('connect-sheet'); sendCmd({ cmd: 'open_connect_sheet' }); return; }
 });
 // Rust tarafı çağırır
 function rifloUpdate(json) {
   const data = JSON.parse(json);
   if (data.devices) state.devices = data.devices;
+  if (data.peer_id) {
+    document.getElementById('local-peerid').textContent = data.peer_id;
+    document.getElementById('settings-peerid').textContent = data.peer_id;
+  }
+  if (data.lang) {
+    state.langPref = data.lang;
+    document.querySelectorAll('#lang-row .seg').forEach(b => b.classList.toggle('active', b.dataset.lang === data.lang));
+  }
+  if (data.pair_code) {
+    document.getElementById('pair-code').textContent = data.pair_code;
+    document.getElementById('pair-start-area').style.display = 'none';
+    document.getElementById('pair-code-area').style.display = '';
+  }
+  if (data.pair_code === null || data.pair_code === '') {
+    document.getElementById('pair-start-area').style.display = '';
+    document.getElementById('pair-code-area').style.display = 'none';
+  }
+  if (data.session) {
+    if (data.session.state === 'connected') {
+      document.getElementById('session-status').style.display = 'none';
+    } else if (data.session.state === 'failed' || data.session.state === 'closed') {
+      closeSession();
+    } else {
+      document.getElementById('session-status').style.display = '';
+      document.getElementById('session-status-text').textContent = data.session.message || T('Bağlanıyor…');
+    }
+  }
+  render();
+  renderPaired();
+}
+function renderPaired() {
+  const paired = state.devices.filter(d => d.trusted);
+  const html = paired.length === 0
+    ? `<div class="block-sub">${T('Henüz eşleşmiş cihaz yok')}</div>`
+    : paired.map(d => `
+      <div class="paired-row">
+        <div class="paired-icon">${GLYPHS[glyphFor(d.platform)]}</div>
+        <div class="paired-name">${esc(d.name || 'İsimsiz cihaz')}</div>
+        <button class="forget-btn" data-forget="${esc(d.peer_id)}">${T('Unut')}</button>
+      </div>`).join('');
+  document.getElementById('paired-list').innerHTML = html;
+  document.getElementById('settings-paired-list').innerHTML = html;
+}
+document.addEventListener('click', e => {
+  const forget = e.target.closest('[data-forget]');
+  if (forget) { sendCmd({ cmd: 'forget', peer: forget.dataset.forget }); }
+});
+
+// ---- l10n ----
+const L10N = {
+  en: {
+    "Cihazlar": "Devices", "Bu PC": "This PC", "Ayarlar": "Settings", "Cihazlarınız": "Your devices",
+    "Bu PC paylaşımda": "This PC is shared", "Başka ağdaki cihaza bağlan": "Connect to a device on another network",
+    "Evden uzaktayken veya hücresel veride — QR ya da kimlikle, uçtan uca şifreli": "Away from home or on cellular — end-to-end encrypted, with QR or identity",
+    "Yakında bulundu": "Found nearby", "Eşleşmek için dokunun": "Tap to pair", "Kayıtlı cihazlar": "Saved devices",
+    "Tümü": "All", "Çevrimiçi": "Online", "Uzak erişim açık": "Remote access is on",
+    "Uzaktan erişim": "Remote access", "Eşleşmiş cihazlar bu PC'ye bağlanabilir": "Paired devices can connect to this PC",
+    "Yeni cihaz ekle": "Add a new device", "iPhone, iPad veya başka bir bilgisayar eklemek için kodu karşı cihaza girin": "Enter the code on the other device to add an iPhone, iPad or another computer",
+    "Kod tek kullanımlık; kullanılınca ya da 2 dakikada yenilenir.": "The code is single-use; it renews when used or after 2 minutes.",
+    "Bitti": "Done", "Eşleştirme kodu göster": "Show pairing code",
+    "Başka ağdan bağlanma": "Connecting from another network",
+    "Diğer cihazda: Riflo › Uzaktaki cihaza bağlan › bu kimliği yapıştır": "On the other device: Riflo › Connect to remote device › paste this identity",
+    "Kimliği kopyala": "Copy identity", "Kopyalandı": "Copied",
+    "Bu PC'ye bağlanabilen cihazlar": "Devices that can connect to this PC",
+    "Henüz eşleşmiş cihaz yok": "No paired devices yet",
+    "Dil": "Language", "Sistem": "System", "Oturum": "Session", "Ağ": "Network",
+    "Panoyu paylaş": "Share clipboard",
+    "Kopyaladığınız metin ve görüntüler iki cihaz arasında eşitlenir": "Copied text and images sync between the two devices",
+    "Yalnızca yerel ağ": "Local network only", "Açıkken internet üzerinden bağlantı kurulmaz": "When on, no connections over the internet",
+    "Bu cihaz": "This device", "Uçtan uca şifreli. Yalnızca eşleştiğiniz cihazlar bağlanabilir.": "End-to-end encrypted. Only devices you pair with can connect.",
+    "Eşleşmiş cihazlar": "Paired devices", "Karşı cihazda eşleştirme kodunu gösterin, sonra listeden ona dokunun": "Show the pairing code on the other device, then tap it in the list",
+    "Uzak cihaza bağlan": "Connect to remote device", "Bağlanmak istediğiniz cihazın kimliğini yapıştırın": "Paste the identity of the device you want to connect to",
+    "Kimlik, karşı cihazın Bu PC sayfasında bulunur": "The identity is on the other device's This PC page",
+    "Vazgeç": "Cancel", "Bağlan": "Connect",
+    "Eşleştirme kodu": "Pairing code", "cihazında gösterilen 6 haneli kodu girin": "— enter the 6-digit code shown on the device",
+    "Kod cihazın Bu PC sayfasında ya da tepsi menüsünde gösterilir": "The code is shown on the device's This PC page or tray menu",
+    "Eşleş ve bağlan": "Pair and connect", "Unut": "Forget",
+    "Bağlanıyor…": "Connecting…", "Ağ taranıyor": "Scanning the network",
+    "Hazır · Yerel ağ": "Ready · Local network", "İnternet üzerinden": "Over the internet",
+    "yerel ağ": "local network", "Eşleş": "Pair", "Windows": "Windows", "Mac": "Mac"
+  }
+};
+function currentLang() {
+  if (state.langPref === 'system' || !state.langPref) {
+    return (navigator.language || 'tr').startsWith('tr') ? 'tr' : 'en';
+  }
+  return state.langPref;
+}
+function T(tr) {
+  const lang = currentLang();
+  if (lang === 'tr') return tr;
+  return (L10N[lang] && L10N[lang][tr]) || tr;
+}
+function applyL10n() {
+  document.querySelectorAll('[data-l10n]').forEach(el => {
+    el.textContent = T(el.dataset.l10n);
+  });
+  document.querySelectorAll('[data-l10n-placeholder]').forEach(el => {
+    el.placeholder = T(el.dataset.l10nPlaceholder);
+  });
   render();
 }
+
+// ---- nav gecisleri ----
+document.querySelectorAll('.nav-item').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b === btn));
+    const sec = btn.dataset.section;
+    document.querySelectorAll('.page').forEach(pg => pg.classList.remove('active'));
+    const target = document.getElementById('page-' + sec);
+    if (target) target.classList.add('active');
+  });
+});
+
+// ---- sheet kontrolleri ----
+function openSheet(id) { document.getElementById(id).classList.add('open'); }
+function closeSheet(id) { document.getElementById(id).classList.remove('open'); }
+document.querySelectorAll('.sheet-backdrop').forEach(bd => {
+  bd.addEventListener('click', e => { if (e.target === bd) bd.classList.remove('open'); });
+});
+document.getElementById('connect-cancel').addEventListener('click', () => closeSheet('connect-sheet'));
+document.getElementById('pair-cancel').addEventListener('click', () => closeSheet('pair-sheet'));
+document.getElementById('connect-go').addEventListener('click', () => {
+  const id = document.getElementById('connect-input').value.trim();
+  if (id.length < 8) {
+    const err = document.getElementById('connect-error');
+    err.textContent = currentLang() === 'tr' ? 'Kimlik çok kısa — karşı cihazdan tam kimliği kopyalayın' : 'Identity too short — copy the full identity from the other device';
+    err.classList.add('visible');
+    return;
+  }
+  document.getElementById('connect-error').classList.remove('visible');
+  closeSheet('connect-sheet');
+  sendCmd({ cmd: 'connect', peer: id });
+  openSession(id, id.slice(0, 12));
+});
+document.getElementById('pair-go').addEventListener('click', () => {
+  const code = document.getElementById('pair-input').value.trim();
+  if (!/^\d{6}$/.test(code)) {
+    const err = document.getElementById('pair-error');
+    err.textContent = currentLang() === 'tr' ? '6 haneli kodu girin' : 'Enter the 6-digit code';
+    err.classList.add('visible');
+    return;
+  }
+  document.getElementById('pair-error').classList.remove('visible');
+  closeSheet('pair-sheet');
+  sendCmd({ cmd: 'pair', peer: window._pairPeer || '', pin: code });
+});
+
+// ---- toggles ----
+document.querySelectorAll('.toggle').forEach(t => {
+  t.addEventListener('click', () => {
+    t.classList.toggle('on');
+    sendCmd({ cmd: 'setting', key: t.id, value: t.classList.contains('on') });
+  });
+});
+
+// ---- dil secici ----
+document.querySelectorAll('#lang-row .seg').forEach(seg => {
+  seg.addEventListener('click', () => {
+    document.querySelectorAll('#lang-row .seg').forEach(b => b.classList.toggle('active', b === seg));
+    state.langPref = seg.dataset.lang;
+    sendCmd({ cmd: 'setting', key: 'language', value: state.langPref });
+    applyL10n();
+  });
+});
+
+// ---- kimlik kopyalama ----
+function copyText(txt, btn) {
+  navigator.clipboard.writeText(txt).then(() => {
+    const orig = btn.textContent;
+    btn.textContent = T('Kopyalandı');
+    setTimeout(() => { btn.textContent = orig; }, 1400);
+  });
+}
+document.getElementById('copy-peerid').addEventListener('click', e => copyText(document.getElementById('local-peerid').textContent, e.target));
+document.getElementById('copy-peerid2').addEventListener('click', e => copyText(document.getElementById('settings-peerid').textContent, e.target));
+
+// ---- pairing kodu goster ----
+document.getElementById('pair-show').addEventListener('click', () => {
+  sendCmd({ cmd: 'pair_start' });
+  if (!(window.ipc && window.ipc.postMessage)) {
+    document.getElementById('pair-code').textContent = String(Math.floor(100000 + Math.random() * 900000));
+    document.getElementById('pair-start-area').style.display = 'none';
+    document.getElementById('pair-code-area').style.display = '';
+  }
+});
+document.getElementById('pair-done').addEventListener('click', () => {
+  sendCmd({ cmd: 'pair_end' });
+  document.getElementById('pair-start-area').style.display = '';
+  document.getElementById('pair-code-area').style.display = 'none';
+});
+
+// ---- session view ----
+function openSession(peer, name) {
+  document.getElementById('session-view').classList.add('open');
+  document.getElementById('session-title').textContent = name;
+  document.getElementById('session-status').style.display = '';
+  document.getElementById('session-status-text').textContent = T('Bağlanıyor…');
+}
+function closeSession() {
+  document.getElementById('session-view').classList.remove('open');
+  sendCmd({ cmd: 'disconnect' });
+}
+document.getElementById('tb-close').addEventListener('click', closeSession);
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    if (document.getElementById('session-view').classList.contains('open')) closeSession();
+    document.querySelectorAll('.sheet-backdrop.open').forEach(bd => bd.classList.remove('open'));
+  }
+});
+['quality', 'monitor', 'files', 'chat', 'settings'].forEach(name => {
+  document.getElementById('tb-' + name).addEventListener('click', () => sendCmd({ cmd: 'session_' + name }));
+});
+
 // demo veri — iskelet doğrulaması için (Rust bağlanınca rifloUpdate ile ezilir)
-if (!window.ipc) {
+if (!(window.ipc && window.ipc.postMessage)) {
   state.devices = [
     { peer_id: 'demo1abcdefgh', name: 'BATU', platform: 'windows', online: true, trusted: false },
     { peer_id: 'demo2abcdefgh', name: 'MacBook Pro', platform: 'mac', online: true, trusted: true },
@@ -490,6 +1046,7 @@ if (!window.ipc) {
     { peer_id: 'demo4abcdefgh', name: 'iPhone', platform: 'ios', online: false, trusted: true },
   ];
   render();
+  applyL10n();
 }
 </script>
 </body>

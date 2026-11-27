@@ -316,3 +316,48 @@ KALAN — öncelik sıralı:
 5. Chat host tarafı: Windows host'ta chat mesajı alındığında bildirim yok (macOS'ta
    menü çubuğu paneli var) — tray balonu eklenebilir
 
+
+## WebUI pivot — kanıtlı state (2026-11-28, devam eden çalışma)
+
+**Pivot kararı**: egui tavanı yetersiz (font/blur/animasyon) → wry (WebView2) + HTML/CSS/JS. macOS SwiftUI'nin birebir replikası. Backend (client.rs/host.rs) değişmeden kalıyor.
+
+**Kanıtlı çalışanlar**:
+- wry xwin cross-compile ÇALIŞIYOR (webview2-com 0.39.1)
+- WebView2 runtime PC'de kurulu: v158.0.4370.45
+- **`0x80070578` invalid window handle ÇÖZÜLDÜ** — Win11 26H2'de CreateCoreWebView2Controller hiç gösterilmemiş HWND'de fail oluyor (wry/Handy issue #2320, yarış durumu). Çözüm: `window.set_visible(true)` + webview creation'ı event loop içinde `RedrawRequested`/`Resumed`'a taşımak. wrytest.exe ile "WRY TEST OK" ekranda kanıtlı, sonra riflo.exe'de de webview kuruldu.
+- Application manifest zorunlu olabilir: `assets/riflo.exe.manifest` (supportedOS Win8/8.1/10/11 + PerMonitorV2 + longPathAware) — `riflo.rc`'ye `1 24 "riflo.exe.manifest"` ile gömülü.
+- **HTML render zinciri**: headless Chrome ile hızlı iterasyon — `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --headless --screenshot=/tmp/x.png --window-size=1140,780 --hide-scrollbars --virtual-time-budget=2000 file://...` — `--disable-gpu` backdrop-filter'ı KIRIYOR (glass sheet'ler transparan görünüyor), gpu'lu modda doğru. Test kopyaları: page active class swap ile.
+- **JS bug yakalandı**: `function ipc()` global tanımı `window.ipc`'yi shadow'luyordu — hem demo veri hiç yüklenmiyordu hem wry IPC kırılacaktı. `sendCmd` olarak rename edildi, demo koşulu `!(window.ipc && window.ipc.postMessage)`.
+- CSS bug: `radial-gradient(circle 62% at ...)` geçersiz (circle yüzde almaz) — ellipse ile değiştirildi.
+
+**HTML durumu** (`crates/riflo-winapp/assets/webui/index.html`, tek dosya):
+- Sayfalar: devices (nearby pills + saved grid + remote entry + filtreler), Bu PC (uzaktan erişim toggle, yeni cihaz ekle/kod göster, kimlik, paired list), Ayarlar (dil seg, pano toggle, lan-only toggle, kimlik, paired)
+- Sheet'ler: connect (kimlik input), pairing (6 haneli kod) — glass blur çalışıyor
+- Session view: fullscreen siyah + spinner "Bağlanıyor…" + overlay toolbar (kalite/monitör/dosya/sohbet/ayarlar/kapat), hover'da görünür, Escape kapatır
+- TR/EN: L10N tablosu + `applyL10n()` + `data-l10n` attribute'ları + render() T() kullanıyor — EN testinde tüm UI İngilizce kanıtlı
+- Demo veri: `window.ipc` yoksa 4 demo cihaz render edilir
+
+**Rust backend entegrasyonu** (`webui.rs` yeniden yazıldı):
+- host daemon thread spawn ediliyor, tokio runtime ayrı thread
+- mDNS MdnsBrowser task → state.devices (DeviceJson: peer_id/name/platform/online/trusted)
+- TrustedPeers persistent("riflo-default-trusted") riflo-crypto'dan (riflo-net değil!)
+- PeerMetadata'da platform YOK — sadece name/paired_at/last_used/revoked; platform mDNS'ten gelir
+- IPC komutları mpsc channel → event loop drain: connect/pair/pair_start/pair_end/disconnect/forget/setting
+- pair_start → `host::request_pairing_arm()` (YENİ helper host.rs'de — tray kalıbı pin_cache ile) → state.pair_code → JS push
+- connect → `client::connect_shared(peer, uievent_tx)` hazır fonksiyon — SessionStarted/SessionFailed UiEvent'leri işleniyor
+- Push: `evaluate_script("rifloUpdate('...')")` — 200ms WaitUntil pump, dirty flag ile
+- l10n: `save_preference("tr"/"en")` + `preference()` helper'ları eklendi (persist_pref u8 kullanır)
+- identity::load_identity() → public_key().as_bytes() → PeerId::from_bytes (Result!)
+
+**Test/deployment zinciri**:
+- Build: `cargo xwin build --release -p riflo-winapp --bin riflo --target x86_64-pc-windows-msvc` (~1.5dk+link)
+- ÖNEMLİ: process ssh session'ından başlatılırsa interactive desktop'ta GÖRÜNMEZ (session 0). Her zaman scheduled task ile başlat: runtask.ps1 pattern'i (batuhan Interactive principal)
+- Capture: runcap.ps1 (scheduled task → desk.png Downloads'a) — enum da aynı şekilde interactive session'da olmalı
+- uilog: `%LOCALAPPDATA%\riflo-ui.log`, stderr redirect: Start-Process -RedirectStandardError
+
+**Açık işler (öncelik sıralı)**:
+1. Video: NV12 frame'leri WebGL'e — EN İYİ YOL: WebCodecs! WebView2 Chromium — H264 AnnexB doğrudan VideoDecoder'a (GPU accel, Rust decode gereksiz). HEVC sınırlı. Alternatif: custom protocol handler ile binary frame fetch. NOT: evaluate_script ile base64 frame İMKANSIZ (1080p NV12 ~3MB×60fps).
+2. Session komutları (quality/monitor/files/chat) — SessionAction stub'ı var, session kanalına bağlanmadı
+3. egui kaldırma — webui default olunca app.rs/eframe drop edilecek
+4. Firewall dialogu: her exe deploy'da hash değiştiği için tekrar çıkıyor — test ortamında manuel "İzin ver" ya da installer+signing (P3-16)
+5. Pixel-perfect polish — headless Chrome karşılaştırma zinciri hazır

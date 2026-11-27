@@ -234,3 +234,20 @@ fn en(key: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
+
+/// webui icin string tabanli tercih API'si.
+pub fn save_preference(lang: &str) {
+    persist_pref(match lang {
+        "tr" => 1,
+        "en" => 2,
+        _ => 0,
+    });
+}
+
+pub fn preference() -> String {
+    match pref() {
+        1 => "tr".to_string(),
+        2 => "en".to_string(),
+        _ => "system".to_string(),
+    }
+}
