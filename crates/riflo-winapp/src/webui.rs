@@ -38,6 +38,7 @@ enum Cmd {
     Setting { key: String, value: serde_json::Value },
     SessionAction(String),
     OpenConnectSheet,
+    Input(riflo_protocol::InputMessage),
 }
 
 fn parse_cmd(body: &str) -> Option<Cmd> {
@@ -58,10 +59,52 @@ fn parse_cmd(body: &str) -> Option<Cmd> {
             value: v.get("value").cloned().unwrap_or(serde_json::Value::Null),
         }),
         "open_connect_sheet" => Some(Cmd::OpenConnectSheet),
+        "input" => parse_input(&v).map(Cmd::Input),
         other if other.starts_with("session_") => Some(Cmd::SessionAction(other.to_string())),
         _ => None,
     }
 }
+
+fn parse_input(v: &serde_json::Value) -> Option<riflo_protocol::InputMessage> {
+    use riflo_protocol::{InputMessage, KeyAction, MouseButton};
+    let kind = v.get("kind")?.as_str()?;
+    let num = |k: &str| v.get(k).and_then(|x| x.as_i64());
+    Some(match kind {
+        "key" => InputMessage::Key {
+            usage_id: num("usage")? as u32,
+            action: if num("down")? == 1 { KeyAction::Down } else { KeyAction::Up },
+        },
+        "move" => InputMessage::MouseMove {
+            mode: riflo_protocol::MouseMoveMode::Absolute,
+            x: num("x")? as i32,
+            y: num("y")? as i32,
+        },
+        "button" => InputMessage::MouseButton {
+            button: match num("button")? {
+                1 => MouseButton::Right,
+                2 => MouseButton::Middle,
+                _ => MouseButton::Left,
+            },
+            action: if num("down")? == 1 { KeyAction::Down } else { KeyAction::Up },
+        },
+        "scroll" => InputMessage::Scroll {
+            dx: num("dx")? as i16,
+            dy: num("dy")? as i16,
+        },
+        _ => return None,
+    })
+}
+
+/// Son wire-frame deposu — custom protocol handler buradan okur.
+/// annexb bitstream + codec + keyframe flag; seq her karede artar.
+#[derive(Default, Clone)]
+struct WireSlot {
+    seq: u64,
+    codec: u8,
+    keyframe: bool,
+    data: Vec<u8>,
+}
+static WIRE_STORE: std::sync::OnceLock<Arc<Mutex<WireSlot>>> = std::sync::OnceLock::new();
 
 pub fn run() -> ! {
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
@@ -73,6 +116,26 @@ pub fn run() -> ! {
     }));
     uilog("webui: run() girildi");
     crate::l10n::load();
+
+    // wire video deposu + tap — client frame_cb'si wire bitstream'i buraya yazar;
+    // custom protocol handler JS fetch'ine annexb kareyi binary olarak verir
+    let wire_store = Arc::new(Mutex::new(WireSlot::default()));
+    let _ = WIRE_STORE.set(Arc::clone(&wire_store));
+    {
+        let wire_store = Arc::clone(&wire_store);
+        let _ = crate::client::WIRE_TAP.set(Arc::new(move |codec: u8, keyframe: bool, bytes: &[u8]| {
+            let annexb = riflo_host_win::wire::length_prefixed_to_annexb(bytes);
+            if annexb.is_empty() {
+                return;
+            }
+            if let Ok(mut slot) = wire_store.lock() {
+                slot.seq += 1;
+                slot.codec = codec;
+                slot.keyframe = keyframe;
+                slot.data = annexb;
+            }
+        }));
+    }
 
     // host daemon arka planda — egui akışıyla aynı
     std::thread::spawn(crate::host::run);
@@ -156,7 +219,51 @@ pub fn run() -> ! {
     uilog(&format!("webui: html {} bytes", html.len()));
 
     let cmd_tx_ipc = cmd_tx.clone();
+    let wire_store_proto = Arc::clone(&wire_store);
     let builder = WebViewBuilder::new()
+        .with_custom_protocol("riflo".to_string(), move |_id, req| {
+            // /video — son wire kareyi binary dondurur: [1B codec][1B keyframe][8B seq le][annexb]
+            // ?since=N ile istenirse ve seq ayniysa 204 bos doner (js stale frame'i atlar)
+            let path = req.uri().path();
+            if path == "/video" {
+                let since: u64 = req
+                    .uri()
+                    .query()
+                    .and_then(|q| q.strip_prefix("since="))
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(0);
+                let (seq, payload) = {
+                    let slot = wire_store_proto.lock().unwrap();
+                    if slot.seq == since || slot.data.is_empty() {
+                        (slot.seq, Vec::new())
+                    } else {
+                        let mut buf = Vec::with_capacity(slot.data.len() + 10);
+                        buf.push(slot.codec);
+                        buf.push(u8::from(slot.keyframe));
+                        buf.extend_from_slice(&slot.seq.to_le_bytes());
+                        buf.extend_from_slice(&slot.data);
+                        (slot.seq, buf)
+                    }
+                };
+                let _ = seq;
+                if payload.is_empty() {
+                    return wry::http::Response::builder()
+                        .status(204)
+                        .body(std::borrow::Cow::Owned(Vec::new()))
+                        .unwrap();
+                }
+                return wry::http::Response::builder()
+                    .status(200)
+                    .header("content-type", "application/octet-stream")
+                    .header("access-control-allow-origin", "*")
+                    .body(std::borrow::Cow::Owned(payload))
+                    .unwrap();
+            }
+            wry::http::Response::builder()
+                .status(404)
+                .body(std::borrow::Cow::Owned(Vec::new()))
+                .unwrap()
+        })
         .with_html(html)
         .with_ipc_handler(move |req| {
             let body = req.body();
@@ -257,6 +364,11 @@ pub fn run() -> ! {
                 Cmd::SessionAction(action) => {
                     uilog(&format!("webui: {action}"));
                     // kalite/monitors/files/chat — sonraki fazda session kanalina baglanir
+                }
+                Cmd::Input(msg) => {
+                    if let Some(tx) = &active_input_tx {
+                        let _ = tx.send(msg);
+                    }
                 }
                 Cmd::OpenConnectSheet => {}
             }

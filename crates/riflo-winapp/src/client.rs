@@ -274,6 +274,9 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
             };
             // decode dedicated thread'de — burada yalnızca kanala yazılır;
             // kanal doluysa düşür (gerçek zamanlı akışta backlog biriktirme)
+            if let Some(tap) = WIRE_TAP.get() {
+                tap(wire, meta.keyframe, bytes);
+            }
             let _ = wire_tx.try_send((wire, meta.keyframe, meta.capture_ts_ns as i64 / 100, bytes.to_vec()));
         })
     };
@@ -916,3 +919,8 @@ pub fn connect_shared(peer: PeerId, tx: std_mpsc::Sender<crate::app::UiEvent>) {
     });
 }
 
+
+
+/// WebUI video yolu icin wire-bitstream tap'i: (codec_wire, keyframe, annexb_bytes).
+/// yalnizca webui modu kurar; egui'de hic set edilmez, maliyeti yoktur.
+pub static WIRE_TAP: std::sync::OnceLock<std::sync::Arc<dyn Fn(u8, bool, &[u8]) + Send + Sync>> = std::sync::OnceLock::new();

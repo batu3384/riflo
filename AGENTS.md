@@ -356,7 +356,7 @@ KALAN — öncelik sıralı:
 - uilog: `%LOCALAPPDATA%\riflo-ui.log`, stderr redirect: Start-Process -RedirectStandardError
 
 **Açık işler (öncelik sıralı)**:
-1. Video: NV12 frame'leri WebGL'e — EN İYİ YOL: WebCodecs! WebView2 Chromium — H264 AnnexB doğrudan VideoDecoder'a (GPU accel, Rust decode gereksiz). HEVC sınırlı. Alternatif: custom protocol handler ile binary frame fetch. NOT: evaluate_script ile base64 frame İMKANSIZ (1080p NV12 ~3MB×60fps).
+1. Video pipeline YAZILDI (test edilmedi): mimari — client.rs WIRE_TAP static (frame_cb'de wire bitstream) → webui.rs WIRE_STORE (annexb'ye cevrilir, length_prefixed_to_annexb) → custom protocol `riflo` /video endpoint (binary: [1B codec][1B keyframe][8B seq][annexb], ?since=N ile 204) → JS fetch polling + WebCodecs VideoDecoder (avc1.640033 / hev1.1.6.L150.90, annexb description'sız) → canvas drawImage. Input forwarding: canvas mouse/key → sendCmd input → active_input_tx. UNICODE_KEY_FLAG|codepoint tek karakterler, HID Enter/Escape/Backspace/Tab/ok/F tuşları. Escape local'de kalır (session kapatır). URL formatı Windows: `http://riflo.localhost/video` (wry workaround). RİSK: HEVC WebCodecs Windows'ta HEVC HW decoder gerektirir — çalışmazsa h264'e codec tercihi negotiation'dan eklenmeli.
 2. Session komutları (quality/monitor/files/chat) — SessionAction stub'ı var, session kanalına bağlanmadı
 3. egui kaldırma — webui default olunca app.rs/eframe drop edilecek
 4. Firewall dialogu: her exe deploy'da hash değiştiği için tekrar çıkıyor — test ortamında manuel "İzin ver" ya da installer+signing (P3-16)

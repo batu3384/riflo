@@ -807,7 +807,22 @@ function sendCmd(msg) {
 }
 document.addEventListener('click', e => {
   const connect = e.target.closest('[data-connect]');
-  if (connect) { sendCmd({ cmd: 'connect', peer: connect.dataset.connect }); const nm = connect.querySelector('.card-name') ? connect.querySelector('.card-name').textContent : ''; openSession(connect.dataset.connect, nm); return; }
+  if (connect) {
+    const pid = connect.dataset.connect;
+    const dev = state.devices.find(d => d.peer_id === pid);
+    const nm = connect.querySelector('.card-name') ? connect.querySelector('.card-name').textContent : '';
+    if (dev && !dev.trusted) {
+      // guvenilir olmayan cihaz — once eslestirme sheet'i
+      window._pairPeer = pid;
+      document.getElementById('pair-sheet-devname').textContent = nm;
+      document.getElementById('pair-input').value = '';
+      openSheet('pair-sheet');
+    } else {
+      sendCmd({ cmd: 'connect', peer: pid });
+      openSession(pid, nm);
+    }
+    return;
+  }
   const pair = e.target.closest('[data-pair]');
   if (pair) { e.stopPropagation(); window._pairPeer = pair.dataset.pair; const nm = pair.closest('.pill') ? pair.closest('.pill').querySelector('.pill-name').textContent : ''; document.getElementById('pair-sheet-devname').textContent = nm; document.getElementById('pair-input').value = ''; openSheet('pair-sheet'); return; }
   const filter = e.target.closest('[data-filter]');
@@ -1015,16 +1030,195 @@ document.getElementById('pair-done').addEventListener('click', () => {
   document.getElementById('pair-code-area').style.display = 'none';
 });
 
+// ---- video player (WebCodecs) ----
+// wire codec: 1=hevc, 3=h264. kareler custom protocol'den binary cekilir:
+// [1B codec][1B keyframe][8B seq le][annexb]. seq artana kadar 204 doner.
+const VideoPlayer = {
+  decoder: null,
+  codec: 0,
+  lastSeq: 0,
+  running: false,
+  canvas: null,
+  ctx: null,
+  videoW: 0,
+  videoH: 0,
+  frames: 0,
+
+  start() {
+    this.canvas = document.getElementById('video-canvas');
+    this.ctx = this.canvas.getContext('2d');
+    this.running = true;
+    this.lastSeq = 0;
+    this.frames = 0;
+    this.poll();
+  },
+
+  stop() {
+    this.running = false;
+    if (this.decoder && this.decoder.state !== 'closed') {
+      try { this.decoder.close(); } catch (_) {}
+    }
+    this.decoder = null;
+    this.codec = 0;
+  },
+
+  configure(codec) {
+    if (this.decoder && this.codec === codec && this.decoder.state === 'configured') return;
+    if (this.decoder && this.decoder.state !== 'closed') {
+      try { this.decoder.close(); } catch (_) {}
+    }
+    // annexb akis — description yok, parameter setler stream icinde (avc/hevc)
+    const codecStr = codec === 3 ? 'avc1.640033' : 'hev1.1.6.L150.90';
+    this.decoder = new VideoDecoder({
+      output: frame => {
+        if (!this.running) { frame.close(); return; }
+        if (this.canvas.width !== frame.displayWidth || this.canvas.height !== frame.displayHeight) {
+          this.canvas.width = frame.displayWidth;
+          this.canvas.height = frame.displayHeight;
+          this.videoW = frame.displayWidth;
+          this.videoH = frame.displayHeight;
+        }
+        this.ctx.drawImage(frame, 0, 0);
+        frame.close();
+        this.frames++;
+        if (this.frames === 1) {
+          document.getElementById('session-status').style.display = 'none';
+        }
+      },
+      error: e => console.error('decoder', e),
+    });
+    this.decoder.configure({
+      codec: codecStr,
+      hardwareAcceleration: 'prefer-hardware',
+      optimizeForLatency: true,
+    });
+    this.codec = codec;
+  },
+
+  async poll() {
+    while (this.running) {
+      try {
+        const res = await fetch('http://riflo.localhost/video?since=' + this.lastSeq);
+        if (res.status === 200) {
+          const buf = new Uint8Array(await res.arrayBuffer());
+          if (buf.length > 10) {
+            const codec = buf[0];
+            const keyframe = buf[1] === 1;
+            const view = new DataView(buf.buffer);
+            const seq = Number(view.getBigUint64(2, true));
+            const payload = buf.subarray(10);
+            this.lastSeq = seq;
+            this.configure(codec);
+            if (this.decoder && this.decoder.state === 'configured') {
+              this.decoder.decode(new EncodedVideoChunk({
+                type: keyframe ? 'key' : 'delta',
+                timestamp: seq * 33333,
+                data: payload,
+              }));
+              // decoder queue tasmasin — derinlik yuksekse biraz bekle
+              if (this.decoder.decodeQueueSize > 4) {
+                await new Promise(r => setTimeout(r, 8));
+                continue;
+              }
+            }
+          }
+        }
+      } catch (_) {
+        // protocol henuz hazir degil — kisa bekleme
+        await new Promise(r => setTimeout(r, 60));
+        continue;
+      }
+      await new Promise(r => setTimeout(r, 2));
+    }
+  },
+};
+
+// ---- uzaktan input forwarding ----
+// canvas uzerindeki mouse/key event'leri host piksel koordinatina oranlanip gonderilir
+const InputFwd = {
+  active: false,
+
+  scale(clientX, clientY) {
+    const c = VideoPlayer.canvas;
+    if (!c || !VideoPlayer.videoW) return null;
+    const rect = c.getBoundingClientRect();
+    const fx = (clientX - rect.left) / rect.width;
+    const fy = (clientY - rect.top) / rect.height;
+    if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return null;
+    return { x: Math.round(fx * VideoPlayer.videoW), y: Math.round(fy * VideoPlayer.videoH) };
+  },
+
+  send(msg) {
+    if (!this.active) return;
+    sendCmd(Object.assign({ cmd: 'input' }, msg));
+  },
+
+  attach() {
+    const c = document.getElementById('video-canvas');
+    c.addEventListener('mousemove', e => {
+      const p = this.scale(e.clientX, e.clientY);
+      if (p) this.send({ kind: 'move', x: p.x, y: p.y });
+    });
+    c.addEventListener('mousedown', e => {
+      e.preventDefault();
+      this.send({ kind: 'button', button: e.button, down: 1 });
+    });
+    c.addEventListener('mouseup', e => {
+      this.send({ kind: 'button', button: e.button, down: 0 });
+    });
+    c.addEventListener('wheel', e => {
+      e.preventDefault();
+      this.send({ kind: 'scroll', dx: Math.round(-e.deltaX), dy: Math.round(-e.deltaY) });
+    }, { passive: false });
+    c.addEventListener('contextmenu', e => e.preventDefault());
+
+    // klavye: session acikken tum tuslar host'a — unicode tek karakterler icin
+    // UNICODE_KEY_FLAG (0x80000000) | kod noktasi; ozel tuslar HID usage ile
+    const HID = {
+      Enter: 0x28, Escape: 0x29, Backspace: 0x2a, Tab: 0x2b,
+      ArrowRight: 0x4f, ArrowLeft: 0x50, ArrowDown: 0x51, ArrowUp: 0x52,
+      Delete: 0x4c, Home: 0x4a, End: 0x4d, PageUp: 0x4b, PageDown: 0x4e,
+      F1: 0x3a, F2: 0x3b, F3: 0x3c, F4: 0x3d, F5: 0x3e, F6: 0x3f,
+      F7: 0x40, F8: 0x41, F9: 0x42, F10: 0x43, F11: 0x44, F12: 0x45,
+    };
+    const keyHandler = (e, down) => {
+      if (!this.active) return;
+      if (!document.getElementById('session-view').classList.contains('open')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      let usage = null;
+      if (e.key.length === 1) {
+        usage = 0x80000000 | e.key.codePointAt(0);
+      } else if (HID[e.key] !== undefined) {
+        usage = HID[e.key];
+      }
+      if (usage !== null) {
+        this.send({ kind: 'key', usage: usage >>> 0, down: down ? 1 : 0 });
+      }
+    };
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') return; // escape local — session kapatma
+      keyHandler(e, true);
+    }, true);
+    document.addEventListener('keyup', e => keyHandler(e, false), true);
+  },
+};
+InputFwd.attach();
+
 // ---- session view ----
 function openSession(peer, name) {
   document.getElementById('session-view').classList.add('open');
   document.getElementById('session-title').textContent = name;
   document.getElementById('session-status').style.display = '';
   document.getElementById('session-status-text').textContent = T('Bağlanıyor…');
+  InputFwd.active = true;
+  if (!VideoPlayer.running) VideoPlayer.start();
 }
 function closeSession() {
   document.getElementById('session-view').classList.remove('open');
   sendCmd({ cmd: 'disconnect' });
+  InputFwd.active = false;
+  VideoPlayer.stop();
 }
 document.getElementById('tb-close').addEventListener('click', closeSession);
 document.addEventListener('keydown', e => {
