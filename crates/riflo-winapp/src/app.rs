@@ -54,6 +54,22 @@ fn hsb(h: f32, sat: f32, bri: f32) -> egui::Color32 {
 }
 
 /// Cam yüzey rengi — glassEffect(.regular) koyu zeminde ≈ beyaz %9-13.
+/// Metni piksel genişliğine göre kırp — sığmıyorsa "…" ile bitir (macOS truncation).
+fn ellipsize(p: &egui::Painter, text: &str, font: egui::FontId, max_w: f32) -> String {
+    if p.layout_no_wrap(text.to_string(), font.clone(), egui::Color32::WHITE).size().x <= max_w {
+        return text.to_string();
+    }
+    let total = text.chars().count();
+    let (mut lo, mut hi) = (0usize, total);
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        let cand: String = text.chars().take(mid).collect();
+        let w = p.layout_no_wrap(format!("{cand}\u{2026}"), font.clone(), egui::Color32::WHITE).size().x;
+        if w <= max_w { lo = mid; } else { hi = mid - 1; }
+    }
+    format!("{}\u{2026}", text.chars().take(lo).collect::<String>())
+}
+
 fn glass_fill() -> egui::Color32 { white_alpha(20) }
 fn glass_fill_strong() -> egui::Color32 { white_alpha(30) }
 
@@ -1060,15 +1076,17 @@ impl RifloApp {
                     let globe_c = egui::pos2(rect.min.x + 12.0 + 20.0, rect.center().y);
                     p.circle_filled(globe_c, 20.0, white_alpha(18));
                     licons::paint(p, "globe", globe_c, 20.0, ACCENT);
+                    let row_text_x = rect.min.x + 12.0 + 40.0 + 12.0;
+                    let row_max_w = rect.max.x - 22.0 - 14.0 - row_text_x;
                     p.text(
-                        egui::pos2(rect.min.x + 12.0 + 40.0 + 12.0, rect.center().y - 10.0),
-                        egui::Align2::LEFT_CENTER, s("Başka ağdaki cihaza bağlan"),
+                        egui::pos2(row_text_x, rect.center().y - 10.0),
+                        egui::Align2::LEFT_CENTER, ellipsize(p, &s("Başka ağdaki cihaza bağlan"), bold(14.5), row_max_w),
                         bold(14.5), egui::Color32::WHITE,
                     );
                     p.text(
-                        egui::pos2(rect.min.x + 12.0 + 40.0 + 12.0, rect.center().y + 10.0),
+                        egui::pos2(row_text_x, rect.center().y + 10.0),
                         egui::Align2::LEFT_CENTER,
-                        s("Evden uzaktayken veya hücresel veride — QR ya da kimlikle, uçtan uca şifreli"),
+                        ellipsize(p, &s("Evden uzaktayken veya hücresel veride — QR ya da kimlikle, uçtan uca şifreli"), text(11.5), row_max_w),
                         text(11.5), secondary(),
                     );
                     licons::paint(p, "chevron-right", egui::pos2(rect.max.x - 22.0, rect.center().y), 18.0, tertiary());
@@ -1187,10 +1205,12 @@ fn draw_nearby_pill(ui: &mut egui::Ui, device: &DeviceEntry) -> bool {
     p.circle_filled(ic_c, 21.0, egui::Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), 64));
     licons::paint(p, licons::for_platform(&device.platform), ic_c, 20.0, egui::Color32::WHITE);
 
+    let text_x = rect.min.x + 8.0 + 42.0 + 12.0;
+    let name_max_w = rect.max.x - 10.0 - 64.0 - 8.0 - text_x;
     let name = if device.name.is_empty() { s("İsimsiz cihaz") } else { device.name.clone() };
     p.text(
-        egui::pos2(rect.min.x + 8.0 + 42.0 + 12.0, rect.center().y - 9.0),
-        egui::Align2::LEFT_CENTER, name, bold(14.0), egui::Color32::WHITE,
+        egui::pos2(text_x, rect.center().y - 9.0),
+        egui::Align2::LEFT_CENTER, ellipsize(p, &name, bold(14.0), name_max_w), bold(14.0), egui::Color32::WHITE,
     );
     let platform_label = match device.platform.as_str() {
         pl if pl.contains("windows") => "Windows",
@@ -1199,9 +1219,9 @@ fn draw_nearby_pill(ui: &mut egui::Ui, device: &DeviceEntry) -> bool {
         _ => "?",
     };
     p.text(
-        egui::pos2(rect.min.x + 8.0 + 42.0 + 12.0, rect.center().y + 9.0),
+        egui::pos2(text_x, rect.center().y + 9.0),
         egui::Align2::LEFT_CENTER,
-        format!("{platform_label}{}", s(" · yerel ağ")),
+        ellipsize(p, &format!("{platform_label}{}", s(" · yerel ağ")), text(11.0), name_max_w),
         text(11.0), secondary(),
     );
 
@@ -1346,19 +1366,22 @@ fn draw_device_card(ui: &mut egui::Ui, device: &DeviceEntry, active: bool, hover
     }
 
     // ---- alt: isim + durum + play ----
+    let card_text_w = scaled.width() - 28.0 - 20.0;
     let name = if device.name.is_empty() { s("İsimsiz cihaz") } else { device.name.clone() };
     p.text(
         egui::pos2(scaled.min.x + 14.0, scaled.max.y - 40.0),
-        egui::Align2::LEFT_CENTER, name, bold(15.5), egui::Color32::WHITE,
+        egui::Align2::LEFT_CENTER, ellipsize(p, &name, bold(15.5), card_text_w), bold(15.5), egui::Color32::WHITE,
     );
     let status = if device.online {
         if device.trusted { s("Hazır · Yerel ağ") } else { s("Yakında · eşleşmemiş") }
+    } else if lan_only_pref() {
+        s("Çevrimdışı")
     } else {
         s("İnternet üzerinden")
     };
     p.text(
         egui::pos2(scaled.min.x + 14.0, scaled.max.y - 20.0),
-        egui::Align2::LEFT_CENTER, status, text(11.5), white_alpha(183),
+        egui::Align2::LEFT_CENTER, ellipsize(p, &status, text(11.5), card_text_w), text(11.5), white_alpha(183),
     );
     // play — hover ile belirir, cam + accent tintli daire
     if hover_t > 0.02 {
@@ -1851,6 +1874,10 @@ fn set_clipboard_share(on: bool) {
 
 fn persist_lan_only(on: bool) {
     persist_config_bool("lan-only", on);
+}
+
+fn lan_only_pref() -> bool {
+    config_bool("lan-only", false)
 }
 
 fn config_dir() -> Option<std::path::PathBuf> {

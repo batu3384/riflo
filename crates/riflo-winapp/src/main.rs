@@ -72,7 +72,41 @@ fn main() {
             }
         }
         Some("--tray") => host::run(),
-        _ => app::run(),
+        _ => {
+            // tek instance — ikinci kez açılırsa mevcut pencere öne gelir
+            if !instance_guard::claim_and_focus_existing() {
+                return;
+            }
+            app::run()
+        }
+    }
+}
+
+#[cfg(windows)]
+mod instance_guard {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
+    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE};
+
+    /// Mutex'i tutan guard proses boyunca yaşamalı — leak kasıtlı.
+    pub fn claim_and_focus_existing() -> bool {
+        unsafe {
+            let Ok(handle) = CreateMutexW(None, true, &HSTRING::from("Local\\RifloGuiSingleInstance")) else {
+                return true; // mutex yaratılamazsa engelleme — çalışmak öncelik
+            };
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                let _ = CloseHandle(handle);
+                let existing = FindWindowW(None, &HSTRING::from("Riflo"));
+                if let Some(hwnd) = existing.ok().filter(|h| h.0 != std::ptr::null_mut()) {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                    let _ = SetForegroundWindow(hwnd);
+                }
+                return false;
+            }
+            std::mem::forget(handle);
+            true
+        }
     }
 }
 
