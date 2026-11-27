@@ -94,3 +94,25 @@ localization with in-app language picker. Open items that depend on the user's
 environment: real Windows PC test of `dist/windows/riflo.exe`, code-signing
 decision, iPad hardware-keyboard test. P4-20 (Windows service) has a design
 in git history; deliberately not implemented without PC access.
+
+## Windows UI render sorunu — SSH/zamanlanmış görev tuzağı (2026-11-27)
+
+- Zamanlanmış görev (schtasks /it, şifresiz=S4U) ile başlatılan process interaktif
+  masaüstünde pencere AÇABİLİYOR ama egui/eframe sunumu çalışmıyor: update() yalnızca
+  ~2 frame çalışıyor, ekrana hiçbir şey düşmüyor, process canlı kalıyor, panic yok.
+  DXGI capture aynı oturumda sorunsuz — sorun yalnızca pencere sunumu.
+- Kullanıcının çift tıklamasıyla başlatılan aynı exe NORMAL ÇALIŞIYOR (eski UI'ı
+  gördüler). Yani kod sağlam, başlatma bağlamı bozuk. RustDesk'in servis+agent
+  mimarisi tam bu yüzden var.
+- **Keyring/DPAPI tuzağı (ÇÖZÜLDÜ):** TrustedPeers::persistent + load() UI creation
+  callback'inde senkron çağrılınca S4U oturumunda asılı kalıyordu — ilk frame hiç
+  çizilmiyordu. Çözüm: arka thread'e taşındı (commit'te). UI thread'inde ASLA
+  senkron keyring/DPAPI çağrısı yapma.
+- wgpu backend'i bu ortamda da sunum yapamadı — glow'a geri dönüldü.
+- Uzaktan test altyapısı PC'de hazır: C:\Users\batuhan\wshot2.ps1 (öne getir+screenshot),
+  riflo-test/riflo-shot scheduled task'ları, rt2.ps1 (deploy+run). Ekran görüntüsü
+  alma: schtasks riflo-shot çalıştır → shot.png scp. AMA render sorunu yüzünden
+  gerçek doğrulama ancak kullanıcı oturumunda (çift tık/logon) mümkün.
+- Doğru ürün çözümü: autostart Run key ile logon'da başlatma (registry zaten var:
+  autostart.rs) — logon oturumu tam interaktif. Test için: kullanıcıdan bir kez
+  logoff/logon ya da çift tık istenir, sonrasında UI canlı kalır.
