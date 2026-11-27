@@ -14,6 +14,61 @@ use riflo_net::{ClientSession, DiscoveredPeer, PeerId};
 
 use crate::l10n::s;
 
+/// macOS RifloTheme birebir karşılığı — koyu lacivert zemin, mavi-cyan marka.
+mod theme {
+    use eframe::egui;
+
+    pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(46, 168, 255);   // 0.18,0.66,1.0
+    pub const CYAN: egui::Color32 = egui::Color32::from_rgb(64, 219, 242);     // 0.25,0.86,0.95
+    pub const ONLINE: egui::Color32 = egui::Color32::from_rgb(61, 219, 133);   // 0.24,0.86,0.52
+    pub const WARNING: egui::Color32 = egui::Color32::from_rgb(255, 178, 64);
+    pub const DANGER: egui::Color32 = egui::Color32::from_rgb(255, 92, 92);
+    pub const CARD_RADIUS: f32 = 22.0;
+
+    pub fn apply(ctx: &egui::Context) {
+        let mut style = (*ctx.style()).clone();
+        style.visuals.dark_mode = true;
+        style.visuals.panel_fill = egui::Color32::from_rgb(7, 10, 20);
+        style.visuals.window_fill = egui::Color32::from_rgb(13, 20, 38);
+        style.visuals.extreme_bg_color = egui::Color32::from_rgb(4, 6, 14);
+        style.visuals.widgets.noninteractive.fg_stroke.color = egui::Color32::WHITE;
+        style.visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(24, 34, 58);
+        style.visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(24, 34, 58);
+        style.visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(34, 48, 78);
+        style.visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(34, 48, 78);
+        style.visuals.widgets.active.bg_fill = ACCENT;
+        style.visuals.selection.bg_fill = ACCENT.gamma_multiply(0.6);
+        style.spacing.item_spacing = egui::vec2(10.0, 10.0);
+        ctx.set_style(style);
+    }
+
+    /// Cihaz kimliğinden deterministic gradyan — macOS DevicePreview monogram
+    /// yaklaşımı: her cihazın rengi sabit ve tanınabilir.
+    pub fn device_gradient(seed: &str) -> (egui::Color32, egui::Color32) {
+        let hash = seed.bytes().fold(0u32, |acc, b| acc.wrapping_mul(31).wrapping_add(b as u32));
+        let hue = (hash % 360) as f32 / 360.0;
+        let (r1, g1, b1) = hsv(hue, 0.62, 0.34);
+        let (r2, g2, b2) = hsv((hue + 0.08) % 1.0, 0.72, 0.16);
+        (egui::Color32::from_rgb(r1, g1, b1), egui::Color32::from_rgb(r2, g2, b2))
+    }
+
+    fn hsv(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
+        let i = (h * 6.0).floor();
+        let f = h * 6.0 - i;
+        let (p, q, t) = (v * (1.0 - s), v * (1.0 - f * s), v * (1.0 - (1.0 - f) * s));
+        let (r, g, b) = match (i as i32).rem_euclid(6) {
+            0 => (v, t, p),
+            1 => (q, v, p),
+            2 => (p, v, t),
+            3 => (p, q, v),
+            4 => (t, p, v),
+            _ => (v, p, q),
+        };
+        ((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
+    }
+}
+
+
 /// UI'daki asenkron işlerin sonuç kanalı — tokio tarafı bunlara yazar,
 /// egui update'te tüketilir.
 pub enum UiEvent {
@@ -43,16 +98,16 @@ struct SessionEntry {
 }
 
 #[derive(PartialEq, Clone, Copy)]
-enum Tab {
-    Devices,
+enum Modal {
+    None,
+    Pairing,
+    Settings,
     Sessions,
     Files,
-    ThisPc,
-    Settings,
 }
 
 pub struct RifloApp {
-    tab: Tab,
+    modal: Modal,
     trusted_keys: std::collections::HashSet<String>,
     devices: HashMap<String, DeviceEntry>,
     sessions: HashMap<String, SessionEntry>,
@@ -87,7 +142,7 @@ impl RifloApp {
             }
         }
         let app = Self {
-            tab: Tab::Devices,
+            modal: Modal::None,
             trusted_keys,
             devices: HashMap::new(),
             sessions: HashMap::new(),
@@ -248,104 +303,123 @@ impl RifloApp {
 
     // ---------- çizim ----------
 
-    fn draw_devices(&mut self, ui: &mut egui::Ui) {
-        ui.heading(s("Cihazlar"));
-        ui.separator();
+    /// macOS LibraryView karşılığı — cihaz kartları grid'i.
+    fn draw_library(&mut self, ui: &mut egui::Ui) {
+        let width = ui.available_width();
+        let card_w = 240.0_f32;
+        let columns = ((width / (card_w + 22.0)).floor() as usize).max(1);
         let mut connect_peer = None;
-        let mut entries: Vec<&DeviceEntry> = self.devices.values().collect();
-        entries.sort_by_key(|e| e.name.clone());
-        if entries.is_empty() {
-            ui.label(s("Ağda cihaz aranıyor…"));
-        }
+
+        let mut entries: Vec<DeviceEntry> = self.devices.values().map(|d| DeviceEntry {
+            peer_id: d.peer_id.clone(),
+            name: d.name.clone(),
+            platform: d.platform.clone(),
+            online: d.online,
+            trusted: d.trusted,
+        }).collect();
+        entries.sort_by(|a, b| b.online.cmp(&a.online).then(a.name.cmp(&b.name)));
+
         egui::ScrollArea::vertical().show(ui, |ui| {
-            for device in entries {
-                ui.group(|ui| {
-                    ui.horizontal(|ui| {
-                        let dot = if device.online { "●" } else { "○" };
-                        let color = if device.online {
-                            egui::Color32::from_rgb(80, 200, 120)
-                        } else {
-                            egui::Color32::GRAY
-                        };
-                        ui.colored_label(color, dot);
-                        ui.vertical(|ui| {
-                            ui.strong(if device.name.is_empty() {
-                                s("İsimsiz cihaz")
-                            } else {
-                                device.name.clone()
-                            });
-                            let mut meta = Vec::new();
-                            if !device.platform.is_empty() {
-                                meta.push(device.platform.clone());
-                            }
-                            if device.trusted {
-                                meta.push(s("Eşleşmiş"));
-                            }
-                            meta.push(device.peer_id.chars().take(8).collect());
-                            ui.small(meta.join(" · "));
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button(s("Bağlan")).clicked() {
-                                connect_peer = Some(device.peer_id.clone());
-                            }
-                        });
-                    });
-                });
-            }
-        });
-        ui.separator();
-        // eşleştirme bölümü
-        ui.collapsing(s("Yeni cihaz eşleştir"), |ui| {
-            ui.horizontal(|ui| {
-                ui.label("PIN:");
-                ui.add(egui::TextEdit::singleline(&mut self.pair_pin).desired_width(80.0));
-                ui.label(s("Peer id (opsiyonel):"));
-                ui.add(egui::TextEdit::singleline(&mut self.pair_peer).desired_width(200.0));
-                if ui.button(s("Eşleştir")).clicked() {
-                    let pin = self.pair_pin.trim().to_string();
-                    let peer = self.pair_peer.trim().to_string();
-                    if pin.len() == 6 {
-                        let tx = self.events_tx.clone();
-                        std::thread::spawn(move || {
-                            let result = crate::client::pair_and_save(
-                                if peer.is_empty() { None } else { Some(peer.as_str()) },
-                                &pin,
-                            );
-                            let _ = tx.send(UiEvent::PairResult(result));
-                        });
-                        self.pair_status = s("Eşleştiriliyor…");
-                    } else {
-                        self.pair_status = s("6 haneli kod gerekli");
-                    }
-                }
-            });
-            if !self.pair_status.is_empty() {
-                ui.small(self.pair_status.clone());
-            }
-        });
-        // bu cihazın QR'ı
-        ui.collapsing(s("Bu PC'yi eşleştir (QR)"), |ui| {
-            if ui.button(s("Kod üret")).clicked() {
-                if let Some(state) = crate::host::HOST_STATE.get() {
-                    let pin = state.pairing.arm(120).unwrap_or_else(|_| "------".into());
-                    let ip = lan_ipv4().unwrap_or_else(|| "0.0.0.0".into());
-                    let payload = format!(
-                        "riflo://pair?v=1&id={}&pin={}&ip={}&port={}",
-                        state.self_peer_id, pin, ip, state.self_udp_port
+            ui.add_space(8.0);
+            if entries.is_empty() {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(80.0);
+                    ui.label(egui::RichText::new("📡").size(44.0));
+                    ui.add_space(10.0);
+                    ui.strong(egui::RichText::new(s("Yakında cihaz yok")).size(16.0));
+                    ui.label(
+                        egui::RichText::new(s("Aynı ağdaki Riflo cihazları burada belirir"))
+                            .color(egui::Color32::from_white_alpha(140)),
                     );
-                    self.qr_payload = Some((pin, payload));
-                }
-            }
-            if let Some((pin, payload)) = &self.qr_payload {
-                ui.horizontal(|ui| {
-                    ui.strong(pin);
-                    ui.label(s("— 2 dakika geçerli"));
                 });
-                draw_qr(ui, payload);
+            }
+            let mut index = 0usize;
+            while index < entries.len() {
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    for _ in 0..columns {
+                        if index >= entries.len() {
+                            break;
+                        }
+                        let device = &entries[index];
+                        if draw_device_card(ui, device, self.sessions.contains_key(&device.peer_id)) {
+                            connect_peer = Some(device.peer_id.clone());
+                        }
+                        index += 1;
+                    }
+                });
+                ui.add_space(12.0);
             }
         });
         if let Some(peer) = connect_peer {
             self.connect_to(peer);
+        }
+    }
+
+    /// Eşleştirme modal'i — iki yön tek sheet'te (macOS PairingSheet).
+    fn draw_pairing(&mut self, ui: &mut egui::Ui) {
+        ui.strong(s("Bu PC'yi eşleştir"));
+        ui.label(
+            egui::RichText::new(s("Karşı cihaz bu kodu ya da QR'ı kullanır — 2 dakika geçerli"))
+                .small()
+                .color(egui::Color32::from_white_alpha(140)),
+        );
+        if ui.button(s("Kod üret")).clicked() {
+            if let Some(state) = crate::host::HOST_STATE.get() {
+                // tray ile aynı PIN cache — iki yerden üretim ezmesin
+                let pin = {
+                    let mut cache = state.pin_cache.lock().unwrap();
+                    let fresh = cache
+                        .as_ref()
+                        .map(|(_, at)| at.elapsed() < std::time::Duration::from_secs(105))
+                        .unwrap_or(false);
+                    if fresh {
+                        cache.as_ref().unwrap().0.clone()
+                    } else {
+                        let pin = state.pairing.arm(120).unwrap_or_else(|_| "------".into());
+                        *cache = Some((pin.clone(), std::time::Instant::now()));
+                        pin
+                    }
+                };
+                let ip = lan_ipv4().unwrap_or_else(|| "0.0.0.0".into());
+                let payload = format!(
+                    "riflo://pair?v=1&id={}&pin={}&ip={}&port={}",
+                    state.self_peer_id, pin, ip, state.self_udp_port
+                );
+                self.qr_payload = Some((pin, payload));
+            }
+        }
+        if let Some((pin, payload)) = &self.qr_payload {
+            ui.strong(egui::RichText::new(pin).size(24.0).color(theme::ACCENT));
+            draw_qr(ui, payload);
+        }
+        ui.separator();
+        ui.strong(s("Başka cihaza bağlan"));
+        ui.horizontal(|ui| {
+            ui.label("PIN:");
+            ui.add(egui::TextEdit::singleline(&mut self.pair_pin).desired_width(90.0));
+            ui.label(s("Peer id (opsiyonel):"));
+            ui.add(egui::TextEdit::singleline(&mut self.pair_peer).desired_width(220.0));
+        });
+        if ui.button(s("Eşleştir")).clicked() {
+            let pin = self.pair_pin.trim().to_string();
+            let peer = self.pair_peer.trim().to_string();
+            if pin.len() == 6 {
+                let tx = self.events_tx.clone();
+                std::thread::spawn(move || {
+                    let result = crate::client::pair_and_save(
+                        if peer.is_empty() { None } else { Some(peer.as_str()) },
+                        &pin,
+                    );
+                    let _ = tx.send(UiEvent::PairResult(result));
+                });
+                self.pair_status = s("Eşleştiriliyor…");
+            } else {
+                self.pair_status = s("6 haneli kod gerekli");
+            }
+        }
+        if !self.pair_status.is_empty() {
+            ui.small(self.pair_status.clone());
         }
     }
 
@@ -545,26 +619,30 @@ impl RifloApp {
         }
     }
 
-    fn draw_this_pc(&mut self, ui: &mut egui::Ui) {
-        ui.heading(s("Bu PC"));
+    fn draw_settings(&mut self, ui: &mut egui::Ui) {
+        // macOS SettingsView: dil + genel + bu Mac bölümleri tek sheet'te
+        ui.strong(s("Dil"));
+        ui.horizontal(|ui| {
+            let mut en = crate::l10n::is_en();
+            if ui.radio_value(&mut en, false, "Türkçe").clicked() {
+                crate::l10n::persist(0);
+            }
+            if ui.radio_value(&mut en, true, "English").clicked() {
+                crate::l10n::persist(1);
+            }
+        });
         ui.separator();
+        ui.strong(s("Genel"));
+        let mut autostart = crate::autostart::is_enabled();
+        if ui.checkbox(&mut autostart, s("Windows ile başlat")).changed() {
+            crate::autostart::set_enabled(autostart);
+        }
+        ui.separator();
+        ui.strong(s("Bu PC"));
         let Some(state) = crate::host::HOST_STATE.get() else {
             ui.label(s("Daemon henüz hazır değil"));
             return;
         };
-        let count = state.active_session_count();
-        if count == 0 {
-            ui.label(s("Kontrol eden yok"));
-        } else {
-            ui.colored_label(
-                egui::Color32::from_rgb(220, 160, 60),
-                crate::l10n::f("⚠ {count} cihaz bu PC'yi kontrol ediyor", count),
-            );
-            if ui.button(s("Tüm bağlantıları kes")).clicked() {
-                state.terminate_all_sessions();
-            }
-        }
-        ui.separator();
         use std::sync::atomic::Ordering;
         let mut access = state.remote_access.load(Ordering::Relaxed);
         if ui.checkbox(&mut access, s("Uzaktan erişim")).changed() {
@@ -578,24 +656,16 @@ impl RifloApp {
         if ui.checkbox(&mut privacy, s("Bağlantı sırasında ekranı karart")).changed() {
             state.privacy_shield.store(privacy, Ordering::Relaxed);
         }
-    }
-
-    fn draw_settings(&mut self, ui: &mut egui::Ui) {
-        ui.heading(s("Ayarlar"));
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.label(s("Dil:"));
-            let mut en = crate::l10n::is_en();
-            if ui.radio_value(&mut en, false, "Türkçe").clicked() {
-                crate::l10n::persist(0);
+        let count = state.active_session_count();
+        if count > 0 {
+            ui.separator();
+            ui.colored_label(
+                theme::WARNING,
+                crate::l10n::f("⚠ {count} cihaz bu PC'yi kontrol ediyor", count),
+            );
+            if ui.button(s("Tüm bağlantıları kes")).clicked() {
+                state.terminate_all_sessions();
             }
-            if ui.radio_value(&mut en, true, "English").clicked() {
-                crate::l10n::persist(1);
-            }
-        });
-        let mut autostart = crate::autostart::is_enabled();
-        if ui.checkbox(&mut autostart, s("Windows ile başlat")).changed() {
-            crate::autostart::set_enabled(autostart);
         }
     }
 }
@@ -615,28 +685,205 @@ impl eframe::App for RifloApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         }
-        egui::TopBottomPanel::top("tabs").show(ctx, |ui| {
+        theme::apply(ctx);
+        // macOS MainWindow karşılığı: üst bar + cihaz kartları grid'i;
+        // eşleştirme/ayarlar/oturumlar/dosyalar modal sheet olarak açılır
+        egui::TopBottomPanel::top("brandbar").show(ctx, |ui| {
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
-                for (tab, label) in [
-                    (Tab::Devices, "Cihazlar"),
-                    (Tab::Sessions, "Oturumlar"),
-                    (Tab::Files, "Dosyalar"),
-                    (Tab::ThisPc, "Bu PC"),
-                    (Tab::Settings, "Ayarlar"),
-                ] {
-                    ui.selectable_value(&mut self.tab, tab, s(label));
-                }
+                ui.strong(egui::RichText::new("Riflo").size(20.0).color(egui::Color32::WHITE));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(s("Ayarlar")).clicked() {
+                        self.modal = Modal::Settings;
+                    }
+                    if ui.button(s("Eşleştir")).clicked() {
+                        self.modal = Modal::Pairing;
+                    }
+                    if !self.sessions.is_empty() {
+                        if ui
+                            .button(egui::RichText::new(s("Oturumlar")).color(theme::ACCENT))
+                            .clicked()
+                        {
+                            self.modal = Modal::Sessions;
+                        }
+                        if ui.button(s("Dosyalar")).clicked() {
+                            self.modal = Modal::Files;
+                        }
+                    }
+                });
             });
+            ui.add_space(6.0);
         });
-        egui::CentralPanel::default().show(ctx, |ui| match self.tab {
-            Tab::Devices => self.draw_devices(ui),
-            Tab::Sessions => self.draw_sessions(ui),
-            Tab::Files => self.draw_files(ui),
-            Tab::ThisPc => self.draw_this_pc(ui),
-            Tab::Settings => self.draw_settings(ui),
-        });
+        egui::CentralPanel::default().show(ctx, |ui| self.draw_library(ui));
+
+        // modal sheet'ler — macOS'taki sunum modeliyle aynı
+        if self.modal != Modal::None {
+            let title = match self.modal {
+                Modal::Pairing => s("Cihaz eşleştir"),
+                Modal::Settings => s("Ayarlar"),
+                Modal::Sessions => s("Oturumlar"),
+                Modal::Files => s("Dosyalar"),
+                Modal::None => String::new(),
+            };
+            let mut open = true;
+            egui::Window::new(title)
+                .open(&mut open)
+                .collapsible(false)
+                .default_size([560.0, 440.0])
+                .show(ctx, |ui| match self.modal {
+                    Modal::Pairing => self.draw_pairing(ui),
+                    Modal::Settings => self.draw_settings(ui),
+                    Modal::Sessions => self.draw_sessions(ui),
+                    Modal::Files => self.draw_files(ui),
+                    Modal::None => {}
+                });
+            if !open {
+                self.modal = Modal::None;
+            }
+        }
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
     }
+}
+
+
+/// Tek cihaz kartı — macOS DeviceCard görsel dili.
+/// true dönerse kullanıcı bağlanmak istedi.
+fn draw_device_card(ui: &mut egui::Ui, device: &DeviceEntry, active: bool) -> bool {
+    let card_w = 240.0_f32;
+    let card_h = card_w * 10.0 / 16.0; // macOS previewAspect 16:10
+    let (rect, response) = ui.allocate_exact_size(
+        egui::vec2(card_w, card_h),
+        egui::Sense::click(),
+    );
+    let hovering = response.hovered();
+    let painter = ui.painter();
+
+    let (top, bottom) = theme::device_gradient(&device.peer_id);
+    let dimmed = !device.online;
+    let (top, bottom) = if dimmed {
+        (top.gamma_multiply(0.4), bottom.gamma_multiply(0.4))
+    } else {
+        (top, bottom)
+    };
+    painter.rect_filled(rect, theme::CARD_RADIUS, bottom);
+    {
+        use egui::epaint::{Mesh, Vertex, WHITE_UV};
+        let mut mesh = Mesh::default();
+        let half = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.center().y));
+        for (pos, color) in [
+            (half.left_top(), top),
+            (half.right_top(), top),
+            (half.right_bottom(), bottom),
+            (half.left_bottom(), bottom),
+        ] {
+            mesh.vertices.push(Vertex { pos, uv: WHITE_UV, color });
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        painter.add(egui::Shape::mesh(mesh));
+    }
+    painter.rect_filled(
+        egui::Rect::from_min_max(
+            egui::pos2(rect.min.x, rect.max.y - 58.0),
+            rect.max,
+        ),
+        theme::CARD_RADIUS,
+        egui::Color32::from_black_alpha(150),
+    );
+
+    let mono = device.name.chars().next().unwrap_or('?').to_uppercase().to_string();
+    painter.text(
+        rect.center() - egui::vec2(0.0, 14.0),
+        egui::Align2::CENTER_CENTER,
+        mono,
+        egui::FontId::proportional(52.0),
+        egui::Color32::from_white_alpha(if dimmed { 60 } else { 110 }),
+    );
+
+    let badge_center = rect.min + egui::vec2(28.0, 26.0);
+    painter.circle_filled(badge_center, 15.0, egui::Color32::from_white_alpha(36));
+    let symbol = match device.platform.as_str() {
+        p if p.contains("macos") => "",
+        p if p.contains("windows") => "⊞",
+        p if p.contains("ios") => "",
+        _ => "?",
+    };
+    painter.text(
+        badge_center,
+        egui::Align2::CENTER_CENTER,
+        symbol,
+        egui::FontId::proportional(15.0),
+        egui::Color32::WHITE,
+    );
+
+    if active || device.online {
+        let (label, tint) = if active {
+            (s("Etkin"), theme::ACCENT)
+        } else {
+            (s("Çevrimiçi"), theme::ONLINE)
+        };
+        let chip_pos = egui::pos2(rect.max.x - 74.0, rect.min.y + 10.0);
+        let chip_rect = egui::Rect::from_min_size(chip_pos, egui::vec2(64.0, 22.0));
+        painter.rect_filled(chip_rect, 11.0, egui::Color32::from_black_alpha(120));
+        painter.circle_filled(chip_rect.min + egui::vec2(11.0, 11.0), 3.5, tint);
+        painter.text(
+            chip_rect.min + egui::vec2(20.0, 11.0),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(11.0),
+            egui::Color32::WHITE,
+        );
+    }
+
+    let name = if device.name.is_empty() { s("İsimsiz cihaz") } else { device.name.clone() };
+    painter.text(
+        egui::pos2(rect.min.x + 14.0, rect.max.y - 40.0),
+        egui::Align2::LEFT_CENTER,
+        name,
+        egui::FontId::proportional(16.0),
+        egui::Color32::WHITE,
+    );
+    let status = if active {
+        s("Bağlı")
+    } else if device.online {
+        if device.trusted { s("Çevrimiçi · Eşleşmiş") } else { s("Çevrimiçi") }
+    } else if device.trusted {
+        s("Çevrimdışı")
+    } else {
+        s("Yakında")
+    };
+    painter.text(
+        egui::pos2(rect.min.x + 14.0, rect.max.y - 20.0),
+        egui::Align2::LEFT_CENTER,
+        status,
+        egui::FontId::proportional(12.0),
+        egui::Color32::from_white_alpha(180),
+    );
+
+    if hovering {
+        let play_center = egui::pos2(rect.max.x - 30.0, rect.max.y - 30.0);
+        painter.circle_filled(play_center, 17.0, theme::ACCENT.gamma_multiply(0.85));
+        painter.text(
+            play_center,
+            egui::Align2::CENTER_CENTER,
+            "▶",
+            egui::FontId::proportional(14.0),
+            egui::Color32::WHITE,
+        );
+    }
+
+    let stroke_color = if hovering {
+        theme::ACCENT
+    } else {
+        egui::Color32::from_white_alpha(23)
+    };
+    painter.rect_stroke(
+        rect,
+        theme::CARD_RADIUS,
+        egui::Stroke::new(if hovering { 1.5 } else { 1.0 }, stroke_color),
+        egui::StrokeKind::Outside,
+    );
+    response.clicked()
 }
 
 /// QR'ı egui painter ile çizer — texture taşımaya gerek yok.
