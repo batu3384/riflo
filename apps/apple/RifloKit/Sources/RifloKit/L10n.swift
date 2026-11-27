@@ -44,7 +44,7 @@ public enum L10n {
         // -- ortak / common
         "Vazgeç": "Cancel",
         "Tümü": "All",
-        "Açık": "Open",
+        "Açık": "On",
         "Bağlan": "Connect",
         "Bağlanır": "Connecting",
         "Bağlantıyı kes": "Disconnect",
@@ -103,7 +103,7 @@ public enum L10n {
         "Uyandırma paketi gönderildi. Cihaz açılırsa listede belirir.": "Wake packet sent. The device will appear in the list once it boots.",
         "Bu cihaz uzaktan uyandırılamıyor. Karşı Mac'te Riflo bir kez açıkken eşleşmiş olmalı.": "This device cannot be woken remotely. It must have been paired while Riflo was open on that Mac at least once.",
         "Cihazı unut": "Forget device",
-        "Açık": "Active",
+        "Etkin": "Active",
         "Eşleş": "Pair",
         " · yerel ağ": " · local network",
         "Eşleştirme kodu sorar": "Asks for a pairing code",

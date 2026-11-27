@@ -330,7 +330,7 @@ struct DeviceCard<CardMenu: View>: View {
                         .glassEffect(.regular, in: .circle)
                     Spacer()
                     if session?.isAlive == true {
-                        GlassChip(text: L10n.s("Açık"), symbol: "play.fill", tint: Riflo.accent)
+                        GlassChip(text: L10n.s("Etkin"), symbol: "play.fill", tint: Riflo.accent)
                     } else if device.isOnline {
                         GlassChip(text: L10n.s("Çevrimiçi"), symbol: "circle.fill", tint: Riflo.online)
                     }
