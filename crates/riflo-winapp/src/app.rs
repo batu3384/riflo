@@ -2068,7 +2068,9 @@ impl RifloApp {
             }
             ui.painter().add(renderer.paint_callback(fit));
             // input yakalama — video alanına hover/drag; egui event'lerini uzağa ilet
-            let resp = ui.interact(fit, egui::Id::new("video-surface"), egui::Sense::click_and_drag());
+            // hover-only sense: click/drag consume edilmez — overlay toolbar
+            // düğmeleri aynı alanda çalışabilsin; video input ham eventlerden akar
+            let resp = ui.interact(fit, egui::Id::new("video-surface"), egui::Sense::hover());
             self.forward_video_input(ui, &resp, fit, (vw, vh), peer);
         } else {
             {
@@ -2095,10 +2097,12 @@ impl RifloApp {
         ui.scope_builder(egui::UiBuilder::new().max_rect(bar.shrink2(egui::vec2(12.0, 6.0))), |ui| {
             ui.horizontal_centered(|ui| {
                 if toolbar_icon_button(ui, "x", s("Oturumu kapat")) {
+                    uilog("ui: toolbar X tiklandi");
                     close_session = true;
                 }
                 ui.separator();
                 if toolbar_icon_button(ui, "settings", s("Oturum kontrolleri")) {
+                    uilog("ui: toolbar settings tiklandi");
                     open_controls = true;
                 }
                 ui.separator();
@@ -2142,8 +2146,8 @@ impl RifloApp {
             let ny = ((pos.y - fit.min.y) / fit.height()).clamp(0.0, 1.0);
             Some(((nx * 65535.0) as i32, (ny * 65535.0) as i32))
         };
-        if let Some(pos) = resp.hover_pos() {
-            if resp.hovered() {
+        if resp.hovered() {
+            if let Some(pos) = resp.hover_pos() {
                 if let Some((x, y)) = to_remote(pos) {
                     let _ = tx.send(InputMessage::MouseMove {
                         mode: MouseMoveMode::Absolute,
@@ -2158,6 +2162,14 @@ impl RifloApp {
             for event in &i.events {
                 match event {
                     egui::Event::PointerButton { button, pressed, .. } if resp.hovered() || resp.dragged() => {
+                        {
+                            use std::sync::atomic::{AtomicU32, Ordering};
+                            static COUNT: AtomicU32 = AtomicU32::new(0);
+                            let n = COUNT.fetch_add(1, Ordering::Relaxed);
+                            if n < 6 {
+                                uilog(&format!("ui: video pointer {:?} pressed={}", button, pressed));
+                            }
+                        }
                         let b = match button {
                             egui::PointerButton::Primary => MouseButton::Left,
                             egui::PointerButton::Secondary => MouseButton::Right,
