@@ -1,3 +1,38 @@
+## Windows host video — COZULDU (commit 04cf7a6, 2026-11-28)
+
+Host encode pipeline uctan uca calisiyor: harness connect testi HEVC frame akisi aliyor
+(pair OK, CONNECT PASS, ~4fps statik masaustunde — DXGI degisim-bazli, dogal).
+
+Kalinan gercekler (hepsi commit'li):
+- Encoder MFT DXGI surface'i DXGI_ERROR_INVALID_CALL ile reddediyordu: BGRA duplication
+  texture'i NV12 bekleyen encoder'a dogrudan verilemez + D3D device manager eksikti.
+  Cozum: convert.rs VideoProcessor BGRA->NV12 (round-robin 2 texture) + SET_D3D_MANAGER.
+- SET_D3D_MANAGER E_NOTIMPL donebilir — soft-fail sart, bazi MFT'ler implemente etmez.
+- MF_E_BUFFERTOOSMALL: output buffer GetOutputStreamInfo().cbSize'dan gelmeli (test
+  makinesi 3.9MB istiyordu, hardcode 2MB yetmiyordu). Tazeleme yolu da ayni boyutu kullanmali.
+- MF_E_NOTACCEPTING (0xc00d36b5) fatal degil — backpressure; drain+skip yap, loop olmesin.
+- Streaming mesajlari zorunlu: NOTIFY_BEGIN_STREAMING + NOTIFY_START_OF_STREAM.
+- Encoder stream info: PROVIDES_SAMPLES flag'i yoksa sample bizden, varsa MFT'den okunur.
+
+Windows PC deploy/test altyapisi (KANITLI, bu sekilde):
+- ssh: `ssh -i ~/.ssh/riflo-pc-test batuhan@192.168.1.146` (kullanici `batuhan`)
+- ssh config'de winpc YOK — tam komut bu. PowerShell her zaman .ps1 dosyasi olarak scp ile
+  gonderilip `powershell -NoProfile -ExecutionPolicy Bypass -File %USERPROFILE%\Downloads\x.ps1`
+  ile calistirilmali — ssh->cmd->powershell zincirinde inline quoting bozuluyor.
+- Hazir scriptler Downloads'da: winop.ps1 (yeni exe'yi aktif et), winrun.ps1 (logu sil,
+  RIFLO_HOSTCONN_TEST=1 ile scheduled task baslat), winpin.ps1 (yeni oturumdan pin+host satirlari),
+  winread.ps1 (log oku). Gercek log: %LOCALAPPDATA%\riflo-ui.log
+- Test dongusu: build → scp riflo-new.exe → winop.ps1 → winrun.ps1 → pin'i logdan oku →
+  /tmp/riflo-app-pin'e yaz → harness --connect. Harness'in Mac'in kendisini bulmasini onlemek
+  icin dist/Riflo.app (-uitest-demo) ve advertise harness'i kill edilmeli.
+- exe stale kontrolu: len + LastWriteTime eslesmeli. target/release/riflo.exe guncel olan.
+
+Agac disi not: 0x887a0001 DXGI_ERROR_INVALID_CALL, 0x80004001 E_NOTIMPL,
+0xc00d36b1 MF_E_BUFFERTOOSMALL, 0xc00d36b5 MF_E_NOTACCEPTING, 0xc00d6d72 NEED_MORE_INPUT.
+
+Kalan optimizasyon (fonksiyonel degil): fps'i statik-ekran yanilsamasindan ayirt etmek icin
+Windows masaustunde hareketli icerikle test; input view'lar frame bazli yaratiliyor (maliyetli).
+
 # Riflo — Agent Knowledge Base
 
 ## Structure (v5)
