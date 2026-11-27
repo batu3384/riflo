@@ -219,7 +219,7 @@ struct GlassChip: View {
 }
 
 extension View {
-    /// macOS kaydırınca üst kenarda çizgi bırakır. Keskin kenar yetmez; çizginin kendisi kapanır.
+    /// macOS kaydırınca üst kenarda çizgi bırakır. Çubuğu kapatmaz; sohbetin kaydırması durur.
     @ViewBuilder public func rifloHideScrollLine() -> some View {
         #if os(macOS)
         self.scrollEdgeEffectStyle(.hard, for: .top)

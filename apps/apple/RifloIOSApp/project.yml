@@ -32,6 +32,7 @@ targets:
         NSBonjourServices:
           - _riflo._udp
         NSCameraUsageDescription: Eşleştirme karekodunu taramak için kamera kullanılır.
+        NSMicrophoneUsageDescription: Karşı bilgisayarın hoparlöründen konuşmak için mikrofon kullanılır.
         UIRequiresFullScreen: false
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait

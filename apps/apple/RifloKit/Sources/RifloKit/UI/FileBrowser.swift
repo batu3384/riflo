@@ -1,0 +1,73 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Uzak makinenin klasörü. Klasöre girilir, dosya indirilir, seçilen klasöre yüklenir.
+public struct FileBrowser: View {
+    @Bindable var session: RemoteSession
+    @Environment(\.dismiss) private var dismiss
+    @State private var importing = false
+
+    public init(session: RemoteSession) {
+        self.session = session
+    }
+
+    public var body: some View {
+        NavigationStack {
+            Group {
+                if let error = session.remoteListError, session.remoteFiles.isEmpty {
+                    ContentUnavailableView("Klasör açılamadı", systemImage: "folder.badge.questionmark", description: Text(error))
+                } else {
+                    List(session.remoteFiles) { file in
+                        Button {
+                            if file.isDirectory {
+                                session.openRemote(file)
+                            } else {
+                                session.downloadRemote(file)
+                            }
+                        } label: {
+                            HStack {
+                                Image(systemName: file.isDirectory ? "folder.fill" : "doc")
+                                    .foregroundStyle(file.isDirectory ? Riflo.accent : .secondary)
+                                    .frame(width: 28)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(file.name)
+                                    if !file.isDirectory {
+                                        Text(ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                Spacer()
+                                if file.isDirectory {
+                                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .navigationTitle(session.remoteFolderTitle)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    HStack {
+                        if session.canLeaveRemoteFolder {
+                            Button("Yukarı", systemImage: "chevron.up") { session.leaveRemoteFolder() }
+                        }
+                        Button("Kapat") { dismiss() }
+                    }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Yükle", systemImage: "square.and.arrow.up") { importing = true }
+                        .disabled(session.remotePath.isEmpty)
+                }
+            }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: false) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                session.uploadIntoRemote(url: url)
+            }
+        }
+        .onAppear { session.refreshRemote() }
+    }
+}

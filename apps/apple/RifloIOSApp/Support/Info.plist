@@ -30,6 +30,8 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Eşleştirme karekodunu taramak için kamera kullanılır.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Karşı bilgisayarın hoparlöründen konuşmak için mikrofon kullanılır.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Riflo, aynı ağdaki bilgisayarlarınızı bulmak ve onlara bağlanmak için yerel ağı kullanır.</string>
 	<key>UILaunchScreen</key>

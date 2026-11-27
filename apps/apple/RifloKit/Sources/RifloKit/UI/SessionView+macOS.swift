@@ -15,6 +15,7 @@ public struct SessionWindowView: View {
     @State private var dropTargeted = false
     @State private var chatOpen = false
     @State private var importing = false
+    @State private var browsing = false
     @State private var typing = false
     @State private var fileError: String?
 
@@ -48,6 +49,7 @@ public struct SessionWindowView: View {
                         .allowsHitTesting(false)
                 }
             }
+            RemoteCursorOverlay(session: session)
 
             SessionStatusOverlay(session: session, onClose: onClose)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -87,6 +89,7 @@ public struct SessionWindowView: View {
             Text(fileError ?? "")
         }
         .sheet(isPresented: $typing) { TypeTextSheet(session: session) }
+        .sheet(isPresented: $browsing) { FileBrowser(session: session).frame(minWidth: 420, minHeight: 480) }
         .onAppear { scheduleHide() }
         .onDisappear { hideTask?.cancel() }
     }
@@ -104,6 +107,12 @@ public struct SessionWindowView: View {
                 }
                 SessionStatsLabel(session: session)
                 QualitySwitch(session: session, embedded: true)
+                Button { session.toggleMicrophone() } label: {
+                    Image(systemName: session.microphoneOn ? "mic.fill" : "mic")
+                        .foregroundStyle(session.microphoneOn ? Riflo.accent : .primary)
+                }
+                .accessibilityLabel(session.microphoneOn ? "Mikrofonu kapat" : "Mikrofonu aç")
+                .help("Sesiniz karşı bilgisayarın hoparlöründen duyulur")
                 if session.receivingAudio {
                     Button { session.audioMuted.toggle() } label: {
                         Image(systemName: session.audioMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
@@ -113,6 +122,9 @@ public struct SessionWindowView: View {
                     .help(session.audioMuted ? "Sesi aç" : "Sesi kapat")
                 }
                 Divider().frame(height: 16)
+                Button { browsing = true } label: { Image(systemName: "folder") }
+                    .accessibilityLabel("Dosyalar")
+                    .help("Uzak klasörlere bak, indir veya bu klasöre yükle")
                 Button { importing = true } label: { Image(systemName: "arrow.up.doc") }
                     .accessibilityLabel("Dosya gönder")
                     .help("Dosya gönder (ya da dosyayı görüntünün üstüne bırakın)")
@@ -203,6 +215,7 @@ struct RemoteCanvasMac: NSViewRepresentable {
     func updateNSView(_ view: RemoteInputView, context: Context) {
         view.onPointer = onPointer
         view.window?.isRestorable = false
+        view.window?.invalidateCursorRects(for: view)
     }
 }
 
@@ -229,6 +242,17 @@ final class RemoteInputView: NSView {
         metal.frame = bounds
         metal.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         layer?.addSublayer(metal)
+    }
+
+    private static let blankCursor: NSCursor = {
+        NSCursor(image: NSImage(size: NSSize(width: 1, height: 1)), hotSpot: .zero)
+    }()
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        if session?.cursorImage != nil {
+            addCursorRect(bounds, cursor: Self.blankCursor)
+        }
     }
 
     override var acceptsFirstResponder: Bool { true }

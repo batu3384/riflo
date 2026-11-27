@@ -158,6 +158,7 @@ final class TouchCaptureView: UIView {
                 onDirect([.mouseButton(button: 0, down: false)], false)
             } else if let move = remotePoint(point) {
                 onDirect([move, .mouseButton(button: 0, down: true), .mouseButton(button: 0, down: false)], true)
+                flashClick(at: point)
             }
             directStart = nil
             directDragging = false
@@ -165,6 +166,26 @@ final class TouchCaptureView: UIView {
             if directDragging { onDirect([.mouseButton(button: 0, down: false)], false) }
             directStart = nil
             directDragging = false
+        }
+    }
+
+    /// Tıklama halkası. Parmak kalkınca bir kez oynar, sonra silinir.
+    /// Metal katmanın alt görünümü üstte durur; drawable halkanın üstünü kapatmaz.
+    private func flashClick(at point: CGPoint) {
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        let side: CGFloat = 32
+        let ring = UIView(frame: CGRect(x: point.x - side / 2, y: point.y - side / 2, width: side, height: side))
+        ring.isUserInteractionEnabled = false
+        ring.backgroundColor = .clear
+        ring.layer.borderColor = UIColor.white.cgColor
+        ring.layer.borderWidth = 2
+        ring.layer.cornerRadius = side / 2
+        addSubview(ring)
+        UIView.animate(withDuration: 0.22, delay: 0, options: .curveEaseOut) {
+            ring.alpha = 0
+            ring.transform = CGAffineTransform(scaleX: 1.35, y: 1.35)
+        } completion: { _ in
+            ring.removeFromSuperview()
         }
     }
 

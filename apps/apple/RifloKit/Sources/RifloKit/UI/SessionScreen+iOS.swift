@@ -19,6 +19,7 @@ public struct SessionScreen: View {
     @State private var keyboard = false
     @State private var keyboardHeight: CGFloat = 0
     @State private var importing = false
+    @State private var browsing = false
     @State private var typing = false
     @State private var zoomReset = 0
     @Bindable private var preferences = Preferences.shared
@@ -93,6 +94,7 @@ public struct SessionScreen: View {
             if keyboard, overlap == 0, keyboardHeight > 0 { keyboard = false }
             keyboardHeight = overlap
         }
+        .sheet(isPresented: $browsing) { FileBrowser(session: session) }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.item]) { result in
             switch result {
             case .success(let url): session.sendFile(url: url)
@@ -155,6 +157,8 @@ public struct SessionScreen: View {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 44, maximum: 44), spacing: 8)], alignment: .trailing, spacing: 8) {
                         round("keyboard", label: keyboard ? "Klavyeyi gizle" : "Klavyeyi göster", active: keyboard, hint: "Yazılım klavyesini açar; yazdıklarınız uzak bilgisayara gider") { keyboard.toggle() }
                             .accessibilityIdentifier("riflo-keyboard-toggle")
+                        round("mic", label: session.microphoneOn ? "Mikrofonu kapat" : "Mikrofonu aç", active: session.microphoneOn, hint: "Sesiniz karşı bilgisayarın hoparlöründen duyulur") { session.toggleMicrophone() }
+                        round("folder", label: "Dosyalar", hint: "Uzak klasörlere bakın, indirin veya seçilen klasöre yükleyin") { browsing = true }
                         round("arrow.up.doc", label: "Dosya gönder", hint: "Bu cihazdan uzak bilgisayara dosya aktarır") { importing = true }
                             .accessibilityIdentifier("riflo-send-file-button")
                         round("bubble.left.and.bubble.right", label: "Sohbet") { chatOpen = true }
@@ -191,7 +195,7 @@ public struct SessionScreen: View {
         }
     }
 
-    private var controlsHold: Bool { keyboard || chatOpen || typing || importing }
+    private var controlsHold: Bool { keyboard || chatOpen || typing || importing || browsing }
 
     /// Klavye çerçevesi ekran koordinatında. Aktif pencereyle kesişimi, Stage Manager'da UIScreen.main'den doğru.
     private func keyboardOverlap(_ frame: CGRect) -> CGFloat {
@@ -222,25 +226,6 @@ public struct SessionScreen: View {
         .glassEffect(.regular.interactive(), in: .circle)
         .accessibilityLabel(label)
         .accessibilityHint(hint)
-    }
-}
-
-/// Uzak imleç — host imleci görüntüye çizmez, konumu ayrı gönderir.
-private struct RemoteCursorOverlay: View {
-    let session: RemoteSession
-    var body: some View {
-        GeometryReader { geometry in
-            if let cursor = session.cursor {
-                let fit = MetalRenderer.fittedRect(video: session.stats.videoSize, in: geometry.size)
-                Image(systemName: "cursorarrow")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .shadow(color: .black, radius: 0, x: 1, y: 1)
-                    .shadow(color: .black.opacity(0.85), radius: 1.5, y: 1)
-                    .position(x: fit.minX + cursor.x * fit.width + 6, y: fit.minY + cursor.y * fit.height + 8)
-                    .accessibilityIdentifier("riflo-remote-cursor")
-            }
-        }
     }
 }
 

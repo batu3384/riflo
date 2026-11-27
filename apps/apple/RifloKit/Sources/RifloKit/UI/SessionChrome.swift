@@ -48,6 +48,16 @@ struct SessionStatusOverlay: View {
                         .keyboardShortcut(.defaultAction)
                 }
             }
+        case .connected where session.videoPaused:
+            card {
+                Image(systemName: "pause.circle")
+                    .font(.system(size: 34, weight: .light))
+                    .foregroundStyle(Riflo.brand)
+                Text("Görüntü durdu").font(.headline)
+                Text("Bağlantı ve ses sürüyor. Uygulamaya dönünce görüntü devam eder.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
         case .connected where !session.hasVideo:
             card {
                 ProgressView()
@@ -259,8 +269,18 @@ struct QualitySwitch: View {
         }
         .padding(embedded ? 2 : 3)
         .modifier(QualityChrome(embedded: embedded))
+        .help(session.quality.hint)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Görüntü kalitesi")
+        .overlay(alignment: .bottom) {
+            if !embedded {
+                Text(session.quality.hint)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .offset(y: 22)
+            }
+        }
+        .padding(.bottom, embedded ? 0 : 18)
         .animation(.snappy(duration: 0.18), value: session.quality)
     }
 }
@@ -284,6 +304,7 @@ struct SessionOptionsMenu: View {
         Menu {
             if session.monitors.count > 1 {
                 Picker("Ekran", selection: Binding(get: { session.activeMonitor }, set: { session.selectMonitor($0) })) {
+                    Text("Tümü").tag(UInt8(255))
                     ForEach(session.monitors, id: \.monitor_id) { monitor in
                         Text("Ekran \(monitor.monitor_id + 1) · \(monitor.width)×\(monitor.height)").tag(monitor.monitor_id)
                     }

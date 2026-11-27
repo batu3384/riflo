@@ -46,9 +46,9 @@ public final class RemoteSession: Identifiable {
 
         public var hint: String {
             switch self {
-            case .smooth: "Daha düşük gecikme, daha yumuşak görüntü"
-            case .balanced: "Günlük kullanım"
-            case .sharp: "Daha keskin görüntü, daha yüksek bant genişliği"
+            case .smooth: "En fazla 8 Mb/s"
+            case .balanced: "En fazla 20 Mb/s · 60 kare"
+            case .sharp: "Bit hızı serbest · 30 kare"
             }
         }
     }
@@ -71,12 +71,26 @@ public final class RemoteSession: Identifiable {
     public private(set) var monitors: [RifloMonitorInfo] = []
     public private(set) var activeMonitor: UInt8 = 0
     public private(set) var cursor: CGPoint?
+    public private(set) var cursorImage: CGImage?
+    public private(set) var cursorHotspot = CGPoint.zero
     /// Yerel dokunuş imleci, host yankısı gelene kadar ekranda kalır.
     private var localCursorUntil = Date.distantPast
     public private(set) var chatMessages: [ChatMessage] = []
     /// panel kapalıyken gelen mesaj sayısı — rozet
     public private(set) var unreadChat = 0
+    public struct RemoteFile: Identifiable, Equatable {
+        public var id: String { path }
+        public let name: String
+        public let path: String
+        public let isDirectory: Bool
+        public let size: UInt64
+    }
+
     public var incomingOffer: RifloSession.IncomingFileOffer?
+    public private(set) var remotePath = ""
+    public private(set) var remoteFiles: [RemoteFile] = []
+    public private(set) var remoteListError: String?
+    private var expectedDownload: String?
     public private(set) var transferText: String?
     public private(set) var transferActive = false
     public private(set) var transferFraction: Double?
@@ -122,10 +136,14 @@ public final class RemoteSession: Identifiable {
     /// anahtar kare istenip görüntü hızla toparlanır.
     public func setVideoPaused(_ paused: Bool) {
         videoPause?.set(paused)
+        videoPaused = paused
         if !paused {
             sink.requestKeyframeNow()
         }
     }
+
+    /// iOS arka planda görüntü durur; bağlantı ve ses sürer.
+    public private(set) var videoPaused = false
     public var path: String { device.isOnline ? "Yerel ağ" : "İnternet" }
 
     private let client: RifloClientHandle
@@ -240,6 +258,14 @@ public final class RemoteSession: Identifiable {
                         let point: CGPoint? = x >= 0 && y >= 0 ? CGPoint(x: Double(x) / 65535, y: Double(y) / 65535) : nil
                         cursors.push(point)
                     },
+                    onCursorBitmap: { hash, hotspotX, hotspotY, width, height, rgba in
+                        Task { @MainActor [weak self] in
+                            self?.applyCursorBitmap(
+                                hash: hash, hotspotX: hotspotX, hotspotY: hotspotY,
+                                width: width, height: height, rgba: rgba
+                            )
+                        }
+                    },
                     onClipboard: { text in
                         Task { @MainActor [weak self] in self?.applyRemoteClipboard(text) }
                     },
@@ -267,10 +293,22 @@ public final class RemoteSession: Identifiable {
         audio.start()
         audio.setMuted(audioMuted)
         session.setMonitorListHandler { list in
-            Task { @MainActor [weak self] in self?.monitors = list }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.monitors = list
+                if list.count > 1, self.activeMonitor == 0 { self.activeMonitor = 255 }
+            }
         }
         session.setFileOfferHandler { offer in
-            Task { @MainActor [weak self] in self?.incomingOffer = offer }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.expectedDownload == offer.name {
+                    self.expectedDownload = nil
+                    self.acceptDownload(offer)
+                } else {
+                    self.incomingOffer = offer
+                }
+            }
         }
         session.setChatHandler { text in
             Task { @MainActor [weak self] in
@@ -360,6 +398,9 @@ public final class RemoteSession: Identifiable {
         clipboard?.stop()
         clipboard = nil
         #endif
+        microphone?.stop()
+        microphone = nil
+        microphoneOn = false
         audio.stop()
         let box = box
         Task.detached { box.close() }
@@ -416,6 +457,36 @@ public final class RemoteSession: Identifiable {
 
     /// Dokunulan noktayı host yankısını beklemeden çizer. Yalnızca izlemede çizilmez.
     /// Yakın yankı kabul edilir; uzak eski yankı parmak kalkana kadar yok sayılır.
+    private var cursorShapes: [UInt64: (CGImage, CGPoint)] = [:]
+
+    func applyCursorBitmap(hash: UInt64, hotspotX: Int16, hotspotY: Int16, width: Int, height: Int, rgba: Data) {
+        let hotspot = CGPoint(x: CGFloat(hotspotX), y: CGFloat(hotspotY))
+        if let known = cursorShapes[hash] {
+            cursorImage = known.0
+            cursorHotspot = known.1
+            return
+        }
+        guard width > 0, height > 0, rgba.count == width * height * 4,
+              let provider = CGDataProvider(data: rgba as CFData),
+              let image = CGImage(
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: width * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: false,
+                intent: .defaultIntent
+              ) else { return }
+        if cursorShapes.count > 16 { cursorShapes.removeAll() }
+        cursorShapes[hash] = (image, hotspot)
+        cursorImage = image
+        cursorHotspot = hotspot
+    }
+
     public func predictCursor(from events: [InputEvent]) {
         guard !viewOnly else { return }
         guard let move = events.last(where: { if case .mouseMoveAbsolute = $0 { return true } else { return false } }),
@@ -568,6 +639,154 @@ public final class RemoteSession: Identifiable {
         guard let offer = incomingOffer, let session = box.session else { return }
         incomingOffer = nil
         try? session.rejectFile(transferId: offer.transferId)
+    }
+
+    public var remoteFolderTitle: String {
+        let name = (remotePath as NSString).lastPathComponent
+        return name.isEmpty ? "Ev" : name
+    }
+
+    public var canLeaveRemoteFolder: Bool {
+        let parent = (remotePath as NSString).deletingLastPathComponent
+        return !remotePath.isEmpty && parent != remotePath && parent != "/"
+    }
+
+    public func refreshRemote(path: String = "") {
+        guard let session = box.session else { return }
+        let requested = path.isEmpty ? remotePath : path
+        let collected = RemoteListBox()
+        remoteListError = nil
+        do {
+            try session.listDirectory(path: requested, entry: { name, flag, size in
+                if flag == 2 {
+                    collected.path = name
+                    return
+                }
+                let full = (collected.path as NSString).appendingPathComponent(name)
+                collected.files.append(RemoteFile(name: name, path: full, isDirectory: flag == 1, size: size))
+            }, done: { status in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if status == 0 {
+                        self.remotePath = collected.path
+                        self.remoteFiles = collected.files
+                        self.remoteListError = nil
+                    } else {
+                        self.remoteListError = "Klasör açılamadı"
+                    }
+                }
+            })
+        } catch {
+            remoteListError = "Klasör açılamadı"
+        }
+    }
+
+    public func openRemote(_ file: RemoteFile) {
+        guard file.isDirectory else { return }
+        refreshRemote(path: file.path)
+    }
+
+    public func leaveRemoteFolder() {
+        guard canLeaveRemoteFolder else { return }
+        refreshRemote(path: (remotePath as NSString).deletingLastPathComponent)
+    }
+
+    public func downloadRemote(_ file: RemoteFile) {
+        guard !file.isDirectory, let session = box.session else { return }
+        expectedDownload = file.name
+        transferActive = true
+        transferTone = .active
+        transferText = "\(file.name) indiriliyor…"
+        do {
+            try session.pullFile(path: file.path) { status in
+                Task { @MainActor [weak self] in
+                    guard let self, status != 0 else { return }
+                    self.expectedDownload = nil
+                    self.finishTransfer("İndirilemedi: \(file.name)", tone: .failed)
+                }
+            }
+        } catch {
+            expectedDownload = nil
+            finishTransfer("İndirilemedi: \(file.name)", tone: .failed)
+        }
+    }
+
+    public func uploadIntoRemote(url: URL) {
+        guard let session = box.session else { return }
+        let directory = remotePath
+        let scoped = url.startAccessingSecurityScopedResource()
+        let name = url.lastPathComponent
+        transferActive = true
+        transferTone = .active
+        transferText = "\(name) yükleniyor…"
+        Task.detached { [weak self] in
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                try session.sendFile(into: directory, path: url.path) { done, total in
+                    Task { @MainActor [weak self] in self?.progress(name: name, done: done, total: total, verb: "yükleniyor") }
+                } done: { status in
+                    Task { @MainActor [weak self] in
+                        self?.finishTransfer(status == 0 ? "\(name) klasöre kondu" : "Yüklenemedi: \(name)", tone: status == 0 ? .success : .failed)
+                        if status == 0 { self?.refreshRemote(path: directory) }
+                    }
+                }
+            } catch {
+                await self?.finishTransfer("Yüklenemedi: \(name)", tone: .failed)
+            }
+        }
+    }
+
+    private func acceptDownload(_ offer: RifloSession.IncomingFileOffer) {
+        guard let session = box.session else { return }
+        #if os(macOS)
+        let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        #else
+        let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        #endif
+        guard let folder else { return }
+        let dest = Self.uniqueDestination(in: folder, name: offer.name)
+        do {
+            try session.acceptFile(transferId: offer.transferId, destPath: dest.path)
+            transferActive = true
+            transferTone = .active
+            transferText = "\(dest.lastPathComponent) indiriliyor…"
+        } catch {
+            finishTransfer("İndirilemedi", tone: .failed)
+        }
+    }
+
+    public private(set) var microphoneOn = false
+    private var microphone: MicrophoneCapture?
+
+    public func toggleMicrophone() {
+        if microphoneOn {
+            microphone?.stop()
+            microphone = nil
+            microphoneOn = false
+            return
+        }
+        guard let session = box.session else { return }
+        let mic = MicrophoneCapture()
+        mic.onFrames = { frames in
+            for frame in frames {
+                try? session.sendAudioPcm(frame)
+            }
+        }
+        microphone = mic
+        microphoneOn = true
+        Task { [weak self] in
+            do {
+                try await mic.start()
+            } catch {
+                await MainActor.run {
+                    guard let self else { return }
+                    self.microphone?.stop()
+                    self.microphone = nil
+                    self.microphoneOn = false
+                    self.finishTransfer("Mikrofon açılamadı", tone: .failed)
+                }
+            }
+        }
     }
 
     public func sendFile(url: URL) {
@@ -836,4 +1055,9 @@ final class FrameSink: DecodeOutput, @unchecked Sendable {
         lock.unlock()
         requestKeyframeThrottled()
     }
+}
+
+private final class RemoteListBox: @unchecked Sendable {
+    var path = ""
+    var files: [RemoteSession.RemoteFile] = []
 }
