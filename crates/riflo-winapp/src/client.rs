@@ -109,6 +109,16 @@ struct ClientChannels {
     remote_clip_rx: std_mpsc::Receiver<ClipboardMessage>,
 }
 
+
+/// Oturum monitör sayısı gözlemi — pipeline callback'i buraya yazar, UI okur.
+/// Tek aktif oturum varsayımıyla static yeterli (kişisel kullanım senaryosu);
+/// çoklu oturumda son yayın yapan host kazanır — UI zaten host başına gösterir.
+static LAST_MONITOR_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn monitor_count_for(_session: &Arc<ClientSession>) -> u8 {
+    LAST_MONITOR_COUNT.load(std::sync::atomic::Ordering::Relaxed) as u8
+}
+
 /// LAN'da tek host bulana kadar mDNS dinler (timeout'lu). Kullanıcı peer id
 /// vermediyse sıfır-yapılandırma akışı: ağda tek Riflo host'u varsa ona bağlanılır.
 /// Birden fazla bulunursa ilki kullanılır — tek kullanıcılı ev ağı senaryosu.
@@ -214,6 +224,7 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
                 let count = Arc::clone(&monitor_count);
                 Box::new(move |monitors: Vec<riflo_protocol::MonitorInfo>| {
                     count.store(monitors.len() as u32, std::sync::atomic::Ordering::Relaxed);
+                    LAST_MONITOR_COUNT.store(monitors.len() as u32, std::sync::atomic::Ordering::Relaxed);
                 })
             },
         },
@@ -660,4 +671,41 @@ pub fn push_command(local: &str, dir: Option<&str>, peer_text: Option<&str>) -> 
         println!("gönderildi: {local}");
         Ok(())
     })
+}
+
+/// UI'dan gelen bağlanma — kendi thread'inde çalışır, sonucu kanala bildirir.
+/// Bağlanınca video penceresi açılır (mevcut akış); oturum handle'ı UI'a döner
+/// ki kalite/monitör/sohbet ana pencereden yönetilebilsin.
+pub fn connect_detached(peer: PeerId, tx: std_mpsc::Sender<crate::app::UiEvent>) {
+    let peer_str = peer.to_string();
+    std::thread::spawn(move || {
+        let runtime = match tokio::runtime::Runtime::new() {
+            Ok(rt) => rt,
+            Err(err) => {
+                let _ = tx.send(crate::app::UiEvent::SessionFailed {
+                    peer: peer_str,
+                    error: err.to_string(),
+                });
+                return;
+            }
+        };
+        match runtime.block_on(setup(Some(peer))) {
+            Ok(channels) => {
+                let session = Arc::clone(&channels.session);
+                let _ = tx.send(crate::app::UiEvent::SessionStarted {
+                    peer: peer_str,
+                    session,
+                });
+                // runtime drop olmasın: net task'leri pencere ömrünce yaşamalı
+                std::mem::forget(runtime);
+                run_window(channels);
+            }
+            Err(err) => {
+                let _ = tx.send(crate::app::UiEvent::SessionFailed {
+                    peer: peer_str,
+                    error: err,
+                });
+            }
+        }
+    });
 }

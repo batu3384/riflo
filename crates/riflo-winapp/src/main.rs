@@ -6,6 +6,8 @@
 //! `riflo.exe connect <peer-id>` — uzak cihazı kontrol et (client).
 
 #[cfg(windows)]
+mod app;
+#[cfg(windows)]
 mod autostart;
 #[cfg(windows)]
 mod client;
@@ -68,7 +70,8 @@ fn main() {
                 fatal(&err);
             }
         }
-        _ => host::run(),
+        Some("--tray") => host::run(),
+        _ => app::run(),
     }
 }
 

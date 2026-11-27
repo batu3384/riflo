@@ -58,6 +58,9 @@ impl HostState {
     }
 }
 
+/// UI ile paylasilan daemon durumu — run_inner kurulunca dolar.
+pub static HOST_STATE: std::sync::OnceLock<Arc<HostState>> = std::sync::OnceLock::new();
+
 pub fn run() {
     crate::autostart::init();
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
@@ -119,6 +122,7 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
         self_udp_port: endpoint.primary_udp_port().unwrap_or(0),
     });
 
+    let _ = HOST_STATE.set(Arc::clone(&state));
     // P4-22: paylaşılan capture+encoder pipeline'ı uygulama ömrünce tek çalışır —
     // oturum yoksa acquire atlanır, yayın kayıt dolunca kendiliğinden başlar
     {

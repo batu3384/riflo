@@ -49,7 +49,8 @@ pub fn is_enabled() -> bool {
 fn write_key() {
     let Ok(exe) = std::env::current_exe() else { return };
     let Some(key) = open_key(KEY_WRITE.0.into()) else { return };
-    let value = wide(&exe.to_string_lossy());
+    // autostart sessiz tray modunda açılır — pencere kullanıcı isteyince gelir
+    let value = wide(&format!("\"{}\" --tray", exe.to_string_lossy()));
     let name = wide(RUN_KEY);
     unsafe {
         let bytes = std::slice::from_raw_parts(value.as_ptr() as *const u8, value.len() * 2);

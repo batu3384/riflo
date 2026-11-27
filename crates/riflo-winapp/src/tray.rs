@@ -27,11 +27,12 @@ pub fn run(state: Arc<HostState>, device_name: String) -> ! {
         crate::autostart::is_enabled(),
         None,
     );
+    let show_window = MenuItem::new(crate::l10n::s("Pencereyi aç"), true, None);
     let quit = MenuItem::new(crate::l10n::s("Çıkış"), true, None);
     let lang_tr = CheckMenuItem::new("Türkçe", true, !crate::l10n::is_en(), None);
     let lang_en = CheckMenuItem::new("English", true, crate::l10n::is_en(), None);
     let _ = menu.append_items(&[
-        &status, &kill_all, &show_pin, &access, &approval, &privacy, &autostart, &lang_tr, &lang_en, &quit,
+        &show_window, &status, &kill_all, &show_pin, &access, &approval, &privacy, &autostart, &lang_tr, &lang_en, &quit,
     ]);
 
     let icon_idle = app_icon(false);
@@ -53,6 +54,7 @@ pub fn run(state: Arc<HostState>, device_name: String) -> ! {
     let privacy_id = privacy.id().clone();
     let autostart_id = autostart.id().clone();
     let quit_id = quit.id().clone();
+    let show_window_id = show_window.id().clone();
     let lang_tr_id = lang_tr.id().clone();
     let lang_en_id = lang_en.id().clone();
 
@@ -100,6 +102,10 @@ pub fn run(state: Arc<HostState>, device_name: String) -> ! {
 
         // menü olaylarını işle — channel non-blocking; mesaj pompasıyla dönüşümlü
         while let Ok(event) = MenuEvent::receiver().try_recv() {
+            if event.id == show_window_id {
+                crate::app::SHOW_WINDOW.store(true, Ordering::Relaxed);
+                continue;
+            }
             if event.id == pin_id {
                 if state.pairing.pin_status() == riflo_net::PairingPinStatus::Exhausted {
                     show_pairing_locked();
