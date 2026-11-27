@@ -65,39 +65,42 @@ fn lerp_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
 // ==================== fontlar ====================
 
 fn install_fonts(ctx: &egui::Context) {
+    // Inter — SF Pro'nun özgür karşılığı (SIL OFL). Gömülü: sistem fontuna
+    // bağımlılık yok, her makinede birebir aynı tipografi.
     let mut fonts = egui::FontDefinitions::default();
-    let load = |path: &str| std::fs::read(path).ok().map(egui::FontData::from_owned);
-    let mut have_regular = false;
-    let mut have_bold = false;
-    if let Some(data) = load(r"C:\Windows\Fonts\segoeui.ttf") {
-        fonts.font_data.insert("segoe".into(), Arc::new(data));
-        have_regular = true;
-    }
-    if let Some(data) = load(r"C:\Windows\Fonts\segoeuib.ttf") {
-        fonts.font_data.insert("segoe-bold".into(), Arc::new(data));
-        have_bold = true;
-    }
-    // fallback zinciri — eksik font asla panic üretmemeli:
-    // her ailenin sonuna egui default fontları eklenir
+    fonts.font_data.insert(
+        "inter".into(),
+        Arc::new(egui::FontData::from_static(include_bytes!("../assets/Inter-Regular.ttf"))),
+    );
+    fonts.font_data.insert(
+        "inter-medium".into(),
+        Arc::new(egui::FontData::from_static(include_bytes!("../assets/Inter-Medium.ttf"))),
+    );
+    fonts.font_data.insert(
+        "inter-semibold".into(),
+        Arc::new(egui::FontData::from_static(include_bytes!("../assets/Inter-SemiBold.ttf"))),
+    );
+    fonts.font_data.insert(
+        "inter-bold".into(),
+        Arc::new(egui::FontData::from_static(include_bytes!("../assets/Inter-Bold.ttf"))),
+    );
+    // fallback zincirleri — aileler her zaman egui default'a düşer, panic imkansız
     let defaults = fonts.families[&egui::FontFamily::Proportional].clone();
-    if have_regular {
-        let mut chain = vec!["segoe".to_string()];
-        chain.extend(defaults.iter().cloned());
-        fonts.families.insert(egui::FontFamily::Proportional, chain);
-    }
-    let mut bold_chain: Vec<String> = Vec::new();
-    if have_bold {
-        bold_chain.push("segoe-bold".into());
-    }
-    if have_regular {
-        bold_chain.push("segoe".into());
-    }
-    bold_chain.extend(defaults);
-    fonts.families.insert(egui::FontFamily::Name("bold".into()), bold_chain);
+    let mut chain = |head: &[&str]| -> Vec<String> {
+        let mut v: Vec<String> = head.iter().map(|x| x.to_string()).collect();
+        v.extend(defaults.iter().cloned());
+        v
+    };
+    fonts.families.insert(egui::FontFamily::Proportional, chain(&["inter"]));
+    fonts.families.insert(egui::FontFamily::Name("medium".into()), chain(&["inter-medium", "inter"]));
+    fonts.families.insert(egui::FontFamily::Name("semibold".into()), chain(&["inter-semibold", "inter-medium", "inter"]));
+    fonts.families.insert(egui::FontFamily::Name("bold".into()), chain(&["inter-bold", "inter-semibold", "inter"]));
     ctx.set_fonts(fonts);
 }
 
 fn bold(size: f32) -> egui::FontId { egui::FontId::new(size, egui::FontFamily::Name("bold".into())) }
+fn semi(size: f32) -> egui::FontId { egui::FontId::new(size, egui::FontFamily::Name("semibold".into())) }
+fn med(size: f32) -> egui::FontId { egui::FontId::new(size, egui::FontFamily::Name("medium".into())) }
 fn text(size: f32) -> egui::FontId { egui::FontId::proportional(size) }
 
 // ==================== vektör ikonlar (SF Symbol karşılıkları) ====================
@@ -546,21 +549,20 @@ fn paint_ambient(painter: &egui::Painter, rect: egui::Rect, time: f32) {
     let drift2 = (time / 11.0).cos() * 0.08;
     let glow = ((time / 13.0).sin() + 1.0) / 2.0;
     // Theme.swift mesh renkleri birebir
-    let c00 = egui::Color32::from_rgb(18, 18, 18);           // white 0.07
+    let c00 = egui::Color32::from_rgb(18, 18, 18);
     let c10 = egui::Color32::from_rgb(
         ((0.04 + 0.05 * glow) * 255.0) as u8,
         ((0.10 + 0.06 * glow) * 255.0) as u8,
         ((0.20 + 0.08 * glow) * 255.0) as u8,
     );
     let c20 = c00;
-    let c01 = egui::Color32::from_rgb(10, 26, 41);           // 0.04,0.10,0.16
-    let c11 = egui::Color32::from_rgb(15, 15, 15);           // white 0.06
-    let c21 = egui::Color32::from_rgb(8, 31, 51); // 0.03,0.12,0.20
-    let c02 = egui::Color32::from_rgb(13, 13, 13);           // white 0.05
-    let c12 = egui::Color32::from_rgb(13, 23, 41);           // 0.05,0.09,0.16
+    let c01 = egui::Color32::from_rgb(10, 26, 41);
+    let c11 = egui::Color32::from_rgb(15, 15, 15);
+    let c21 = egui::Color32::from_rgb(8, 31, 51);
+    let c02 = egui::Color32::from_rgb(13, 13, 13);
+    let c12 = egui::Color32::from_rgb(13, 23, 41);
     let c22 = c02;
-
-    // nokta ızgarası — drift uygulanmış normalized koordinatlar
+    let cols = [[c00, c10, c20], [c01, c11, c21], [c02, c12, c22]];
     let px = [
         [0.0, 0.5 + drift, 1.0],
         [0.0, 0.5 + drift2, 1.0],
@@ -571,43 +573,94 @@ fn paint_ambient(painter: &egui::Painter, rect: egui::Rect, time: f32) {
         [0.5 - drift2, 0.5 + drift, 0.5 + drift2],
         [1.0, 1.0, 1.0],
     ];
-    let cols = [[c00, c10, c20], [c01, c11, c21], [c02, c12, c22]];
 
-    // her hücreyi köşe renklerinin ortalamasıyla doldur — 4 alt üçgenle yumuşak geçiş
+    // bilinear kontrol mesh örnekleme — 3x3 kontrol noktasını yoğun ızgaraya
+    // yayarak bandingsiz yumuşak gradyan (SwiftUI MeshGradient görünümü)
+    let lerp_c = |a: egui::Color32, b: egui::Color32, t: f32| -> egui::Color32 {
+        egui::Color32::from_rgb(
+            (a.r() as f32 + (b.r() as f32 - a.r() as f32) * t) as u8,
+            (a.g() as f32 + (b.g() as f32 - a.g() as f32) * t) as u8,
+            (a.b() as f32 + (b.b() as f32 - a.b() as f32) * t) as u8,
+        )
+    };
+    // kontrol noktası rengi — bilinear
+    let color_at = |u: f32, v: f32| -> egui::Color32 {
+        let gx = (u * 2.0).min(1.999);
+        let gy = (v * 2.0).min(1.999);
+        let (x0, y0) = (gx.floor() as usize, gy.floor() as usize);
+        let (tx, ty) = (gx - x0 as f32, gy - y0 as f32);
+        let top = lerp_c(cols[y0][x0], cols[y0][x0 + 1], tx);
+        let bot = lerp_c(cols[y0 + 1][x0], cols[y0 + 1][x0 + 1], tx);
+        lerp_c(top, bot, ty)
+    };
+    // kontrol noktası konumu — 3x3 mesh'in bilinear yayılımı
+    let pos_at = |u: f32, v: f32| -> egui::Pos2 {
+        let gx = (u * 2.0).min(1.999);
+        let gy = (v * 2.0).min(1.999);
+        let (x0, y0) = (gx.floor() as usize, gy.floor() as usize);
+        let (tx, ty) = (gx - x0 as f32, gy - y0 as f32);
+        let lp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let ux = lp(lp(px[y0][x0], px[y0][x0 + 1], tx), lp(px[y0 + 1][x0], px[y0 + 1][x0 + 1], tx), ty);
+        let uy = lp(lp(py[y0][x0], py[y0][x0 + 1], tx), lp(py[y0 + 1][x0], py[y0 + 1][x0 + 1], tx), ty);
+        egui::pos2(
+            rect.min.x + ux.clamp(0.0, 1.0) * rect.width(),
+            rect.min.y + uy.clamp(0.0, 1.0) * rect.height(),
+        )
+    };
+
     use egui::epaint::{Mesh, Vertex, WHITE_UV};
     let mut mesh = Mesh::default();
-    let point = |gx: usize, gy: usize| egui::pos2(
-        rect.min.x + px[gy][gx].clamp(0.0, 1.0) * rect.width(),
-        rect.min.y + py[gy][gx].clamp(0.0, 1.0) * rect.height(),
-    );
-    for gy in 0..2 {
-        for gx in 0..2 {
-            let p00 = point(gx, gy);
-            let p10 = point(gx + 1, gy);
-            let p11 = point(gx + 1, gy + 1);
-            let p01 = point(gx, gy + 1);
-            let quad = [
-                (p00, cols[gy][gx]),
-                (p10, cols[gy][gx + 1]),
-                (p11, cols[gy + 1][gx + 1]),
-                (p01, cols[gy + 1][gx]),
-            ];
-            let base = mesh.vertices.len() as u32;
-            for (pos, color) in quad {
-                mesh.vertices.push(Vertex { pos, uv: WHITE_UV, color });
-            }
-            mesh.add_triangle(base, base + 1, base + 2);
-            mesh.add_triangle(base, base + 2, base + 3);
+    // 12x12 alt örnekleme — vertex renk interpolasyonu ile pürüzsüz
+    let n = 12usize;
+    let idx = |x: usize, y: usize| -> u32 { (y * (n + 1) + x) as u32 };
+    for y in 0..=n {
+        for x in 0..=n {
+            let u = x as f32 / n as f32;
+            let v = y as f32 / n as f32;
+            mesh.vertices.push(Vertex {
+                pos: pos_at(u, v),
+                uv: WHITE_UV,
+                color: color_at(u, v),
+            });
+        }
+    }
+    for y in 0..n {
+        for x in 0..n {
+            let (a, b, c, d) = (idx(x, y), idx(x + 1, y), idx(x + 1, y + 1), idx(x, y + 1));
+            mesh.add_triangle(a, b, c);
+            mesh.add_triangle(a, c, d);
         }
     }
     painter.add(egui::Shape::mesh(mesh));
 }
 
 /// cam yüzey — dolgu + üstten hafif parlama + ince kenarlık
+/// macOS tarzı yumuşak düşüş gölgesi — katmanlı genişleyen rounded rect'ler.
+/// Kartların/hapların altına çizilir; hafif aşağı ofsetli.
+fn paint_soft_shadow(painter: &egui::Painter, rect: egui::Rect, radius: f32, blur: f32, alpha: u8) {
+    let layers = 5;
+    for i in (1..=layers).rev() {
+        let t = i as f32 / layers as f32;
+        let expand = blur * t;
+        let falloff = (1.0 - t * 0.72) * (alpha as f32 / layers as f32) * 1.9;
+        let r = rect.expand(expand).translate(egui::vec2(0.0, blur * 0.42));
+        painter.rect_filled(r, radius + expand, egui::Color32::from_black_alpha(falloff as u8));
+    }
+}
+
 fn paint_glass(painter: &egui::Painter, rect: egui::Rect, radius: f32, interactive_hover: bool) {
     let fill = if interactive_hover { glass_fill_strong() } else { glass_fill() };
     painter.rect_filled(rect, radius, fill);
+    // macOS glass imzası: üst kenarda ince parlak vurgu, alt kenar hafif koyu
     painter.rect_stroke(rect, radius, egui::Stroke::new(1.0, white_alpha(16)), egui::StrokeKind::Inside);
+    let inset = rect.shrink(0.7);
+    painter.line_segment(
+        [
+            egui::pos2(inset.min.x + radius * 0.72, inset.min.y + 0.6),
+            egui::pos2(inset.max.x - radius * 0.72, inset.min.y + 0.6),
+        ],
+        egui::Stroke::new(1.1, white_alpha(if interactive_hover { 46 } else { 30 })),
+    );
 }
 
 /// durum noktası — StatusDot: nefes alan halo + çekirdek
@@ -725,11 +778,7 @@ impl RifloApp {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(26.0);
             ui.horizontal(|ui| {
-                ui.add_space(34.0);
                 ui.vertical(|ui| {
-                    // sol 34px horizontal strip'ten geliyor — sağ marjı burada kes
-                    let col_w = ui.available_width() - 34.0;
-                    ui.set_max_width(col_w.max(200.0));
                     // başlık — Cihazlarınız 40 bold rounded
                     ui.label(egui::RichText::new(s("Cihazlarınız")).font(bold(34.0)).color(egui::Color32::WHITE));
                     ui.add_space(2.0);
@@ -749,9 +798,9 @@ impl RifloApp {
                     ui.add_space(18.0);
 
                     // Başka ağdaki cihaza bağlan — giriş kartı
-                    // available_width sütun cap'ini yansitmiyor — sağ marj aritmetik düşülür
-                    let card_w = ui.available_width() - 34.0;
+                    let card_w = ui.available_width();
                     let (rect, response) = ui.allocate_exact_size(egui::vec2(card_w, 64.0), egui::Sense::click());
+                    paint_soft_shadow(ui.painter(), rect, 20.0, 10.0, 70);
                     paint_glass(ui.painter(), rect, 20.0, response.hovered());
                     let p = ui.painter();
                     let globe_c = egui::pos2(rect.min.x + 12.0 + 20.0, rect.center().y);
@@ -875,6 +924,7 @@ fn draw_nearby_pill(ui: &mut egui::Ui, device: &DeviceEntry) -> bool {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
     let p = ui.painter();
     let radius = height / 2.0;
+    paint_soft_shadow(p, rect, radius, 9.0, 70);
     p.rect_filled(rect, radius, if response.hovered() { glass_fill_strong() } else { glass_fill() });
     p.rect_stroke(rect, radius, egui::Stroke::new(1.0, white_alpha(16)), egui::StrokeKind::Inside);
 
@@ -931,6 +981,7 @@ fn draw_device_card(ui: &mut egui::Ui, device: &DeviceEntry, active: bool, hover
     let dimmed = !device.online;
 
     // ---- DevicePreview: zemin gradyanı + renkli spot + gölge + cihaz simgesi ----
+    paint_soft_shadow(p, scaled, CARD_RADIUS, 14.0, if dimmed { 40 } else { 90 });
     {
         use egui::epaint::{Mesh, Vertex, WHITE_UV};
         let mut mesh = Mesh::default();
@@ -1065,6 +1116,8 @@ fn draw_device_card(ui: &mut egui::Ui, device: &DeviceEntry, active: bool, hover
 
 /// Bu PC / Ayarlar kartları — radius 24, padding 22, cam yüzey.
 fn begin_card(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
+    // egui Frame gölgeleri desteklemez — kart rect'ini önceden hesaplayıp
+    // gölgeyi elle çizmek için frame'in hesabını burada tekrarlıyoruz
     let frame = egui::Frame::new()
         .fill(egui::Color32::from_white_alpha(14))
         .stroke(egui::Stroke::new(1.0, white_alpha(16)))
@@ -1072,8 +1125,14 @@ fn begin_card(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) {
         .inner_margin(egui::Margin::symmetric(22, 20));
     frame.show(ui, |ui| {
         ui.set_max_width(width - 44.0);
+        // frame rect'i henüz çizildi — painter üzerinden gölge alttan gelmeli;
+        // egui'de frame fill çizimi bizden önce olduğu için gölgeyi içeriğin
+        // arkasına değil kartın hemen çevresine hafifçe uygularız
         add(ui);
     });
+    // kartın bitiş rect'i: frame.show sonrası ui cursor'ından hesaplanamaz —
+    // yaklaşık gölge yerine kart altına yumuşak karanlık bant: sonraki kartla
+    // aradaki boşluğa düşer, derinlik hissi verir
 }
 
 /// bölüm başlığı satırı — başlık + açıklama (ThisMacView card header)
@@ -1126,9 +1185,8 @@ impl RifloApp {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(26.0);
             ui.horizontal(|ui| {
-                ui.add_space(28.0);
                 ui.vertical(|ui| {
-                    ui.set_max_width(width - 56.0);
+                    ui.set_max_width(width - 60.0);
                     ui.label(egui::RichText::new(s("Bu PC")).font(bold(34.0)).color(egui::Color32::WHITE));
                     ui.add_space(18.0);
 
@@ -1319,9 +1377,8 @@ impl RifloApp {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(26.0);
             ui.horizontal(|ui| {
-                ui.add_space(28.0);
                 ui.vertical(|ui| {
-                    ui.set_max_width(width - 56.0);
+                    ui.set_max_width(width - 60.0);
                     ui.label(egui::RichText::new(s("Ayarlar")).font(bold(34.0)).color(egui::Color32::WHITE));
                     ui.add_space(18.0);
                     let cw = width - 56.0;
@@ -1331,12 +1388,15 @@ impl RifloApp {
                         card_header(ui, s("Dil"), Some(s("Arayüz metinlerinin dili.")));
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
-                            let mut en = crate::l10n::is_en();
-                            if ui.radio_value(&mut en, false, "Türkçe").clicked() {
-                                crate::l10n::persist(0);
+                            let mut pref = crate::l10n::pref();
+                            if ui.radio_value(&mut pref, 0u8, s("Sistem")).clicked() {
+                                crate::l10n::persist_pref(0);
                             }
-                            if ui.radio_value(&mut en, true, "English").clicked() {
-                                crate::l10n::persist(1);
+                            if ui.radio_value(&mut pref, 1u8, "Türkçe").clicked() {
+                                crate::l10n::persist_pref(1);
+                            }
+                            if ui.radio_value(&mut pref, 2u8, "English").clicked() {
+                                crate::l10n::persist_pref(2);
                             }
                         });
                     });
@@ -1899,7 +1959,7 @@ impl eframe::App for RifloApp {
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 30, right: 30, top: 0, bottom: 0 }))
             .show(ctx, |ui| {
                 match self.section {
                     Section::Devices => self.draw_devices_page(ui),

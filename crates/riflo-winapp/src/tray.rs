@@ -160,7 +160,7 @@ pub fn run(state: Arc<HostState>, device_name: String) -> ! {
                 autostart.set_checked(enabled);
             } else if event.id == lang_tr_id || event.id == lang_en_id {
                 let en = event.id == lang_en_id;
-                crate::l10n::persist(if en { 1 } else { 0 });
+                crate::l10n::persist_pref(if en { 2 } else { 1 });
                 lang_tr.set_checked(!en);
                 lang_en.set_checked(en);
                 // menü metinleri yeni dilde tazelenir
