@@ -254,3 +254,14 @@ MfEsDecode klonu: /tmp/MfEsDecode (yeniden klonlanabilir: github roman380/MfEsDe
   yolu hala client.rs'de (run_window + wndproc) ama connect artik onu kullanmiyor.
 - dogrulama durumu: frame'ler paylasimli modda decode ediliyor, video-gl paint callback
   calisip calismadigi HENUZ dogrulanmadi — PrintWindow ana pencere yakalamasi yapilacak
+
+## devam eden is — host modu uctan uca test (baslanmadi)
+- harness --connect modu: LAN discovery'de ILK buldugu cihaza baglanir + PIN'i
+  /tmp/riflo-app-pin'den okur. Windows host testi icin: (1) Mac harness kapali olmali
+  (discovery yarisi), (2) Windows PIN'i dosya koprusuyle disari aktarmak gerek —
+  pairing arm eden test koprusu lazim (pin_cache HostState'te var, uilog'a yazilabilir)
+- Windows capture/encode pipeline (DXGI+MFT) hic uctan uca test edilmedi — buyuk bilinmez
+- click enjeksiyonu: wclicktask.ps1 + riflo-click gorevi calisiyor ama mouse_event
+  press/release egui'ye ulasmiyor (hover ulasiyor) — SendInput cevirimi denenmedi.
+  MoveWindow (60,40) sabitli, rect yeniden okunuyor. Koordinat bitmap-fiziksel tutarli.
+  NOT: urun bug'i degil, test tooling sorunu — gercek kullanici tiklamasi calisir.
