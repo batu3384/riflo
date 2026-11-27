@@ -617,6 +617,7 @@ impl RifloApp {
     }
 
     fn connect_to(&mut self, peer_id: &str) {
+        uilog(&format!("video: connect_to tetiklendi {peer_id}"));
         let Ok(peer) = peer_id.parse::<PeerId>() else { return };
         let tx = self.events_tx.clone();
         crate::client::connect_detached(peer, tx);
@@ -2176,6 +2177,24 @@ impl eframe::App for RifloApp {
             }
         }
         self.consume_events();
+
+        // TEST KÖPRÜSÜ — uzaktan doğrulama için: dosya varsa bir kez otomatik bağlan.
+        // tıklama enjeksiyonu oturum izolasyonu/DPI yüzünden güvenilmez; finalde kaldırılacak.
+        {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            static TRIED: AtomicBool = AtomicBool::new(false);
+            if !TRIED.swap(true, Ordering::Relaxed) {
+                let path = std::env::var("LOCALAPPDATA")
+                    .map(|d| format!("{d}\\riflo-autoconnect.txt"))
+                    .unwrap_or_default();
+                if let Ok(peer) = std::fs::read_to_string(&path) {
+                    let peer = peer.trim().to_string();
+                    uilog(&format!("video: autoconnect dosyasindan {peer}"));
+                    let _ = std::fs::remove_file(&path);
+                    self.connect_to(&peer);
+                }
+            }
+        }
 
         // tray'den "Pencereyi aç"
         if SHOW_WINDOW.swap(false, std::sync::atomic::Ordering::Relaxed) {

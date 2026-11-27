@@ -190,7 +190,14 @@ async fn discover_host(timeout_secs: u64) -> Result<DiscoveredPeer, String> {
 async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
     let (endpoint, _identity, _trusted, _pairing) = crate::identity::client_endpoint().await?;
     let discovered = match peer {
-        Some(peer) => DiscoveredPeer::remote(peer),
+        Some(peer) => {
+            // LAN adresleriyle doğrudan vur — relay/discovery yarışı yerel ağda
+            // hem yavaş hem güvenilmez (bazı denemelerde bağlantı hiç kurulamıyordu)
+            match discover_peer_lan(peer, 4).await {
+                Some(lan) => lan,
+                None => DiscoveredPeer::remote(peer),
+            }
+        }
         None => discover_host(8).await?,
     };
     let connection = endpoint
@@ -206,16 +213,8 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
     let (frame_tx, frame_rx) = std_mpsc::sync_channel::<Decoded>(1);
     let frame_tx = Mutex::new(frame_tx);
     let frame_cb: riflo_net::FrameCallback = {
-        let mut decoder = match MftDecoder::new() {
-            Ok(d) => {
-                crate::app::uilog("video: MftDecoder olustu");
-                Some(SendDecoder(d))
-            }
-            Err(err) => {
-                crate::app::uilog(&format!("video: MftDecoder HATA: {err}"));
-                None
-            }
-        };
+        // decoder ilk karede tembel kurulur — frame size attribute zorunlu
+        let mut decoder: Option<SendDecoder> = None;
         // akış codec'i host caps seçimine bağlı — Mac host H264'e düşebilir;
         // decoder her zaman HEVC varsayarsa bitstream çözülemez (ekran donar)
         let mut active_wire_codec = 1u8;
@@ -233,10 +232,25 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
                 Codec::H264 => 3u8,
                 _ => active_wire_codec,
             };
-            if wire != active_wire_codec {
+            let need_create = match (&decoder, DecodeCodec::from_wire(wire)) {
+                (None, _) => true,
+                (Some(_), Some(_)) => wire != active_wire_codec,
+                _ => false,
+            };
+            if need_create {
                 if let Some(codec) = DecodeCodec::from_wire(wire) {
-                    decoder = riflo_host_win::MftDecoder::with_codec(codec).ok().map(SendDecoder);
-                    crate::app::uilog(&format!("video: decoder codec degisti wire={wire} olustu={}", decoder.is_some()));
+                    // frame size zorunlu — bitstream'deki gerçek boyut stream-change ile devralınır;
+                    // doğru bilinmeyen başlangıç için yaygın masaüstü çözünürlüğü yeterli
+                    decoder = riflo_host_win::MftDecoder::with_codec_sized(codec, 1920, 1080)
+                        .map_err(|err| {
+                            crate::app::uilog(&format!("video: decoder olusturma HATA: {err}"));
+                            err
+                        })
+                        .ok()
+                        .map(SendDecoder);
+                    if decoder.is_some() {
+                        crate::app::uilog(&format!("video: decoder olustu wire={wire}"));
+                    }
                     active_wire_codec = wire;
                 }
             }
@@ -321,6 +335,25 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
             max_height: 2160,
         })
         .await;
+
+    // keyframe isteği: host encoder akış ortasında katılan istemciye keyframe
+    // üretmez — istek gelmedikçe decoder hiç kare çözemez (macOS aynısını yapar).
+    // ilk kare çözülene dek birkaç kez yinelenebilir; fazladan istek zararsız.
+    tokio::spawn({
+        let session = Arc::clone(&session);
+        async move {
+            for _ in 0..6 {
+                if session
+                    .send_control(riflo_protocol::ControlMessage::RequestKeyframe { stream_id: 0 })
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            }
+        }
+    });
 
     // girdi iletimi: unbounded kanal sıralamasını korur, UI thread hiç beklemez
     let (clip_out_tx, mut clip_out_rx) = tokio_mpsc::unbounded_channel::<ClipboardMessage>();
@@ -551,12 +584,31 @@ unsafe extern "system" fn wndproc(
                     *state.video_size.lock().unwrap() = (frame.width, frame.height);
                     let mut guard = state.renderer.lock().unwrap();
                     if guard.is_none() {
-                        if let Ok(renderer) = D3D11Renderer::new(hwnd, frame.width, frame.height) {
-                            guard.replace(renderer);
+                        match D3D11Renderer::new(hwnd, frame.width, frame.height) {
+                            Ok(renderer) => {
+                                crate::app::uilog(&format!("video: renderer olustu {}x{}", frame.width, frame.height));
+                                guard.replace(renderer);
+                            }
+                            Err(err) => {
+                                static RERR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                                if RERR.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 2 {
+                                    crate::app::uilog(&format!("video: renderer HATA: {err}"));
+                                }
+                            }
                         }
                     }
                     if let Some(renderer) = guard.as_ref() {
-                        let _ = renderer.render_nv12(&frame.nv12, frame.width, frame.height);
+                        if let Err(err) = renderer.render_nv12(&frame.nv12, frame.width, frame.height) {
+                            static PERR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                            if PERR.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 2 {
+                                crate::app::uilog(&format!("video: render_nv12 HATA: {err}"));
+                            }
+                        } else {
+                            static POK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                            if POK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 2 {
+                                crate::app::uilog("video: render_nv12 OK — kare sunuldu");
+                            }
+                        }
                     }
                 }
                 // pano: uzaktan gelenleri uygula, yerel değişimi karşıya gönder
@@ -798,6 +850,7 @@ pub fn connect_detached(peer: PeerId, tx: std_mpsc::Sender<crate::app::UiEvent>)
                 crate::app::uilog("video: run_window dondu — mesaj dongusu bitti");
             }
             Err(err) => {
+                crate::app::uilog(&format!("video: setup HATA: {err}"));
                 let _ = tx.send(crate::app::UiEvent::SessionFailed {
                     peer: peer_str,
                     error: err,

@@ -44,3 +44,5 @@ pub use session::{
 pub use cursor::run_cursor_loop;
 pub use error::{HostError, Result};
 pub use wire::length_prefixed_to_annexb;
+
+pub mod diag;

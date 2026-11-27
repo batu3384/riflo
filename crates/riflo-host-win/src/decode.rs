@@ -6,11 +6,32 @@ use windows::Win32::Media::MediaFoundation::{
     IMFMediaType, IMFSample, IMFTransform, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE,
     MF_VERSION, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video,
     MFStartup, MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG, MFT_OUTPUT_DATA_BUFFER,
-    MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
+    MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_HEVC,
+    MFVideoFormat_NV12,
 };
 
 use crate::wire::length_prefixed_to_annexb;
 use crate::{HostError, Result};
+
+
+/// IMFActivate üzerinden MFT dostu adı — teşhis için.
+fn activate_name(
+    activate: &windows::Win32::Media::MediaFoundation::IMFActivate,
+) -> Option<String> {
+    use windows::Win32::Media::MediaFoundation::MFT_FRIENDLY_NAME_Attribute;
+    unsafe {
+        let len = activate
+            .GetStringLength(&MFT_FRIENDLY_NAME_Attribute)
+            .ok()?;
+        let mut buf = vec![0_u16; len as usize + 1];
+        let mut out_len = 0_u32;
+        activate
+            .GetString(&MFT_FRIENDLY_NAME_Attribute, &mut buf, Some(&mut out_len))
+            .ok()?;
+        buf.truncate(out_len as usize);
+        String::from_utf16(&buf).ok()
+    }
+}
 
 const DECODE_OUTPUT_BUFFER_SIZE: u32 = 16 * 1024 * 1024;
 
@@ -52,6 +73,15 @@ impl MftDecoder {
     }
 
     pub fn with_codec(codec: DecodeCodec) -> Result<Self> {
+        // boyut bilinmeden — store HEVC decoder MF_MT_FRAME_SIZE istedigi icin
+        // buyuk ihtimalle SetOutputType'da patlar; ilk karede with_codec_sized kullanilir
+        Self::with_codec_sized(codec, 0, 0)
+    }
+
+    /// Decoder'ı gerçek çözünürlükle kurar — Microsoft HEVC/H264 decoder MFT'leri
+    /// input/output media type'ta MF_MT_FRAME_SIZE olmadan SetOutputType'ta
+    /// MF_E_ATTRIBUTENOTFOUND döndürüyor.
+    pub fn with_codec_sized(codec: DecodeCodec, width: u32, height: u32) -> Result<Self> {
         unsafe {
             crate::audio::com_init()?;
             MFStartup(MF_VERSION, 0).map_err(|err| HostError::DeviceCreation(err.message()))?;
@@ -86,40 +116,88 @@ impl MftDecoder {
             let activates_slice = std::slice::from_raw_parts_mut(activates, count as usize);
             let mut last_error = String::from("no decoder activation succeeded");
             let mut built = None;
+            let mut tried_names = Vec::new();
             for activate in activates_slice.iter_mut() {
                 let Some(activate) = activate.take() else {
                     continue;
                 };
-                match Self::try_activate(&activate, input_subtype) {
+                let name = activate_name(&activate).unwrap_or_else(|| "?".into());
+                match Self::try_activate(&activate, input_subtype, width, height) {
                     Ok(decoder) => {
                         built = Some(decoder);
                         break;
                     }
-                    Err(err) => last_error = err.to_string(),
+                    Err(err) => {
+                        last_error = err.to_string();
+                        tried_names.push(format!("{name}: {err}"));
+                    }
                 }
             }
+            if built.is_none() && !tried_names.is_empty() {
+                last_error = tried_names.join(" | ");
+            }
             windows::Win32::System::Com::CoTaskMemFree(Some(activates.cast()));
-            let _ = last_error;
-            built.ok_or(HostError::InvalidConfig("decoder activation failed"))
+            match built {
+                Some(decoder) => Ok(decoder),
+                None => Err(HostError::DeviceCreation(format!(
+                    "decoder activation failed: {last_error}"
+                ))),
+            }
         }
     }
 
     unsafe fn try_activate(
         activate: &windows::Win32::Media::MediaFoundation::IMFActivate,
         input_subtype: windows::core::GUID,
+        width: u32,
+        height: u32,
     ) -> Result<Self> {
         unsafe {
             let transform: IMFTransform = activate
                 .ActivateObject()
-                .map_err(|err| HostError::DeviceCreation(err.message()))?;
+                .map_err(|err| HostError::DeviceCreation(format!("ActivateObject: {} ({:#x})", err.message(), err.code().0 as u32)))?;
             let input_type = make_decode_type(input_subtype)?;
+            if width > 0 && height > 0 {
+                let packed = ((width as u64) << 32) | height as u64;
+                input_type
+                    .SetUINT64(&MF_MT_FRAME_SIZE, packed)
+                    .map_err(|err| HostError::DeviceCreation(format!("input frame size: {}", err.message())))?;
+            }
             transform
                 .SetInputType(0, &input_type, 0)
-                .map_err(|err| HostError::DeviceCreation(err.message()))?;
-            let output_type = make_decode_type(MFVideoFormat_NV12)?;
+                .map_err(|err| HostError::DeviceCreation(format!("SetInputType: {} ({:#x})", err.message(), err.code().0 as u32)))?;
+            // output type'ı decoder'ın kendi önerdiği tipten al — kendi frame size
+            // ve interlace özniteliklerini taşır; el yapımı tip ATTRIBUTENOTFOUND'a takılıyor
+            let mut output_type = None;
+            for index in 0..16_u32 {
+                match transform.GetOutputAvailableType(0, index) {
+                    Ok(candidate) => {
+                        if let Ok(subtype) = candidate.GetGUID(&MF_MT_SUBTYPE) {
+                            if subtype == MFVideoFormat_NV12 {
+                                output_type = Some(candidate);
+                                break;
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            let output_type = match output_type {
+                Some(t) => t,
+                None => {
+                    let handmade = make_decode_type(MFVideoFormat_NV12)?;
+                    if width > 0 && height > 0 {
+                        let packed = ((width as u64) << 32) | height as u64;
+                        handmade
+                            .SetUINT64(&MF_MT_FRAME_SIZE, packed)
+                            .map_err(|err| HostError::DeviceCreation(format!("output frame size: {}", err.message())))?;
+                    }
+                    handmade
+                }
+            };
             transform
                 .SetOutputType(0, &output_type, 0)
-                .map_err(|err| HostError::DeviceCreation(err.message()))?;
+                .map_err(|err| HostError::DeviceCreation(format!("SetOutputType: {} ({:#x})", err.message(), err.code().0 as u32)))?;
             let output_sample =
                 MFCreateSample().map_err(|err| HostError::DeviceCreation(err.message()))?;
             let buffer = MFCreateMemoryBuffer(DECODE_OUTPUT_BUFFER_SIZE)
@@ -178,6 +256,29 @@ impl MftDecoder {
         }
     }
 
+
+    /// Stream change sonrası output type'ı decoder'ın önerdiği NV12 tipiyle yeniler.
+    fn refresh_output_type(&self) -> Result<()> {
+        unsafe {
+            for index in 0..16_u32 {
+                match self.transform.GetOutputAvailableType(0, index) {
+                    Ok(candidate) => {
+                        if let Ok(subtype) = candidate.GetGUID(&MF_MT_SUBTYPE) {
+                            if subtype == MFVideoFormat_NV12 {
+                                return self
+                                    .transform
+                                    .SetOutputType(0, &candidate, 0)
+                                    .map_err(|err| HostError::DeviceCreation(format!("refresh output: {}", err.message())));
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            Err(HostError::InvalidConfig("no nv12 output type after stream change"))
+        }
+    }
+
     fn drain_output(&self, timestamp_hns: i64) -> Result<Vec<DecodedFrame>> {
         unsafe {
             let mut frames = Vec::new();
@@ -193,7 +294,23 @@ impl MftDecoder {
                 let returned =
                     std::mem::replace(&mut data[0].pSample, std::mem::ManuallyDrop::new(None));
                 drop(std::mem::ManuallyDrop::into_inner(returned));
-                if result.is_err() {
+                if let Err(err) = result {
+                    // MF_E_TRANSFORM_STREAM_CHANGE (0xC00D36B5): decoder gerçek boyutları
+                    // bitstream'den öğrendi — output type'ı yenile ve drain'e devam et.
+                    // Bu olmazsa boyut uyuşmazlığında decoder hiç kare üretmez.
+                    const MF_E_TRANSFORM_STREAM_CHANGE: i32 = 0xC00D36B5_u32 as i32;
+                    if err.code().0 == MF_E_TRANSFORM_STREAM_CHANGE {
+                        match self.refresh_output_type() {
+                            Ok(()) => {
+                                crate::diag::dlog("decode: stream change — output type yenilendi");
+                                continue;
+                            }
+                            Err(e) => {
+                                crate::diag::dlog(&format!("decode: stream change refresh HATA: {e}"));
+                            }
+                        }
+                    }
+                    crate::diag::dlog(&format!("decode: ProcessOutput cikis {:#x}", err.code().0 as u32));
                     break;
                 }
                 let total_length = self
