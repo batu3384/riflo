@@ -5,10 +5,8 @@ import SwiftUI
 struct MainWindow: View {
     let model: AppModel
     @State private var section: Section = .devices
-    /// Görünen sayfa. Seçim anında değişmez; kısa kararma bitince takılmadan değişir.
+    /// Görünen sayfa. Seçim kapsülü kayar; içerik tek sayfa olarak değişir.
     @State private var page: Section = .devices
-    @State private var pageShown = true
-    @State private var pageToken = 0
     @Environment(\.openWindow) private var openWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var sidebarSelection
@@ -49,8 +47,6 @@ struct MainWindow: View {
             ZStack {
                 AmbientBackground()
                 pageContent
-                    .opacity(pageShown ? 1 : 0.42)
-                    .offset(y: pageShown ? 0 : 8)
             }
             .toolbarBackground(.hidden, for: .windowToolbar)
             .rifloHideScrollLine()
@@ -144,28 +140,10 @@ struct MainWindow: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    /// Seçim kapsülü hemen kayar. Sayfa, tek karede değişir; iki ağır ekran aynı anda çizilmez.
+    /// Seçim kapsülü kayar. İçerik tek karede değişir; iki sayfa aynı anda çizilmez.
     private func reveal(_ next: Section) {
-        let changed = section != next
         section = next
-        guard changed || page != next || !pageShown else { return }
-        guard !reduceMotion else {
-            page = next
-            pageShown = true
-            return
-        }
-        pageToken += 1
-        let token = pageToken
-        let dim = pageShown
-        if dim { withAnimation(.easeOut(duration: 0.08)) { pageShown = false } }
-        Task { @MainActor in
-            if dim { try? await Task.sleep(for: .milliseconds(90)) }
-            guard token == pageToken else { return }
-            page = next
-            try? await Task.sleep(for: .milliseconds(16))
-            guard token == pageToken else { return }
-            withAnimation(.easeOut(duration: 0.22)) { pageShown = true }
-        }
+        page = next
     }
 
     @ViewBuilder private var pageContent: some View {
@@ -202,8 +180,8 @@ private struct WindowChrome: NSViewRepresentable {
     private final class ChromeView: NSView {
         private var silenced = false
 
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
+        override func layout() {
+            super.layout()
             apply()
         }
 
@@ -218,7 +196,7 @@ private struct WindowChrome: NSViewRepresentable {
                 }
             }
             if let content = window.contentView {
-                WindowChrome.hideScrollers(content)
+                WindowChrome.muteScrollers(content)
             }
         }
     }
@@ -232,31 +210,30 @@ private struct WindowChrome: NSViewRepresentable {
         controller.children.forEach(silence)
     }
 
-    /// Sistem “kaydırma çubuklarını her zaman göster” ayarı SwiftUI gizlemesini yok sayıyor.
-    /// Çubuk çizilmez; parmak ve tekerlek kaydırması scroll view'da kalır.
-    private static func hideScrollers(_ view: NSView) {
+    /// Yerleşimden sonra oluşan kaydırma alanlarının çubuğunu kapatır.
+    private static func muteScrollers(_ view: NSView) {
         if let scroll = view as? NSScrollView {
-            if !(scroll.verticalScroller is HiddenScroller) {
-                scroll.verticalScroller = HiddenScroller()
+            var changed = false
+            if scroll.scrollerStyle != .overlay {
+                scroll.scrollerStyle = .overlay
+                changed = true
             }
-            if !(scroll.horizontalScroller is HiddenScroller) {
-                scroll.horizontalScroller = HiddenScroller()
+            if !scroll.autohidesScrollers {
+                scroll.autohidesScrollers = true
+                changed = true
             }
-            var insets = scroll.scrollerInsets
-            if insets.right > -1 || insets.bottom > -1 {
-                insets.right = -32
-                insets.bottom = -32
-                scroll.scrollerInsets = insets
+            if scroll.hasVerticalScroller {
+                scroll.hasVerticalScroller = false
+                changed = true
             }
+            if scroll.hasHorizontalScroller {
+                scroll.hasHorizontalScroller = false
+                changed = true
+            }
+            if changed { scroll.tile() }
         }
-        view.subviews.forEach(hideScrollers)
+        view.subviews.forEach(muteScrollers)
     }
-}
-
-/// Genişliği sıfır, çizimi yok. Kaydırma jesti scroll view'da kalır.
-private final class HiddenScroller: NSScroller {
-    override static func scrollerWidth(for controlSize: NSControl.ControlSize, scrollerStyle: NSScroller.Style) -> CGFloat { 0 }
-    override func draw(_ dirtyRect: NSRect) {}
 }
 
 /// Uzaktan erişim kapalıyken: iPhone'un bu Mac'i bulabilmesi için tek tık.

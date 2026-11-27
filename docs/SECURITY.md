@@ -110,7 +110,7 @@ Oturum açıkken host kullanıcısına kalıcı veya kolay erişilebilir bir ba�
 Uzaktan gelen giriş verisi host için yüksek yetkili kullanıcı eylemidir.
 
 - Input stream yalnızca aktif, yetkili oturumda kabul edilir.
-- Host oturum kilidi değişimlerinde input injection duraklatılır veya oturum kapatılır.
+- Oturum açıkken kilit ekranına girdi HID katmanından gider; uzak kullanıcı parola alanını ve tıklamayı kullanabilir. Kullanıcı henüz giriş yapmamışken (giriş penceresi servisi) girdi yoktur.
 - `Ctrl+Alt+Del` gibi güvenli masaüstü eylemleri yalnızca kullanıcının açıkça başlattığı HUD komutuyla gönderilir.
 - Enjekte edilen input'da makro/kayıt replay özelliği varsayılan olarak kapalıdır.
 - Giriş injection API izinleri eksikse kullanıcıya net hata gösterilir; sessiz fallback yapılmaz.
@@ -191,4 +191,4 @@ Kodda olanlar:
 - dosya adının yol parçalarından arındırılması ve symlink'e yazmayı reddetme,
 - WoL MAC format doğrulaması.
 
-Olmayanlar: Windows servisi, kilit ekranında girdi, 4:4:4 video.
+Olmayanlar: Windows servisi, giriş penceresi servisi. Keskin profilde 4:4:4 yazılım kodlayıcı vardır; kilit ekranı girdisi yalnızca açık kullanıcı oturumunda vardır.

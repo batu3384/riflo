@@ -76,6 +76,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>NSLocalNetworkUsageDescription</key><string>Riflo, aynı ağdaki cihazlarınızı bulmak ve onlarla bağlantı kurmak için yerel ağı kullanır.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Karşı bilgisayarın hoparlöründen konuşmak için mikrofon kullanılır.</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
     <key>NSBonjourServices</key>

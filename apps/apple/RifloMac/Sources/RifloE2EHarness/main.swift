@@ -29,6 +29,7 @@ final class HarnessState: @unchecked Sendable {
     var latencySamples = 0
     var latencyMinMs = Double.greatestFiniteMagnitude
     var latencyMaxMs = 0.0
+    var latencyValues: [Double] = []
     var hostInputEvents: [String] = []
     var hostClipboardText: String?
     var clientClipboardText: String?
@@ -99,6 +100,7 @@ final class DecodeSink: DecodeOutput, @unchecked Sendable {
                 state.latencySamples += 1
                 state.latencyMinMs = min(state.latencyMinMs, latencyMs)
                 state.latencyMaxMs = max(state.latencyMaxMs, latencyMs)
+                if state.latencyValues.count < 4000 { state.latencyValues.append(latencyMs) }
             }
         }
         state.lock.unlock()
@@ -705,10 +707,7 @@ if cursorCount < 1 { failures.append("imleç pozisyonu client'a ulaşmadı") }
 if audioSamples < 960 { failures.append("ses örnekleri client'a ulaşmadı: \(audioSamples)") }
 
 state.lock.lock()
-let samples = state.latencySamples
-let avgMs = samples > 0 ? state.latencySumMs / Double(samples) : -1
-let minMs = samples > 0 ? state.latencyMinMs : -1
-let maxMs = samples > 0 ? state.latencyMaxMs : -1
+let summary = LatencySummary.make(state.latencyValues)
 state.lock.unlock()
 // --soak N: assertion öncesi N saniye akış sürdürülür; RSS+decode trendi
 // bellek/pool sızıntısı kanıtı için 10s aralıklarla raporlanır.
@@ -753,8 +752,8 @@ if let soakIdx = CommandLine.arguments.firstIndex(of: "--soak"),
 }
 
 print("e2e-harness: frame-callback=\(callbacks) keyframe+paramset=\(keyframes) decoded=\(decoded) dims=\(dims.0)x\(dims.1)")
-if samples > 0 {
-    print(String(format: "e2e-harness: capture→decode latency avg=%.1fms min=%.1fms max=%.1fms (%d örnek)", avgMs, minMs, maxMs, samples))
+if let summary {
+    print(String(format: "e2e-harness: capture→decode latency avg=%.1fms median=%.1fms min=%.1fms max=%.1fms (%d örnek)", summary.average, summary.median, summary.minimum, summary.maximum, summary.count))
 }
     
         if callbacks < targetFrames / 2 { failures.append("frame callback sayısı düşük: \(callbacks)") }

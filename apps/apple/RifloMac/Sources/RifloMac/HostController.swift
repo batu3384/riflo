@@ -12,6 +12,14 @@ final class HostController: NSObject, @unchecked Sendable {
     private(set) var peerId = ""
     private var handle: RifloHostHandle?
     private var capture: CaptureEngine?
+    private var extraCapture: CaptureEngine?
+    private var spanning = false
+    private let compositor = DisplayCompositor()
+    private var spanBuffers: [CVPixelBuffer?] = [nil, nil]
+    private var spanPlacements: [SpanPlacement] = []
+    private var spanCanvas = CGSize.zero
+    private var spanPixelFormat: OSType = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+    private var lastSpanEncode = ContinuousClock.now
     private let shield = PrivacyShield()
     private var availableDisplays: [SCDisplay]?
     private var activeDisplayIndex = 0
@@ -19,12 +27,16 @@ final class HostController: NSObject, @unchecked Sendable {
     private var pcmConverter: PcmConverter?
     private var cursorTracker: CursorTracker?
     private let injector = InputInjector()
+    private let remoteSpeaker = AudioPlaybackEngine()
     private var acceptThread: Thread?
     /// P4-22 çoklu oturum: tek capture+encoder pipeline'ı tüm oturumlara yayın yapar.
     /// İlk oturum pipeline'ı kurar (caps'i belirler), sonrakiler aynı akışı paylaşır —
     /// yeni katılan için keyframe zorlanır. Son oturum kapanınca pipeline yıkılır.
     private var sessions: [RifloSession] = []
     private var pipelineStarting = false
+    /// Keskin profil x264 4:4:4 kullanır. Dengeli ve Akıcı donanımda kalır.
+    private var sharpMode = false
+    private var sharpDirty = false
     private var clipboardSync: ClipboardSync?
     private var running = false
     private let lock = NSLock()
@@ -52,6 +64,7 @@ final class HostController: NSObject, @unchecked Sendable {
         thread.qualityOfService = .userInitiated
         acceptThread = thread
         thread.start()
+        watchScreenLock()
     }
 
     /// SECURITY.md §5.2 QR payload: protokol sürümü, endpoint id, tek kullanımlık
@@ -173,9 +186,16 @@ final class HostController: NSObject, @unchecked Sendable {
                     },
                     onFps: { [weak self] fps in
                         guard let capture = self?.capture else { return }
+                        let capped = self?.sharpMode == true ? min(Int(fps), 30) : Int(fps)
                         Task {
-                            await capture.updateFrameRate(fps: Int(fps))
+                            await capture.updateFrameRate(fps: capped)
                         }
+                    },
+                    onQuality: { [weak self] profile in
+                        self?.setSharp(profile == 2)
+                    },
+                    onRemoteAudio: { [weak self] pcm in
+                        self?.playRemoteMicrophone(pcm)
                     },
                     onInput: { [weak self] event in
                         self?.injectInput(event)
@@ -192,14 +212,32 @@ final class HostController: NSObject, @unchecked Sendable {
                 // cursor/pano host seviyesinde kaynaklar: ilk oturumda kurulur,
                 // yayın tüm oturumlara fan-out edilir
                 if isFirst {
+                    DisplayWake.wake()
+                    DisplayWake.holdDisplay()
+                    self.startFrameWatch()
                     let size = self.screenSize()
-                    let tracker = CursorTracker(screenWidth: size.width, screenHeight: size.height) { [weak self] x, y in
+                    let tracker = CursorTracker(screenWidth: size.width, screenHeight: size.height, send: { [weak self] x, y in
                         guard let self else { return }
                         let targets = self.currentSessions()
                         Task.detached {
                             for target in targets { try? target.sendCursorPosition(x: x, y: y) }
                         }
-                    }
+                    }, sendShape: { [weak self] shape in
+                        guard let self else { return }
+                        let targets = self.currentSessions()
+                        Task.detached {
+                            for target in targets {
+                                try? target.sendCursorBitmap(
+                                    hash: shape.hash,
+                                    hotspotX: shape.hotspotX,
+                                    hotspotY: shape.hotspotY,
+                                    width: shape.width,
+                                    height: shape.height,
+                                    rgba: shape.rgba
+                                )
+                            }
+                        }
+                    })
                     self.cursorTracker = tracker
                     tracker.start()
                     let sync = ClipboardSync { [weak self] content in
@@ -219,6 +257,7 @@ final class HostController: NSObject, @unchecked Sendable {
                 } else {
                     // paylaşılan akışa yeni katılan decode'a hemen başlayabilsin
                     encoder?.requestKeyframe()
+                    cursorTracker?.resend()
                 }
                 // Gelen dosya sessizce kabul edilmez: kullanıcı menü çubuğundan onaylar.
                 session.setFileOfferHandler { [weak self, weak session] offer in
@@ -276,13 +315,31 @@ final class HostController: NSObject, @unchecked Sendable {
                 guard let display = content.displays.first else { return }
                 self.availableDisplays = content.displays
                 self.activeDisplayIndex = 0
-                try await self.startCapturePipeline(display: display)
+                if content.displays.count > 1 {
+                    try await self.startSpanPipeline(displays: Array(content.displays.prefix(2)))
+                } else {
+                    try await self.startCapturePipeline(display: display)
+                }
+                if self.sharpDirty || (self.encoder?.isSharp ?? false) != self.sharpMode {
+                    self.sharpDirty = false
+                    self.scheduleReplace(notice: nil)
+                }
                 // oturum varsa monitör listesini gönder
                 for session in self.currentSessions() where content.displays.count > 0 {
                     let list = self.monitorInfoList(content.displays)
                     Task.detached { try? session.sendMonitors(list) }
                 }
             } catch {
+                if self.sharpMode, let display = self.availableDisplays?.first {
+                    self.sharpMode = false
+                    self.encoder?.stop()
+                    self.capture = nil
+                    self.encoder = nil
+                    if (try? await self.startCapturePipeline(display: display)) != nil {
+                        self.tellClients("Keskin görüntü açılamadı. Dengeli görüntüye dönüldü.")
+                        return
+                    }
+                }
                 await MainActor.run { [weak self] in
                     self?.service?.reportError("Ekran yakalanamadı. Sistem Ayarları › Gizlilik › Ekran Kaydı iznini kontrol edin.")
                 }
@@ -341,9 +398,9 @@ final class HostController: NSObject, @unchecked Sendable {
                             self.service?.sessionEnded()
                             return
                         }
+                        DisplayWake.releaseDisplay()
                         Task {
-                            await self.capture?.stop()
-                            self.capture = nil
+                            await self.stopCapturePair()
                             self.encoder?.stop()
                             self.encoder = nil
                         }
@@ -382,7 +439,8 @@ final class HostController: NSObject, @unchecked Sendable {
         let fpsCap = peer.map { Int(min($0.maxFps, 120)) } ?? 60
         // tavan 120: kalite profili çalışma zamanında fps'i kısar (Dengeli=60);
         // Akıcı profilde ProMotion/144Hz istemciler tam akışkanlık alır
-        let targetFps = min(120, max(24, fpsCap))
+        let useSharp = sharpMode
+        let targetFps = useSharp ? min(30, min(120, max(24, fpsCap))) : min(120, max(24, fpsCap))
         // en-boy oranını koruyarak client tavanına küçült
         var encWidth = display.width
         var encHeight = display.height
@@ -400,29 +458,145 @@ final class HostController: NSObject, @unchecked Sendable {
             width: encWidth,
             height: encHeight,
             fps: targetFps,
-            captureAudio: true
+            captureAudio: true,
+            pixelFormat: useSharp ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         )
         let capture = CaptureEngine()
+        capture.onDisplayStalled = { DisplayWake.wake() }
         let encoder = EncodeEngine()
         encoder.output = self
+        encoder.onSharpOverloaded = { [weak self] in
+            self?.leaveSharpBecauseOfLoad()
+        }
         // codec seçimi: client HEVC decode ilan ettiyse HEVC (daha iyi sıkıştırma),
         // yoksa H264 fallback. caps henüz gelmediyse HEVC varsay — caps control mesajı
         // bağlantının ilk mesajlarından; H264-only client'ta ilk keyframe sonrası restart gerekir
         // shortcut: caps geç gelirse codec değişimi yapılmıyor, monitör değişiminde yeniden seçilir
-        let codec = self.negotiatedCodec()
-        try encoder.start(configuration: EncodeConfiguration(
-            width: encWidth,
-            height: encHeight,
-            bitrate: 12_000_000,
-            expectedFrameRate: targetFps,
-            codec: codec
-        ))
+        if useSharp {
+            try encoder.startSharp(width: encWidth, height: encHeight, fps: targetFps, bitrate: 12_000_000)
+        } else {
+            try encoder.start(configuration: EncodeConfiguration(
+                width: encWidth,
+                height: encHeight,
+                bitrate: 12_000_000,
+                expectedFrameRate: targetFps,
+                codec: negotiatedCodec()
+            ))
+        }
         capture.output = self
         capture.audioOutput = self
         try await capture.start(display: display, configuration: configuration)
         injector.setTargetDisplay(display.displayID)
+        spanning = false
         self.capture = capture
         self.encoder = encoder
+        noteFrame()
+    }
+
+    /// İki ekranı tek karede yan yana yollar. Tek kodlayıcı kalır; tıklama yarıya göre ekrana gider.
+    private func startSpanPipeline(displays: [SCDisplay]) async throws {
+        guard displays.count >= 2 else {
+            if let display = displays.first { try await startCapturePipeline(display: display) }
+            return
+        }
+        var capsWaited = 0
+        while currentSessions().first?.peerCapabilities() == nil && capsWaited < 20 {
+            try? await Task.sleep(for: .milliseconds(25))
+            capsWaited += 1
+        }
+        let peer = currentSessions().first?.peerCapabilities()
+        let fpsCap = peer.map { Int(min($0.maxFps, 120)) } ?? 60
+        let useSharp = sharpMode
+        let targetFps = useSharp ? min(30, min(120, max(24, fpsCap))) : min(120, max(24, fpsCap))
+        var canvasW = max(displays[0].width, displays[1].width)
+        var canvasH = max(displays[0].height, displays[1].height)
+        if let peer, peer.maxWidth > 0, peer.maxHeight > 0 {
+            let scale = min(Double(peer.maxWidth) / Double(canvasW), Double(peer.maxHeight) / Double(canvasH), 1)
+            canvasW = max(4, Int(Double(canvasW) * scale) & ~1)
+            canvasH = max(4, Int(Double(canvasH) * scale) & ~1)
+        }
+        let half = max(2, (canvasW / 2) & ~1)
+        let format: OSType = useSharp ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        func fitted(_ display: SCDisplay) -> (Int, Int) {
+            let scale = min(Double(half) / Double(display.width), Double(canvasH) / Double(display.height))
+            return (max(2, Int(Double(display.width) * scale) & ~1), max(2, Int(Double(display.height) * scale) & ~1))
+        }
+        let leftSize = fitted(displays[0])
+        let rightSize = fitted(displays[1])
+        let encoder = EncodeEngine()
+        encoder.output = self
+        encoder.onSharpOverloaded = { [weak self] in self?.leaveSharpBecauseOfLoad() }
+        if useSharp {
+            try encoder.startSharp(width: canvasW, height: canvasH, fps: targetFps, bitrate: 12_000_000)
+        } else {
+            try encoder.start(configuration: EncodeConfiguration(
+                width: canvasW, height: canvasH, bitrate: 12_000_000,
+                expectedFrameRate: targetFps, codec: negotiatedCodec()
+            ))
+        }
+        let left = CaptureEngine()
+        let right = CaptureEngine()
+        let leftSink = SpanInput(index: 0, owner: self)
+        let rightSink = SpanInput(index: 1, owner: self)
+        left.output = leftSink
+        right.output = rightSink
+        left.audioOutput = self
+        left.onDisplayStalled = { DisplayWake.wake() }
+        right.onDisplayStalled = { DisplayWake.wake() }
+        spanSinks = [leftSink, rightSink]
+        try await left.start(display: displays[0], configuration: CaptureConfiguration(
+            width: leftSize.0, height: leftSize.1, fps: targetFps, captureAudio: true, pixelFormat: format
+        ))
+        try await right.start(display: displays[1], configuration: CaptureConfiguration(
+            width: rightSize.0, height: rightSize.1, fps: targetFps, pixelFormat: format
+        ))
+        spanCanvas = CGSize(width: canvasW, height: canvasH)
+        spanPixelFormat = format
+        spanBuffers = [nil, nil]
+        spanPlacements = [
+            SpanPlacement(display: CGDisplayBounds(displays[0].displayID), content: CGRect(x: 0, y: 0, width: 0.5, height: 1)),
+            SpanPlacement(display: CGDisplayBounds(displays[1].displayID), content: CGRect(x: 0.5, y: 0, width: 0.5, height: 1))
+        ]
+        injector.setSpan(spanPlacements)
+        spanning = true
+        capture = left
+        extraCapture = right
+        self.encoder = encoder
+        noteFrame()
+    }
+
+    fileprivate func spanFrame(_ index: Int, _ frame: CapturedFrame) {
+        guard spanning, index >= 0, index < 2 else { return }
+        spanBuffers[index] = frame.pixelBuffer
+        guard let left = spanBuffers[0], let right = spanBuffers[1] else { return }
+        let now = ContinuousClock.now
+        if lastSpanEncode.duration(to: now) < .milliseconds(30) { return }
+        lastSpanEncode = now
+        guard let composited = compositor.composite(
+            left: left, right: right,
+            width: Int(spanCanvas.width), height: Int(spanCanvas.height),
+            pixelFormat: spanPixelFormat
+        ), composited.placements.count == spanPlacements.count else { return }
+        var changed = false
+        for index in composited.placements.indices where composited.placements[index] != spanPlacements[index].content {
+            spanPlacements[index].content = composited.placements[index]
+            changed = true
+        }
+        if changed { injector.setSpan(spanPlacements) }
+        noteFrame()
+        encoder?.encode(frame: CapturedFrame(pixelBuffer: composited.buffer, presentationTimeNs: frame.presentationTimeNs))
+    }
+
+    private var spanSinks: [SpanInput] = []
+
+    private func stopCapturePair() async {
+        let primary = capture
+        let extra = extraCapture
+        capture = nil
+        extraCapture = nil
+        spanning = false
+        await primary?.stop()
+        await extra?.stop()
     }
 
     /// Peer capabilities'e göre codec seçimi — caps bitleri riflo-protocol ile aynı:
@@ -445,22 +619,195 @@ final class HostController: NSObject, @unchecked Sendable {
 
     private func applyPrivacyShield() {
         Task { @MainActor in
+            if DisplayWake.screenIsLocked {
+                self.shield.hide()
+                await self.capture?.updateExclusions([])
+                return
+            }
             guard Preferences.shared.privacyBlanking else { return }
             let box = WindowBox(windows: await self.shield.show())
             await self.capture?.updateExclusions(box.windows)
         }
     }
 
+    private var lockObservers: [NSObjectProtocol] = []
+    private var frameWatch: Task<Void, Never>?
+    private var lastFrameAt = ContinuousClock.now
+    private var stallCount = 0
+    private var recoveringCapture = false
+
+    private func watchScreenLock() {
+        let center = DistributedNotificationCenter.default()
+        lockObservers = ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"].map { name in
+            center.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] note in
+                self?.screenLockChanged(locked: note.name.rawValue == "com.apple.screenIsLocked")
+            }
+        }
+    }
+
+    private func screenLockChanged(locked: Bool) {
+        DisplayWake.wake()
+        if locked {
+            Task { @MainActor in
+                self.shield.hide()
+                await self.capture?.updateExclusions([])
+            }
+        } else {
+            applyPrivacyShield()
+        }
+    }
+
+    private func noteFrame() {
+        lock.lock()
+        lastFrameAt = .now
+        stallCount = 0
+        lock.unlock()
+    }
+
+    private func startFrameWatch() {
+        frameWatch?.cancel()
+        noteFrame()
+        frameWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, !self.currentSessions().isEmpty, self.capture != nil else { continue }
+                if self.noteStall() {
+                    await self.recoverCapture()
+                }
+            }
+        }
+    }
+
+    /// Kare 1,5 sn kesildiyse ekranı uyandırır. Üç kesinti üst üste gelirse yakalamayı kur.
+    private func noteStall() -> Bool {
+        lock.lock()
+        let age = lastFrameAt.duration(to: .now)
+        guard age > .milliseconds(1500) else {
+            lock.unlock()
+            return false
+        }
+        stallCount += 1
+        let recover = stallCount >= 3
+        if recover { stallCount = 0 }
+        lock.unlock()
+        DisplayWake.wake()
+        return recover
+    }
+
+    /// Uyandırma yetmezse yakalama akışını yeniden kurar. Kodlayıcı aynı kalır.
+    private func recoverCapture() async {
+        guard !replacingPipeline, !recoveringCapture else { return }
+        recoveringCapture = true
+        await capture?.resume()
+        recoveringCapture = false
+        noteFrame()
+        applyPrivacyShield()
+        encoder?.requestKeyframe()
+        if replaceAgain {
+            scheduleReplace(notice: nil)
+        }
+    }
+
+    private var replacingPipeline = false
+    private var replaceAgain = false
+    private var pendingNotice: String?
+
+    /// 0 akıcı, 1 dengeli, 2 keskin. Yalnızca keskin yazılım kodlayıcıya geçer.
+    private func setSharp(_ enabled: Bool) {
+        guard enabled != sharpMode else { return }
+        sharpMode = enabled
+        guard capture != nil else {
+            sharpDirty = true
+            return
+        }
+        scheduleReplace(notice: nil)
+    }
+
+    private func leaveSharpBecauseOfLoad() {
+        guard sharpMode else { return }
+        sharpMode = false
+        scheduleReplace(notice: "Keskin mod işlemciyi aştı. Dengeli görüntüye dönüldü.")
+    }
+
+    private func scheduleReplace(notice: String?) {
+        if let notice { pendingNotice = notice }
+        if replacingPipeline || recoveringCapture {
+            replaceAgain = true
+            return
+        }
+        replacingPipeline = true
+        Task { [weak self] in
+            guard let self else { return }
+            guard let displays = self.availableDisplays, self.activeDisplayIndex < displays.count else {
+                self.replacingPipeline = false
+                return
+            }
+            let text = self.pendingNotice
+            self.pendingNotice = nil
+            await self.replacePipeline(display: displays[self.activeDisplayIndex], notice: text)
+            self.replacingPipeline = false
+            if self.replaceAgain || (self.encoder?.isSharp ?? false) != self.sharpMode {
+                self.replaceAgain = false
+                self.scheduleReplace(notice: nil)
+            }
+        }
+    }
+
+    private func replacePipeline(display: SCDisplay, notice: String?) async {
+        let wasSpanning = spanning
+        await stopCapturePair()
+        encoder?.stop()
+        encoder = nil
+        do {
+            if wasSpanning, let displays = availableDisplays, displays.count > 1 {
+                try await startSpanPipeline(displays: Array(displays.prefix(2)))
+            } else {
+                try await startCapturePipeline(display: display)
+            }
+            encoder?.requestKeyframe()
+            applyPrivacyShield()
+            if let notice {
+                tellClients(notice)
+            }
+        } catch {
+            if sharpMode {
+                sharpMode = false
+                encoder?.stop()
+                capture = nil
+                encoder = nil
+                if (try? await startCapturePipeline(display: display)) != nil {
+                    tellClients("Keskin görüntü açılamadı. Dengeli görüntüye dönüldü.")
+                }
+            }
+        }
+    }
+
+    private func tellClients(_ text: String) {
+        for session in currentSessions() {
+            try? session.sendChat(text)
+        }
+    }
+
     /// Client monitör seçtiğinde yakalama hattını yeni display'e taşır.
     private func switchDisplay(index: Int) {
+        if index == 255 {
+            Task { [weak self] in
+                guard let self, let displays = self.availableDisplays, displays.count > 1 else { return }
+                await self.stopCapturePair()
+                self.encoder?.stop()
+                self.encoder = nil
+                try? await self.startSpanPipeline(displays: Array(displays.prefix(2)))
+                self.encoder?.requestKeyframe()
+                self.applyPrivacyShield()
+            }
+            return
+        }
         Task { [weak self] in
             guard let self, let displays = self.availableDisplays, index < displays.count, index != self.activeDisplayIndex else { return }
             let display = displays[index]
             self.activeDisplayIndex = index
-            if let oldCapture = self.capture {
-                try? await oldCapture.stop()
-            }
-            self.capture = nil
+            await self.stopCapturePair()
+            self.encoder?.stop()
             self.encoder = nil
             do {
                 try await self.startCapturePipeline(display: display)
@@ -473,6 +820,11 @@ final class HostController: NSObject, @unchecked Sendable {
                 }
             }
         }
+    }
+
+    private func playRemoteMicrophone(_ pcm: [Int16]) {
+        remoteSpeaker.start()
+        remoteSpeaker.enqueuePcm(pcm)
     }
 
     private func injectInput(_ event: InputEvent) {
@@ -501,6 +853,12 @@ final class HostController: NSObject, @unchecked Sendable {
 
     func stop() {
         running = false
+        frameWatch?.cancel()
+        frameWatch = nil
+        let center = DistributedNotificationCenter.default()
+        lockObservers.forEach { center.removeObserver($0) }
+        lockObservers = []
+        DisplayWake.releaseDisplay()
         cursorTracker?.stop()
         cursorTracker = nil
         clipboardSync?.stop()
@@ -508,9 +866,12 @@ final class HostController: NSObject, @unchecked Sendable {
         for session in sessions { session.close() }
         sessions = []
         let capture = self.capture
+        let extra = self.extraCapture
         self.capture = nil
+        self.extraCapture = nil
         Task {
             await capture?.stop()
+            await extra?.stop()
         }
         encoder?.stop()
         encoder = nil
@@ -518,8 +879,22 @@ final class HostController: NSObject, @unchecked Sendable {
     }
 }
 
+private final class SpanInput: CaptureOutput, @unchecked Sendable {
+    let index: Int
+    weak var owner: HostController?
+    init(index: Int, owner: HostController) {
+        self.index = index
+        self.owner = owner
+    }
+    func captureEngine(_ engine: CaptureEngine, didCapture frame: CapturedFrame) {
+        owner?.spanFrame(index, frame)
+    }
+    func captureEngine(_ engine: CaptureEngine, didFail error: MediaError) {}
+}
+
 extension HostController: CaptureOutput {
     func captureEngine(_ engine: CaptureEngine, didCapture frame: CapturedFrame) {
+        noteFrame()
         encoder?.encode(frame: frame)
     }
 

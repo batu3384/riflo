@@ -32,7 +32,13 @@ final class PrivacyShield {
             window.orderFrontRegardless()
             windows.append(window)
         }
-        return await scWindowsForShield()
+        let matched = await scWindowsForShield()
+        if matched.count != windows.count {
+            // Eşlenmeyen kalkan yakalanır ve istemci siyah görür. Karartmayı kapat.
+            hide()
+            return []
+        }
+        return matched
     }
 
     func hide() {
