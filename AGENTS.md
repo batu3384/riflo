@@ -243,133 +243,46 @@ GetOutputAvailableType gerçek boyutlu tip verir, onu set et. Dummy frame size'a
 girme. Gerekirse SPS'ten gerçek boyutu parse et (HEVC SPS parsing) ve input type'ı onunla kur.
 Ayrıca stream-change refresh döngüsüne max-iterasyon koruması koy (sonsuz loop engelle).
 
-SONRAKİ ADIM: frame_cb giriş/çıkış timestamp logu ekip hangi karede bloklandığını gör;
-crates/riflo-net/src/dispatch.rs media pipeline backpressure davranışını incele;
-video_rx recv kullanımına bak; harness encoder çıktısının gerçekten akıp akmadığını
-macOS istemcisiyle karşılaştır.
+## Windows host+client — ÇÖZÜLDÜ (2026-11-28, commit 882644c sonrası)
 
-TEST ALTYAPISI (PC: 192.168.1.146, ssh -i ~/.ssh/riflo-pc-test batuhan@):
-- autoconnect köprüsü: %LOCALAPPDATA%\riflo-autoconnect.txt'e peer id yaz → app bir kez
-  bağlanır ve dosyayı siler (tıklama enjeksiyonuna gerek kalmaz — FİNALDE KALDIR)
-- log: %LOCALAPPDATA%\riflo-ui.log — uilog() + riflo_host_win::diag::dlog() buraya yazar
-- zamanlanmış görevler: riflo-launch (başlat), riflo-click (tıkla, clickcoords.txt),
-  riflo-cap2 (ana pencere PrintWindow), riflo-vidcap (video penceresi yakalama),
-  riflo-shot (masaüstü) — interaktif oturumda çalışırlar, konsol pencereleri ekranı
-  örtebilir (PrintWindow etkilenmez)
-- harness peer: 688b41bf58f2b02aaa0d09fb31ec144a2b4c32038d6ad2df00b890bc75cba4b2
-  (RIFLO_IDENTITY_MEMORY=1 — restart edilirse peer id DEĞİŞİR, yeniden pair gerekir)
-- koordinatlar LOGICAL — DPI zinciri kendi içinde tutarlı (fiziksele çevirme!)
+Uçtan uca kanıtlı çalışanlar (Windows PC 192.168.1.146 ↔ macOS harness):
+- video: H264+HEVC decode, egui glow renderer (native pencere yok), tam-ekran oturum
+- input: mouse move/button uçtan uca (harness /tmp/riflo-host-input.log kanıtlı);
+  klavye aynı input_tx kanalından (kod zinciri tam, gerçek-klavye testi kullanıcıda)
+- clipboard: metin PC→harness kanıtlı (clipboard:text logu)
+- TR/EN canlı geçiş: language.txt değişince bir sonraki frame'de geçerli; tablo tam
+- pairing/accept/connect: Windows host modu dahil uçtan uca (CONNECT PASS + frame akışı)
 
-FİNAL ÖNCESİ TEMİZLİK LİSTESİ:
-- riflo-autoconnect.txt köprüsünü kaldır/gate'le
-- PIN dosyası autofill köprüsü (varsa) kaldır
-- decode/heartbeat teşhis loglarını azalt (uilog/dlog sarmalayıcıları)
-- draw_pairing_sheet status.contains("tamam") — dil bağımlı bug, state bazlı yapılmalı
+Test köprüleri KALDIRILDI (artık yok): riflo-autoconnect.txt, riflo-autopair,
+hostconn-test PIN köprüsü, keyframe dump, heartbeat spam, frame_cb periyodik loglar.
+Doğrulama artık GERÇEK akışla: Bu PC sayfasından PIN göster → karşı cihazda pair →
+kart tıkla → bağlan. uilog() ürün teşhis kanalı olarak kalıyor (%LOCALAPPDATA%\riflo-ui.log).
 
-## MFT decode — KIRILMA NOKTASI state'i (2026-12-01 gece, commitleyincedek commit YOK — working tree'de)
+TEST ALTYAPISI (korunan):
+- deploy: ssh -i ~/.ssh/riflo-pc-test batuhan@192.168.1.146 — taskkill /F /IM riflo.exe,
+  scp exe, winstart.ps1 (scheduled task, interaktif oturum). capture: wincap.ps1 →
+  Downloads\desk.png. .ps1 dosya pattern'i şart (inline quoting bozuluyor)
+- cross build: cargo xwin build --release -p riflo-winapp --target x86_64-pc-windows-msvc (~40sn)
+- harness: .build/debug/RifloE2EHarness --advertise (RIFLO_IDENTITY_MEMORY=1 ile kimlik
+  restart'ta değişir — peer id harness çıktısından okunur)
+- firewall: allow kuralları eklendi (in+out). Zombie "Windows Güvenliği" dialogu çıkarsa
+  kullanıcı tek kez tıklar — release'te kod imzalama çözer
 
-**ÇÖZÜLEN ANA BUG**: `MF_E_TRANSFORM_STREAM_CHANGE = 0xC00D6D61` — kod yanlış sabit
-0xC00D36B5'i kontrol ediyordu, stream change hiç yakalanamıyordu. windows crate'ten
-constant import edilmeli, hardcode YASAK.
+## Kalan işler (2026-11-28, test köprüleri temizliği sonrası)
 
-**kanıtlı çalışan kalıp (mfttest test.h264 — output len=1720320 kareler çıktı!)**:
-1. CoCreateInstance(CLSID_MSH264DecoderMFT) direct — enum değil
-2. input type: SADECE major+subtype (MFVideoFormat_H264_ES) — frame size/rate YOK
-3. output type: GetOutputAvailableType(0,0) direkt
-4. sample: SetSampleTime + SetSampleDuration(1) ZORUNLU
-5. ilk output sample BUFFERSIZ — stream change'de MF_MT_SAMPLE_SIZE oku, exact-size buffer tak
-6. stream change'de output type'ı yeniden GetOutputAvailableType'dan kur
-7. tek dev blob halinde besleme çalıştı; AU-AU besleme production'da HENÜZ output vermedi
+Çözülen büyük işler (detay tarihçesi silindi — hepsi doğrulanmış durumda):
+- MFT decode pipeline (H264+HEVC), DXGI acquire, NV12 convert, encoder buffer boyutları
+- egui video integration, glow renderer, input/clipboard zincirleri
 
-**production durumu (riflo.exe harness H264 stream'i)**:
-- direct clsid aktivasyonu çalışıyor, stream change 1 kez yakalanıyor
-- NEED_MORE_INPUT sonsuz — output hiç yok
-- bitstream KANITLI sağlam: keyframe hex analizi length-prefixed SPS(0x27 type7)+PPS(0x28 type8)+IDR(0x25 type5) içeriyor; conversion (wire.rs) doğru
-- timestamp capture_ts_ns/100 hns'ye çevrildi (önceden nanosaniye direkt geçiyordu)
-- kalan fark adayları: AU-AU vs blob besleme, duration/timestamp etkileşimi
+KALAN — öncelik sıralı:
+1. Oturum kontrolleri sheet gerçek akış doğrulaması (kalite/monitör/chat/dosyalar —
+   kod zincirleri tam ama sheet'in kendisi hiç görsel test edilmedi; tıklama enjeksiyonu
+   güvenilmez, kullanıcı testi veya uilog doğrulaması gerekir)
+2. Klavye input gerçek-klavye doğrulaması (kanal mouse ile aynı, payload farklı)
+3. UI polish devam: capture karşılaştırma zinciri kurulu (wincap.ps1 → desk.png).
+   Bilinenler: firewall zombie dialogu capture'ları kirletebilir (kullanıcı 1 tık),
+   offline kartlar dimmed. macOS referansı: /tmp/macref.png yeniden çekilmeli
+4. P3-16 kalan: installer + kod imzalama (firewall/SmartScreen dialoglarını bitirir)
+5. Chat host tarafı: Windows host'ta chat mesajı alındığında bildirim yok (macOS'ta
+   menü çubuğu paneli var) — tray balonu eklenebilir
 
-**harness bilgisi**: restart'ta kimlik DEĞİŞİYOR (memory identity) — peer id'yi harness.log'dan
-yeniden oku. autopair köprüsü: riflo-autoconnect.txt içine "peerid|pin" yazılırsa önce pair eder.
-h264 modu: `--codec h264` artık advertiseOnlyMain'de de çalışıyor (önceden hardcoded .hevc idi — düzeltildi).
-kalıcı kimlik için RIFLO_IDENTITY_MEMORY=1 KALDIRILMALI ama henüz test edilmedi.
-
-**test altyapısı**: mfttest.exe hızlı iterate için ideal (build ~1dk). PC'de test dosyaları:
-test.h264 (kanıtlı, MfEsDecode repo'sundan), ref2-h264.bin, kf-raw.bin (hevc keyframe).
-MfEsDecode klonu: /tmp/MfEsDecode (yeniden klonlanabilir: github roman380/MfEsDecode)
-
-**context'te kaybolmaması gereken sonraki adımlar**:
-1. mfttest'e h264lib modu: lib MftDecoder::with_codec_sized + AU-AU length-prefixed besleme
-   (ref2-h264.bin'i python ile length-prefixed AU'lara çevir) — production yolunu izole repro
-2. output gelirse: sorun production entegrasyonda (threading/timing); gelmezse decode.rs'de iterate
-3. çalışınca: renderer creation + PrintWindow ile görsel doğrulama + commit
-4. HEVC store decoder ayrı mesele — output type validasyonu frame size istiyor ama kabul etmiyor;
-   H264 çalışınca aynı pattern'i HEVC'ye uygula
-
-## KIRILMA — VIDEO DECODE ÇALIŞIYOR (2026-12-01 gece geç)
-- **production'da ilk frame decode edildi**: "decode ok — 1 frame cikti" harness H264 stream'iyle
-- lib pipeline AU-AU modunda kanıtlı: mfttest test-au-stream.bin h264lib → "AU0: OUTPUT 1280x896"
-- **x264/ffmpeg stream'leri MS decoder ile uyumsuz** — test için kullanma, yanıltıcı; harness
-  VideoToolbox stream'i ve test.h264 (MfEsDecode) güvenilir
-- kritik fix'ler: CoInitializeEx lib'de (yoksa direct CLSID sessizce patlıyor), MFT_MESSAGE_COMMAND_DRAIN
-  her ProcessInput sonrası, capture_ts_ns/100 hns dönüşümü, SetSampleDuration(1)
-- KALAN: renderer creation/render_nv12 doğrulanmadı — loglarda renderer satırı yok, neden bakılmalı;
-  sonra PrintWindow ile görsel doğrulama + HEVC + commit + test köprülerinin temizliği
-
-## egui video integration (2026-12-02, commit YOK — working tree)
-- video egui'ye tasindi: connect_shared() client.rs'de — run_window YERINE frame forwarder
-  thread (decoder ciktisini SharedFrameSlot'a yazar), UiEvent::SessionStarted genisletildi
-  (frame_slot + input_tx). connect_detached KALDIRILDI.
-- crates/riflo-winapp/src/video_gl.rs: Nv12Renderer — egui PaintCallback + glow GL,
-  BT.709 full-range shader, Y+UV texture, fit_rect letterbox. Derleniyor (macOS check dahil).
-- app.rs: draw_session_view (video tam alan + overlay toolbar: kapat, kontroller, peer id,
-  Escape cikis) + forward_video_input (egui mouse/scroll → InputMessage normalize 0-65535).
-  session_view: Option<String> alani; SessionStarted'da otomatik aciliyor.
-- KLAVYE input henuz egui'den iletilmiyor — yalnizca mouse/scroll. Win32 native pencere
-  yolu hala client.rs'de (run_window + wndproc) ama connect artik onu kullanmiyor.
-- dogrulama durumu: frame'ler paylasimli modda decode ediliyor, video-gl paint callback
-  calisip calismadigi HENUZ dogrulanmadi — PrintWindow ana pencere yakalamasi yapilacak
-
-## devam eden is — host modu uctan uca test (baslanmadi)
-- harness --connect modu: LAN discovery'de ILK buldugu cihaza baglanir + PIN'i
-  /tmp/riflo-app-pin'den okur. Windows host testi icin: (1) Mac harness kapali olmali
-  (discovery yarisi), (2) Windows PIN'i dosya koprusuyle disari aktarmak gerek —
-  pairing arm eden test koprusu lazim (pin_cache HostState'te var, uilog'a yazilabilir)
-- Windows capture/encode pipeline (DXGI+MFT) hic uctan uca test edilmedi — buyuk bilinmez
-- click enjeksiyonu: wclicktask.ps1 + riflo-click gorevi calisiyor ama mouse_event
-  press/release egui'ye ulasmiyor (hover ulasiyor) — SendInput cevirimi denenmedi.
-  MoveWindow (60,40) sabitli, rect yeniden okunuyor. Koordinat bitmap-fiziksel tutarli.
-  NOT: urun bug'i degil, test tooling sorunu — gercek kullanici tiklamasi calisir.
-
-## host testi ara durum (2026-12-02 gece)
-- harness --connect ile Windows host testi: pair OK + CONNECT PASS kanitli —
-  pairing/accept/session zinciri canli. AMA frames=0 — video capture/encode uretmiyor.
-- Teshis loglari eklendi: host.rs spawn_session/media kayit (uilog), session.rs
-  capture kuruldu/encoder kuruldu/encode+send sayaci (hostlog -> riflo-ui.log).
-  Build+deploy+test sirasinda — connectMain 70sn timeout ile calistirilacak.
-- KRITIK: Mac advertise harness'i OLDURULDU (pid 67542 kill). Host testi bitince
-  geri baslat: cd apps/apple/RifloMac && RIFLO_IDENTITY_MEMORY=1 ./.build/debug/RifloE2EHarness --advertise-only &
-  (ya da onceki komut neyse — harness.log'daki peerId ile kontrol)
-- riflo-hostconn-test.txt test koprusu: host acilista pairing arm + PIN uilog'a
-  (temizlik listesinde)
-- connectMain discovery'de ILK cihaza gider — harness kapaliyken yalniz Windows PC kalir
-
-## DXGI acquire INVALID_CALL — acik teshis (2026-12-02 gece, baglam kesildi)
-- Windows host testi: pair OK + CONNECT PASS + spawn_session + media kaydi +
-  capture/encoder kuruluyor (1920x1080). AMA ilk acquire'da DXGI_ERROR_INVALID_CALL
-  ("Uygulama gecersiz bir cagri yapti") — frames=0, video host'tan hic cikmadi.
-- Supervisor restart loop'a giriyor: kill -> DxgiCapture::new -> acquire -> fail.
-- Henuz hr= logu DOGRULANMADI (deploy zincirinde eski exe yakalanmis olabilir —
-  hr kodunu teyit et: 0x887A0001 INVALID_CALL mi 0x887A0004/ACCESS_DENIED mi).
-- Supheler (sira ile): (1) baska process duplication tutuyor — eski riflo instance
-  artigi veya baska ekran kaydedici; tum riflo kill + 5sn bekleme ile tekrar test.
-  (2) timeout=33 desteklenmiyor — timeout=0/1 ile A/B. (3) RDP/uzaktan oturum
-  kisiti — pc dogrudan konsolda mi kontrol. (4) frame_held yarisi — supervisor
-  restart'ta eski duplication drop edilmiyor (capture degiskeni move ile degisiyor,
-  drop sirasi). capture.rs acquire_frame implementasyonu normal gorunuyor.
-- hostlog() session.rs'de riflo-ui.log'a yazar — ayni dosya, tek log yeterli.
-- connect testi: /tmp/riflo-app-pin'e PIN yaz (uilog'dan TEST pairing pin=) +
-  cd apps/apple/RifloMac && timeout 25 ./.build/debug/RifloE2EHarness --connect.
-  ONEMLI: once Mac advertise harness KAPALI olmali (discovery yarisi). Test sonrasi
-  geri baslat: RIFLO_IDENTITY_MEMORY=1 ./.build/debug/RifloE2EHarness --advertise-only
-  NOT: harness komut satiri --advertise ile basliyor gorunuyor, dogrusunu ps ile teyit et.
-- commit'lenmemis is yok — son commit 78184f5 + capture.rs hr= logu COMMIT'LENMEDI

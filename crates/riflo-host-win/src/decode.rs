@@ -414,7 +414,10 @@ impl MftDecoder {
                             }
                         }
                     }
-                    crate::diag::dlog(&format!("decode: ProcessOutput cikis {:#x}", err.code().0 as u32));
+                    // NEED_MORE_INPUT (0xc00d6d72) normal akış — loglanmaz
+                    if err.code().0 != 0xC00D6D72_u32 as i32 {
+                        crate::diag::dlog(&format!("decode: ProcessOutput cikis {:#x}", err.code().0 as u32));
+                    }
                     break;
                 }
                 let total_length = self
@@ -440,11 +443,6 @@ impl MftDecoder {
                                 let mut pitch: i32 = 0;
                                 if buf2d.Lock2D(&mut scanline, &mut pitch).is_ok() {
                                     let pitch = pitch as usize;
-                                    use std::sync::atomic::{AtomicU32, Ordering};
-                                    static LOGGED: AtomicU32 = AtomicU32::new(0);
-                                    if LOGGED.fetch_add(1, Ordering::Relaxed) < 3 {
-                                        crate::diag::dlog(&format!("decode: pitch={pitch} width={dw} height={dh} total={total_length}"));
-                                    }
                                     let (w, h) = (dw as usize, dh as usize);
                                     if pitch >= w && packed_len <= nv12.len() {
                                         for row in 0..h {

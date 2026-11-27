@@ -124,16 +124,6 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
 
     let _ = HOST_STATE.set(Arc::clone(&state));
 
-    // TEST KÖPRÜSÜ (kaldırılacak): host-conn-test kancası — açılışta pairing arm
-    // edip PIN'i loga yazar; harness --connect zinciri bunu okur. Üründe PIN
-    // yalnızca kullanıcı "eşleştirme kodu göster" dediğinde üretilir.
-    if std::env::var("LOCALAPPDATA").map(|dir| {
-        std::path::Path::new(&format!("{dir}\\riflo-hostconn-test.txt")).exists()
-    }).unwrap_or(false) {
-        if let Ok(pin) = pairing.arm(3600) {
-            crate::app::uilog(&format!("host: TEST pairing pin={pin}"));
-        }
-    }
     // P4-22: paylaşılan capture+encoder pipeline'ı uygulama ömrünce tek çalışır —
     // oturum yoksa acquire atlanır, yayın kayıt dolunca kendiliğinden başlar
     {

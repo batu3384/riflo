@@ -2472,44 +2472,9 @@ impl eframe::App for RifloApp {
             let n = FRAMES.fetch_add(1, Ordering::Relaxed);
             if n == 1 {
                 uilog("ui: ilk frame cizildi");
-            } else if n % 80 == 0 {
-                uilog(&format!("ui: heartbeat frame {n}"));
             }
         }
         self.consume_events();
-
-        // TEST KÖPRÜSÜ — uzaktan doğrulama için: dosya varsa bir kez otomatik bağlan.
-        // tıklama enjeksiyonu oturum izolasyonu/DPI yüzünden güvenilmez; finalde kaldırılacak.
-        {
-            use std::sync::atomic::{AtomicBool, Ordering};
-            static TRIED: AtomicBool = AtomicBool::new(false);
-            if !TRIED.swap(true, Ordering::Relaxed) {
-                let path = std::env::var("LOCALAPPDATA")
-                    .map(|d| format!("{d}\\riflo-autoconnect.txt"))
-                    .unwrap_or_default();
-                if let Ok(peer) = std::fs::read_to_string(&path) {
-                    let peer = peer.trim().to_string();
-                    let _ = std::fs::remove_file(&path);
-                    // "peerid|pin" formati — once eslestir sonra baglan (harness restart
-                    // sonrasi yeni kimlikler icin); duz "peerid" dogrudan baglanir
-                    if let Some((pid, pin)) = peer.split_once('|') {
-                        let pid = pid.trim().to_string();
-                        let pin = pin.trim().to_string();
-                        uilog(&format!("video: autopair {pid}"));
-                        match crate::client::pair_and_save(Some(&pid), &pin) {
-                            Ok(()) => uilog("video: autopair eslesti — baglaniliyor"),
-                            // pair hatasi ölümcül değil — trust kaydı önceki turdan kalma
-                            // olabilir; connect her durumda denenir
-                            Err(e) => uilog(&format!("video: autopair HATA {e} — connect yine de deneniyor")),
-                        }
-                        self.connect_to(&pid);
-                    } else {
-                        uilog(&format!("video: autoconnect dosyasindan {peer}"));
-                        self.connect_to(&peer);
-                    }
-                }
-            }
-        }
 
         // tray'den "Pencereyi aç"
         if SHOW_WINDOW.swap(false, std::sync::atomic::Ordering::Relaxed) {
