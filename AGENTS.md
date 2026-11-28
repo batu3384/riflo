@@ -279,8 +279,19 @@ DEFERRED (architectural work, do not write blind — PC testing comes first):
     -only-testing:RifloIOSAppUITests
   ```
   Prerequisite: the harness must be running by absolute path (writes its identity to `/tmp/riflo-test-peer`, code to `/tmp/riflo-test-pin`) —
-  `RIFLO_IDENTITY_MEMORY=1 <repo>/apps/apple/RifloMac/.build/debug/RifloE2EHarness --advertise`
-  (with a relative path the harness never spawns and the test fails — check process/path first)
+  `RIFLO_IDENTITY_MEMORY=1 RIFLO_TRUST_FILE=/tmp/riflo-e2e-trust <repo>/apps/apple/RifloMac/.build/debug/RifloE2EHarness --advertise`
+  (with a relative path the harness never spawns and the test fails — check process/path first).
+  RIFLO_TRUST_FILE is REQUIRED: the ad-hoc-signed harness can't write the keychain, so host-side trust
+  records vanished on every restart — with the stable peer id (RIFLO_IDENTITY_FILE default) the iOS client
+  remembers the harness as trusted but the host forgets the client → asymmetric trust deadlock: the pin
+  field never appears, connect silently fails, no file offer arrives (the line-51 test failure was this).
+  With the persistent trust file, restarts after the first pairing work as trusted-reconnect. On a FRESH
+  SIMULATOR or trust mismatch: `xcrun simctl erase` the device — first run pairs with pin, later runs connect directly.
+  Harness zombie encoder loops: in a long-running harness, accumulated loops killed the live session's
+  video loop via the shared global err-streak (wire frames=0 while the session stayed alive — looked like
+  a video decode regression, but was never a product regression). Fixed: per-session streak + deterministic
+  isClosed reaping. If in doubt restart the harness — the decode chain can be validated on loopback via the
+  connect-mode DecodeValidator output (frames/decoded/paramSets).
 
 - Rust: `cargo test` (workspace), `cargo test -p riflo-ffi` (FFI suite ~10s)
 - macOS build: `cd apps/apple/RifloMac && RIFLO_RUST_PROFILE=debug swift build`

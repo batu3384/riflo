@@ -227,8 +227,32 @@ func discoveryMain() {
 // --connect: macOS uygulama host'una karşı cross-process client doğrulaması.
 // İlk keşfedilen cihazı /tmp/riflo-app-pin ile eşleştirip bağlanır — host tarafı
 // onay/red akışının uçtan uca doğrulaması için kullanılır.
+
+/// Apple decode zincirini (extractParameterSets + updateParameterSets + VT decode)
+/// gerçek wire akışına karşı doğrular — iOS XCUITest regression'ını macOS'ta
+/// reproduce etmek için: RifloKit RemoteSession'ın besleme mantığının birebir kopyası.
+final class DecodeValidator: DecodeOutput, @unchecked Sendable {
+    var decoded = 0
+    var dropped = 0
+    var paramSetsApplied = 0
+    var paramSetMisses = 0
+    let lock = NSLock()
+    func decodeEngine(_ engine: DecodeEngine, didDecode pixelBuffer: CVPixelBuffer, presentationTimeNs: UInt64) {
+        lock.lock(); decoded += 1; lock.unlock()
+    }
+    func decodeEngineDidDropFrame(_ engine: DecodeEngine) {
+        lock.lock(); dropped += 1; lock.unlock()
+    }
+}
+
 func connectMain() {
     setenv("RIFLO_IDENTITY_ACCOUNT", "e2e-connect-client", 1)
+    // dosya kimligi: MEMORY store her kosuda yeni client kimligi uretip PC tarafinda
+    // yeniden pair gerektiriyordu — kalici kimlikle bir kez pair yeterli (ilk kosu
+    // disinda PIN akisi atlanabilir hale gelir, trusted client dogrudan connect eder)
+    if getenv("RIFLO_IDENTITY_FILE") == nil {
+        setenv("RIFLO_IDENTITY_FILE", "/tmp/riflo-e2e-client-identity", 0)
+    }
     setenv("RIFLO_IDENTITY_MEMORY", "1", 1)
     let client: RifloClientHandle
     do {
@@ -272,7 +296,10 @@ func connectMain() {
         try client.pair(ip: device.ip, port: device.port, peerId: device.peerId, pin: pin)
         print("e2e-connect: pair OK")
     } catch {
-        fail("pair hatası: \(error)")
+        // kalici kimlikle host bizi zaten trusted biliyor olabilir — pair reddi
+        // (arm yok/pin eski) olumcul degil, connect trusted kayitla basarabilir
+        print("e2e-connect: pair reddedildi (\(error.localizedDescription)) — trusted kayitla connect deneniyor")
+        fflush(stdout)
     }
     // bağlantı — host require-approval ise onaylanana kadar bloklar;
     // red edilirse hata ile düşer
@@ -283,13 +310,32 @@ func connectMain() {
         let lock = NSLock()
     }
     let frames = FrameCount()
+    let decodeValidator = DecodeValidator()
+    let validatorDecoder = DecodeEngine()
+    validatorDecoder.output = decodeValidator
     do {
         let session = try client.connect(
             to: device,
-            onFrame: { _, _, _, _ in
+            onFrame: { pts, codec, keyframe, buffer in
                 frames.lock.lock()
                 frames.n += 1
                 frames.lock.unlock()
+                guard let base = buffer.baseAddress else { return }
+                let data = Data(bytes: base, count: buffer.count)
+                if keyframe, let videoCodec = VideoCodec(wireValue: codec),
+                   let sets = HevcWireFormat.extractParameterSets(data: data, codec: videoCodec) {
+                    try? validatorDecoder.updateParameterSets(sets)
+                    decodeValidator.lock.lock()
+                    decodeValidator.paramSetsApplied += 1
+                    decodeValidator.lock.unlock()
+                } else if keyframe {
+                    decodeValidator.lock.lock()
+                    decodeValidator.paramSetMisses += 1
+                    decodeValidator.lock.unlock()
+                }
+                if validatorDecoder.isReady {
+                    validatorDecoder.decode(accessUnit: data, presentationTimeNs: pts)
+                }
             },
             onCursor: { _ in },
             onClipboard: { _ in },
@@ -304,7 +350,10 @@ func connectMain() {
             frames.lock.lock()
             let n = frames.n
             frames.lock.unlock()
-            print("e2e-connect: tick \(tick) isClosed=\(session.isClosed) frames=\(n)")
+            decodeValidator.lock.lock()
+            let dec = decodeValidator.decoded, drp = decodeValidator.dropped, ps = decodeValidator.paramSetsApplied, pm = decodeValidator.paramSetMisses
+            decodeValidator.lock.unlock()
+            print("e2e-connect: tick \(tick) isClosed=\(session.isClosed) frames=\(n) decoded=\(dec) dropped=\(drp) paramSets=\(ps) paramMiss=\(pm)")
             fflush(stdout)
             if session.isClosed { break }
         }
@@ -512,6 +561,11 @@ func streamSyntheticVideo(session: RifloSession) {
         FileHandle.standardError.write(Data("advertise encoder start: \(error)\n".utf8))
         return
     }
+    // per-session err streak: global paylasilan streak zombie loop'larin
+    // hatalariyla dolup canli session'in loop'unu da olduruyordu (while < 30
+    // kosulu global okuyordu) — video hic baslamadan oliyordu, session canli kaliyordu
+    final class ErrStreak: @unchecked Sendable { var n = 0 }
+    let errStreak = ErrStreak()
     sink.onAccessUnit = { accessUnit in
         // encode pipeline depth: input pts (capture aninda UPTIME_RAW) korunuyor —
         // sendVideo ani - pts = encode queue+pipeline gecikmesi. input roundtrip
@@ -534,12 +588,12 @@ func streamSyntheticVideo(session: RifloSession) {
                 )
                 gInstrLock.lock()
                 gSendVideoOk += 1
-                gSendVideoErrStreak = 0
+                errStreak.n = 0
                 gInstrLock.unlock()
             } catch {
                 gInstrLock.lock()
                 gSendVideoErr += 1
-                gSendVideoErrStreak += 1
+                errStreak.n += 1
                 gInstrLock.unlock()
             }
         }
@@ -566,7 +620,9 @@ func streamSyntheticVideo(session: RifloSession) {
     var genNsTotal: UInt64 = 0
     var encNsTotal: UInt64 = 0
     var loopStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
-    while gSendVideoErrStreak < 30 {
+    // isClosed kontrolu deterministik zombi reaping: QUIC half-open'da send'ler
+    // uzun sure 'basarili' sayilabiliyor — streak tek basina gec tetikleniyordu
+    while errStreak.n < 30, !session.isClosed {
         let t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         guard let frame = makeMovingNV12Frame(width: width, height: height, frameIndex: index) else { return }
         let t1 = clock_gettime_nsec_nsec_np_safe()
