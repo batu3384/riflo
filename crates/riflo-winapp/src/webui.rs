@@ -39,6 +39,7 @@ enum Cmd {
     PairEnd,
     Disconnect,
     AudioMute { muted: bool },
+    MicToggle,
     Forget { peer: String },
     Setting { key: String, value: serde_json::Value },
     SessionAction(String),
@@ -70,6 +71,7 @@ fn parse_cmd(body: &str) -> Option<Cmd> {
         "pair_start" => Some(Cmd::PairStart),
         "pair_end" => Some(Cmd::PairEnd),
         "disconnect" => Some(Cmd::Disconnect),
+        "mic_toggle" => Some(Cmd::MicToggle),
         "audio_mute" => Some(Cmd::AudioMute {
             muted: v.get("muted")?.as_bool()?,
         }),
@@ -382,6 +384,7 @@ pub fn run() -> ! {
     // aktif session input kanallari — session komutlarini iletmek icin
     let mut active_input_tx: Option<tokio::sync::mpsc::UnboundedSender<riflo_protocol::InputMessage>> = None;
     let mut active_session: Option<std::sync::Arc<riflo_net::ClientSession>> = None;
+    let mut mic_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>> = None;
     let mut active_peer: Option<String> = None;
 
     event_loop.run(move |event, _, control_flow| {
@@ -452,6 +455,9 @@ pub fn run() -> ! {
                 }
                 Cmd::Disconnect => {
                     uilog("webui: disconnect");
+                    if let Some(stop) = mic_stop.take() {
+                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                     crate::client::AUDIO_MUTED.store(false, std::sync::atomic::Ordering::Relaxed);
                     active_input_tx = None;
                     active_peer = None;
@@ -463,6 +469,41 @@ pub fn run() -> ! {
                 Cmd::AudioMute { muted } => {
                     crate::client::AUDIO_MUTED.store(muted, std::sync::atomic::Ordering::Relaxed);
                     uilog(&format!("webui: audio mute={muted}"));
+                }
+                Cmd::MicToggle => {
+                    if mic_stop.take().is_some() {
+                        // acik — durdur (thread join handle'i drop edilir, flag ile cikar)
+                        uilog("webui: mic kapatildi");
+                    } else if let Some(session) = &active_session {
+                        let session = std::sync::Arc::clone(session);
+                        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                        let stop_thread = std::sync::Arc::clone(&stop);
+                        std::thread::spawn(move || {
+                            // com nesneleri send degil — capture bu thread'de dogar ve burada yasar
+                            let cap = match riflo_host_win::WasapiMicCapture::new() {
+                                Ok(c) => c,
+                                Err(err) => {
+                                    uilog(&format!("mic: capture acilamadi — {err}"));
+                                    return;
+                                }
+                            };
+                            let (rate, ch) = cap.format();
+                            uilog(&format!("mic: capture aktif {rate}hz {ch}ch"));
+                            while !stop_thread.load(std::sync::atomic::Ordering::Relaxed) {
+                                std::thread::sleep(std::time::Duration::from_millis(15));
+                                if let Ok(pcm) = cap.read_pending() {
+                                    if !pcm.is_empty() {
+                                        let _ = session.send_audio_pcm(&pcm);
+                                    }
+                                }
+                            }
+                            uilog("mic: capture durdu");
+                        });
+                        mic_stop = Some(stop);
+                        uilog("webui: mic acildi");
+                    } else {
+                        uilog("webui: mic — aktif oturum yok");
+                    }
                 }
                 Cmd::Forget { peer } => {
                     uilog(&format!("webui: forget {peer}"));

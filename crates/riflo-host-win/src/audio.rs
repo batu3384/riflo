@@ -5,6 +5,7 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, IAudioCaptureClient, IAudioClient,
     IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender,
 };
+use windows::Win32::Media::Audio::{eCapture, EDataFlow};
 use windows::Win32::System::Com::{
     CLSCTX_ALL, CoCreateInstance, CoInitializeEx, COINIT_MULTITHREADED,
 };
@@ -42,12 +43,20 @@ pub(crate) fn com_init() -> Result<()> {
 }
 
 fn default_render_client() -> Result<IAudioClient> {
+    default_endpoint_client(eRender)
+}
+
+fn default_capture_endpoint_client() -> Result<IAudioClient> {
+    default_endpoint_client(eCapture)
+}
+
+fn default_endpoint_client(flow: EDataFlow) -> Result<IAudioClient> {
     unsafe {
         com_init()?;
         let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
             .map_err(|err| HostError::DeviceCreation(err.message()))?;
         let device = enumerator
-            .GetDefaultAudioEndpoint(eRender, eConsole)
+            .GetDefaultAudioEndpoint(flow, eConsole)
             .map_err(|err| HostError::DeviceCreation(err.message()))?;
         let client: IAudioClient = device
             .Activate(CLSCTX_ALL, None)
@@ -83,8 +92,11 @@ unsafe fn read_mix_format(client: &IAudioClient) -> Result<MixFormat> {
 
 impl WasapiLoopbackCapture {
     pub fn new() -> Result<Self> {
+        Self::with_endpoint(default_render_client()?, AUDCLNT_STREAMFLAGS_LOOPBACK)
+    }
+
+    fn with_endpoint(client: IAudioClient, flags: u32) -> Result<Self> {
         unsafe {
-            let client = default_render_client()?;
             let mix = read_mix_format(&client)?;
             let format_ptr = client
                 .GetMixFormat()
@@ -92,7 +104,7 @@ impl WasapiLoopbackCapture {
             client
                 .Initialize(
                     AUDCLNT_SHAREMODE_SHARED,
-                    AUDCLNT_STREAMFLAGS_LOOPBACK,
+                    flags,
                     BUFFER_DURATION_REFTIMES,
                     0,
                     format_ptr,
@@ -247,6 +259,31 @@ impl WasapiRender {
                 .map_err(|err| HostError::AcquireFailed(err.message()))?;
             Ok(())
         }
+    }
+}
+
+/// Mikrofon yakalama — client tarafi. loopback ile ayni okuma yuzeyi,
+/// capture endpoint'i ve flagsiz init disinda.
+pub struct WasapiMicCapture {
+    inner: WasapiLoopbackCapture,
+}
+
+impl WasapiMicCapture {
+    pub fn new() -> Result<Self> {
+        // mikrofonda izin diyalogu windows'ta winrt privacy apisine bagli;
+        // masaustu uygulamalari icin mikrofon privacy ayari acik olmali
+        let client = default_capture_endpoint_client()?;
+        Ok(Self {
+            inner: WasapiLoopbackCapture::with_endpoint(client, 0)?,
+        })
+    }
+
+    pub const fn format(&self) -> (u32, u16) {
+        self.inner.format()
+    }
+
+    pub fn read_pending(&self) -> Result<Vec<i16>> {
+        self.inner.read_pending()
     }
 }
 

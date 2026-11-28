@@ -32,7 +32,7 @@ pub use encode::{EncodedOutput, EncoderConfig, MftEncoder};
 #[cfg(windows)]
 pub use render::D3D11Renderer;
 #[cfg(windows)]
-pub use audio::{WasapiLoopbackCapture, WasapiRender};
+pub use audio::{WasapiLoopbackCapture, WasapiMicCapture, WasapiRender};
 #[cfg(windows)]
 pub use inject::InputInjector;
 #[cfg(windows)]

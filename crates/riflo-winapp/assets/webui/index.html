@@ -885,6 +885,10 @@ body { border-radius: 10px; overflow: hidden; }
     <button class="tb-btn" id="tb-send" title="Dosya gönder">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/><path d="M12 17v-6"/><path d="M9 13.5 12 10.5l3 3"/></svg>
     </button>
+    <button class="tb-btn" id="tb-mic" title="Mikrofon">
+      <svg id="tb-mic-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="22"/></svg>
+      <svg id="tb-mic-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="display:none"><rect x="9" y="2" width="6" height="12" rx="3" fill="currentColor" opacity=".35"/><path d="M5 10a7 7 0 0 0 14 0"/><line x1="12" y1="17" x2="12" y2="22"/></svg>
+    </button>
     <button class="tb-btn" id="tb-audio" title="Ses">
       <svg id="tb-audio-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
       <svg id="tb-audio-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="display:none"><path d="M11 5 6 9H2v6h4l5 4z"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>
@@ -1576,6 +1580,9 @@ function closeSession() {
   audioMuted = false;
   document.getElementById('tb-audio-on').style.display = '';
   document.getElementById('tb-audio-off').style.display = 'none';
+  micOn = false;
+  document.getElementById('tb-mic-on').style.display = 'none';
+  document.getElementById('tb-mic-off').style.display = '';
 }
 document.getElementById('tb-close').addEventListener('click', closeSession);
 
@@ -1665,6 +1672,14 @@ document.getElementById('tb-monitor').addEventListener('click', e => {
   const was = pop.classList.contains('open');
   closePops();
   if (!was) pop.classList.add('open');
+});
+let micOn = false;
+document.getElementById('tb-mic').addEventListener('click', () => {
+  micOn = !micOn;
+  document.getElementById('tb-mic-on').style.display = micOn ? '' : 'none';
+  document.getElementById('tb-mic-off').style.display = micOn ? 'none' : '';
+  document.getElementById('tb-mic').classList.toggle('active', micOn);
+  sendCmd({ cmd: 'mic_toggle' });
 });
 let audioMuted = false;
 document.getElementById('tb-audio').addEventListener('click', () => {
