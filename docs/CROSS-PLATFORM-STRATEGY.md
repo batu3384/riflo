@@ -140,3 +140,28 @@ sessizce eskide kalır. Endüstri çözümü: design token'lar tek kaynaktan (JS
 2. **F2**: Windows smoke test repo'ya — CDP script'leri `/tmp`'den `scripts/windows-e2e/` altına
 3. **F10**: design token tek kaynak + codegen (hem webui hem SwiftUI okusun)
 4. **F8**: egui ölü kod silinsin — F1'in iç örneği
+
+
+## 6. Flutter spike sonuçları (2026-11-28) — Fizibilite KANITLANDI
+
+Faz 1+2 spike tamamlandı, pivot teknik olarak doğrulandı:
+
+**Kanıtlar (screenshot'lı):**
+- iroh+QUIC+tokio async zinciri FRB 2.11.1 ile çalışıyor
+- mDNS discovery rust→dart stream — 3/3 cihaz (macOS harness, Mac mini, Windows PC)
+- PIN pairing uçtan uca (accepted=true)
+- ClientSession + video frame stream: **~43fps HEVC bitstream Dart'a akıyor**
+
+**Kritik tuzaklar (dokümante, AGENTS.md'de):**
+- sync frb fn'de tokio::spawn panic'ler — static runtime pattern şart
+- FRB pub struct serialize taraması — state struct'ları private tutulmalı
+- macOS sandbox/izin katmanları, cargokit crate-adı konvansiyonu
+
+**Kalan teknik işler (pivot yol haritası):**
+1. Video decode+render: ham HEVC bitstream akıyor ama decode/render yok.
+   Windows'ta MFT decoder hazır (winapp) — flutter bridge'e taşınabilir.
+   Render: flutter texture widget + RGBA frame (zero-copy idealde; spike'ta
+   Vec<u8> kopya 1.5-2MB/sn — 43fps'de çalışıyor ama ürün için texture/zero-copy şart)
+2. Windows build: PC'de toolchain hazır (VS2022+rustup+cmake), flutter SDK extract ediliyor
+3. Input/chat/clipboard/file komutları — ClientSession callback'leri hazır, wiring işi
+4. Session lifecycle (disconnect/reconnect) + ABR telemetry zaten ClientSession içinde
