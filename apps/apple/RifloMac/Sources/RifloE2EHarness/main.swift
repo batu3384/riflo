@@ -10,6 +10,7 @@ nonisolated(unsafe) var gSendVideoOk = 0
 nonisolated(unsafe) var gKeyframeRequested = false
 nonisolated(unsafe) var gSendVideoErr = 0
 nonisolated(unsafe) var gSendVideoErrStreak = 0
+nonisolated(unsafe) var gClientAudioSamples = 0
 let gInstrLock = NSLock()
 
 // Uçtan uca uygulama harness'i: sentetik kare → donanım encode → gerçek QUIC
@@ -282,6 +283,23 @@ func advertiseOnlyMain() {
                     onKeyframeRequest: { gInstrLock.lock(); gKeyframeRequested = true; gInstrLock.unlock() },
                     onBitrate: { _ in },
                     onFps: { _ in },
+                    onRemoteAudio: { samples in
+                        // client mic capture e2e dogrulamasi: sample count + non-zero genlik
+                        // loglanir — windows mic toggle testi bu dosyadan assert edilir
+                        gInstrLock.lock()
+                        gClientAudioSamples += samples.count
+                        let peak = samples.map { abs(Int($0)) }.max() ?? 0
+                        let count = gClientAudioSamples
+                        gInstrLock.unlock()
+                        if count <= samples.count * 3 || peak > 0 {
+                            let line = "clientaudio:samples=\(count) peak=\(peak)\n"
+                            if let handle = FileHandle(forWritingAtPath: "/tmp/riflo-host-input.log") {
+                                handle.seekToEndOfFile()
+                                handle.write(Data(line.utf8))
+                                try? handle.close()
+                            }
+                        }
+                    },
                     onInput: { event in
                         let line = "\(event)\n"
                         if let handle = FileHandle(forWritingAtPath: "/tmp/riflo-host-input.log") {
@@ -297,7 +315,7 @@ func advertiseOnlyMain() {
                             handle.write(Data(line.utf8))
                             try? handle.close()
                         }
-                    }
+                    },
                 )
                 print("advertise-only: oturum kabul edildi — sentetik video akışı başlıyor")
                 fflush(stdout)
