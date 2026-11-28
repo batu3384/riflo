@@ -1,3 +1,12 @@
+## Remote cursor e2e KANITLI (push 6bda326 sonrası deploy)
+
+Windows client remote cursor uçtan uca doğrulandı: harness periyodik cursor
+akışı → wire → atomik slot → state push → DOM overlay. İki ölçümde pozisyon
+değişimi kanıtlı (908,435 → 228,352), display:block, video paralel akıyor.
+Kalan polish: object-fit/letterbox piksel hizası (v1 canvas rect yaklaşımı),
+cursor shape/bitmap varyasyonları (macOS sendCursorBitmap zenginliği).
+Feature parity matrisi artık cursor'ı da içeriyor — bilinen büyük gap kalmadı.
+
 ## Windows client input e2e kanıtlı (bu oturum)
 
 PC → harness input zinciri uçtan uca doğrulandı:
