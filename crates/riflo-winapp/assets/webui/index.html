@@ -1107,6 +1107,13 @@ function rifloUpdate(payload) {
     window._reconnectInFlight = false;
     window._reconnectAttempt = 0;
       document.getElementById('session-status').style.display = 'none';
+      // reconnect recovery'sinin eksik halkasi: scheduleReconnect VideoPlayer.stop()
+      // cagirmisti — connected gelince pipeline'i yeniden baslat, yoksa session
+      // kurulmasina ragmen video olu kalir (ilk connect'i openSession maskeliyordu)
+      if (!window._userClosed && document.getElementById('session-view').classList.contains('open')) {
+        InputFwd.active = true;
+        if (!VideoPlayer.running) VideoPlayer.start();
+      }
       if (data.session.monitors === 1) {
         const pop = document.getElementById('pop-monitor');
         if (!pop.dataset.built) {

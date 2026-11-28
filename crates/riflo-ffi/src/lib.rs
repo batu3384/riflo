@@ -313,6 +313,15 @@ fn identity() -> Option<DeviceIdentity> {
     // RIFLO_IDENTITY_MEMORY=1: keychain yerine process-içi store — test ortamlarında
     // keychain ACL prompt'u headless process'i sonsuz bekletebildiği için testler bunu kullanır.
     // Üretim yolu her zaman keyring'dir.
+    // RIFLO_IDENTITY_FILE=<path>: dosya-tabanli kalici kimlik — test harness'inin
+    // restart'ta ayni peer id'yi korumasi icin (keychain ad-hoc signed binary'de
+    // sessizce basarisiz oluyor, memory store restart'ta sifirlaniyor — ikisi de
+    // reconnect recovery e2e testini imkansiz kiliyordu)
+    if let Ok(path) = std::env::var("RIFLO_IDENTITY_FILE") {
+        use riflo_crypto::FileIdentityStore;
+        let store = FileIdentityStore::new(std::path::PathBuf::from(path));
+        return store.load_or_create().ok();
+    }
     if std::env::var("RIFLO_IDENTITY_MEMORY").as_deref() == Ok("1") {
         use std::collections::HashMap;
         use std::sync::{Arc, OnceLock};
@@ -366,10 +375,17 @@ fn endpoint_with_identity(role: TrustRole) -> Option<(
     let account = std::env::var("RIFLO_IDENTITY_ACCOUNT")
         .unwrap_or_else(|_| "riflo-default".to_string());
     let shared = format!("{account}-trusted");
-    let trusted = Arc::new(riflo_crypto::TrustedPeers::persistent(&match role {
-        TrustRole::Client => shared.clone(),
-        TrustRole::Host => format!("{account}-trusted-host"),
-    }));
+    // RIFLO_TRUST_FILE=<path>: harness gibi keychain yazamayan test ortamlarinda
+    // trust kayitlari dosyada kalcii olur — restart sonrasi reconnect recovery
+    // testi icin sart (peer id RIFLO_IDENTITY_FILE ile korunuyor ama host'un
+    // client'a guveni de kalmali)
+    let trusted = Arc::new(match std::env::var("RIFLO_TRUST_FILE") {
+        Ok(path) => riflo_crypto::TrustedPeers::persistent_file(std::path::PathBuf::from(path)),
+        Err(_) => riflo_crypto::TrustedPeers::persistent(&match role {
+            TrustRole::Client => shared.clone(),
+            TrustRole::Host => format!("{account}-trusted-host"),
+        }),
+    });
     if let Err(err) = trusted.load() {
         eprintln!("riflo-ffi: trusted peer kayıtları yüklenemedi: {err}");
     }

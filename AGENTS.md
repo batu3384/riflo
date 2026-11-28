@@ -45,11 +45,12 @@ Kalici mimari cozum yine F4: push-based binary pipe + proper jitter buffer.
 - KRITIK DOM BUG FIX: scheduleReconnect 'session-status' DIV'ine textContent yaziyordu —
   child'lari (spinner+session-status-text) kalici siliyor, sonraki openSession null'a yazip
   patliyordu. Recovery'nin calismamasinin asil sebebi buydu, QUIC degil.
-- KALAN test-altyapi engeli: SIGSTOP/SIGCONT harness'in video thread'lerini olduruyor
-  (recovery testinde reconnect sonrasi video gelmedi ama temiz harness'ta smoke 6/6 PASS).
-  Tam e2e video-recovery kaniti icin harness'a persistent-identity yolu lazim
-  (RIFLO_IDENTITY_MEMORY=1 restart'ta peer degistiriyor; keychain GUI prompt riski var —
-  en temizi DeviceIdentity::from_seed env destegi, ornegin RIFLO_IDENTITY_SEED hex).
+- TAM E2E RECOVERY KANITLANDI (2026-12): harness kill + restart -> 25sn icinde video
+  kullanici mudahalesi olmadan geri geldi (frames 286->dondu->101->677 surekli artis).
+  Zincir: RIFLO_IDENTITY_FILE + RIFLO_TRUST_FILE env'leri harness'ta kalici kimlik/trust
+  sagliyor (ad-hoc signed binary keychain yazamiyordu). Restart script bunlari kullaniyor.
+  Son kritik fix: connected handler'da VideoPlayer.start() cagrilmiyordu — reconnect'te
+  session kurulmasina ragmen video olu kaliyordu.
 - olu Bonjour kayitlari TTL 120sn 'online' gorunur — test /tmp/riflo-test-peer hedeflemeli.
 
 ## webui oturum notlari (2026-11-28 gecesi, commit 8b086b3 sonrasi) — EN GUNCEL

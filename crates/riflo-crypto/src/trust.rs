@@ -53,6 +53,16 @@ impl TrustedPeers {
         }
     }
 
+    /// Dosya-tabanli kalici kayit — test harness'i gibi keychain'e erisemeyen
+    /// (ad-hoc signed binary) ortamlarda reconnect/pair persistence icin.
+    /// Uretim yolu her zaman keyring; bu yalnizca test otomasyonu icindir.
+    pub fn persistent_file(path: std::path::PathBuf) -> Self {
+        Self {
+            peers: RwLock::new(HashMap::new()),
+            account: Some(format!("file:{}", path.display())),
+        }
+    }
+
     /// Keychain-backed kalıcı kayıt — SECURITY.md §6: kayıtlar platform korumalı
     /// depoda tutulur. Startup'ta `load` çağrılır; trust/revote otomatik persist eder.
     /// Test ortamlarında RIFLO_IDENTITY_MEMORY=1 persistence'ı devre dışı bırakır.
@@ -67,6 +77,9 @@ impl TrustedPeers {
     }
 
     fn entry(&self) -> Option<Result<Entry>> {
+        if self.file_path().is_some() {
+            return None;
+        }
         self.account
             .as_ref()
             .map(|account| Entry::new(TRUSTED_SERVICE, account).map_err(|err| CryptoError::Keyring(err.to_string())))
@@ -76,6 +89,14 @@ impl TrustedPeers {
     /// Kayıt bütünlüğü bozuksa (parse hatası) o satır atlanır; spec gereği
     /// bütünlüğü bozulan peer zaten bağlanamaz çünkü listeye girmez.
     pub fn load(&self) -> Result<()> {
+        if let Some(path) = self.file_path() {
+            let Ok(bytes) = std::fs::read(path) else { return Ok(()) };
+            let Ok(text) = String::from_utf8(bytes) else { return Ok(()) };
+            let loaded = parse_peers(&text);
+            let mut peers = self.peers.write().map_err(|_| CryptoError::StorePoisoned)?;
+            *peers = loaded;
+            return Ok(());
+        }
         let Some(entry) = self.entry() else { return Ok(()) };
         let entry = entry?;
         let Ok(secret) = entry.get_secret() else { return Ok(()) };
@@ -87,12 +108,24 @@ impl TrustedPeers {
     }
 
     fn persist(&self) -> Result<()> {
+        let peers = self.peers.read().map_err(|_| CryptoError::StorePoisoned)?;
+        if let Some(path) = self.file_path() {
+            return std::fs::write(path, serialize_peers(&peers).as_bytes())
+                .map_err(|err| CryptoError::Keyring(err.to_string()));
+        }
         let Some(entry) = self.entry() else { return Ok(()) };
         let entry = entry?;
-        let peers = self.peers.read().map_err(|_| CryptoError::StorePoisoned)?;
         entry
             .set_secret(serialize_peers(&peers).as_bytes())
             .map_err(|err| CryptoError::Keyring(err.to_string()))
+    }
+
+    /// account alani `file:` prefix'i tasiyorsa dosya backend'i — entry() uretmez.
+    fn file_path(&self) -> Option<std::path::PathBuf> {
+        self.account
+            .as_ref()
+            .and_then(|a| a.strip_prefix("file:"))
+            .map(std::path::PathBuf::from)
     }
 
     pub fn trust(&self, peer: DevicePublicKey) -> Result<bool> {
