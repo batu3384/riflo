@@ -112,6 +112,60 @@ impl InjectionBridge {
     }
 }
 
+
+/// length-prefixed akista vps(32)+sps(33)+pps(34) ucü de var mi
+fn has_hevc_param_sets(data: &[u8]) -> bool {
+    let mut mask = 0_u8;
+    let mut off = 0_usize;
+    while off + 5 <= data.len() {
+        let len = u32::from_be_bytes([data[off], data[off+1], data[off+2], data[off+3]]) as usize;
+        if len == 0 || len > 1_000_000 || off + 4 + len > data.len() { break; }
+        match (data[off + 4] >> 1) & 0x3f {
+            32 => mask |= 1,
+            33 => mask |= 2,
+            34 => mask |= 4,
+            _ => {}
+        }
+        if mask == 7 { return true; }
+        off += 4 + len;
+    }
+    false
+}
+
+/// ilk keyframe'deki vps/sps/pps'i length-prefixed olarak cache'ler;
+/// read=true ise mevcut cache'i dondurur (yazmaz)
+fn param_sets_cache(data: &[u8], read: bool) -> Option<Vec<u8>> {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+    let mut guard = CACHE.lock().ok()?;
+    if read {
+        return guard.clone();
+    }
+    if guard.is_some() {
+        return guard.clone();
+    }
+    // data'dan vps/sps/pps nallerini length-prefixed olarak topla
+    let mut out = Vec::new();
+    let mut found = 0_u8;
+    let mut off = 0_usize;
+    while off + 5 <= data.len() {
+        let len = u32::from_be_bytes([data[off], data[off+1], data[off+2], data[off+3]]) as usize;
+        if len == 0 || len > 1_000_000 || off + 4 + len > data.len() { break; }
+        let nt = (data[off + 4] >> 1) & 0x3f;
+        if (32..=34).contains(&nt) {
+            out.extend_from_slice(&data[off..off + 4 + len]);
+            found |= 1 << (nt - 32);
+        }
+        off += 4 + len;
+    }
+    if found == 7 {
+        *guard = Some(out.clone());
+        Some(out)
+    } else {
+        None
+    }
+}
+
 /// HEVC length-prefixed akışta IDR keyframe var mı — encoder MFT çıktısını inceler.
 /// Wire keyframe bayrağı bitstream gerçeğinden gelmelidir: force_keyframe ile üretilen
 /// IDR'ler kontrol bayrağına değil stream'e yazılır ve bayrak yarışı (take→load) gerçeği kaçırır.
@@ -322,28 +376,30 @@ pub fn run_capture_loop(
             }
         }
         for output in outputs {
+            // MFT encoder annexb uretir ama wire formati length-prefixed (avcc) —
+            // apple extractParameterSets ve webcodecs bunu bekler. annexb gonderildigi
+            // icin macOS/ios client hic decode baslatamiyordu (hex kanitli:
+            // 00 00 00 01 start-code'lari wire'da length olarak parse ediliyordu)
+            let data = crate::wire::annexb_to_length_prefixed(&output.data);
+            let data = if data.is_empty() { output.data } else { data };
             // keyframe bayrağı bitstream'den okunur — zorlanan IDR'ler de doğru işaretlenir;
             // sonradan katılan client yalnızca bu bayrakla parametre setlerini kurar
-            let keyframe = sequence_timestamp == 0 || is_hevc_keyframe(&output.data);
-            // windows MFT keyframe'lerine vps/sps/pps GOMMEZ — apple decode zinciri
-            // (ve webcodecs) her keyframe'de parameter setleri bitstream'de bekler.
-            // sequence header blob'unu length-prefixed'e cevirip prepend ediyoruz;
-            // yoksa macOS/ios client hic decode baslatamiyordu (harness'ta kanitli)
-            let data = if keyframe {
-                match encoder.sequence_header() {
-                    Some(annexb) if !annexb.is_empty() => {
-                        let mut lp = crate::wire::annexb_to_length_prefixed(&annexb);
-                        if lp.is_empty() {
-                            output.data
-                        } else {
-                            lp.extend_from_slice(&output.data);
-                            lp
-                        }
-                    }
-                    _ => output.data,
+            let keyframe = sequence_timestamp == 0 || is_hevc_keyframe(&data);
+            // vps/sps/pps keyframe'de yoksa ilk keyframe'den cache'lenen setleri prepend et
+            // (MFT ilk IDR'ye gomer, sonraki GOP keyframe'lerinde gommeyebilir)
+            let data = if keyframe && !has_hevc_param_sets(&data) {
+                if let Some(sets) = param_sets_cache(&data, true) {
+                    let mut out = sets;
+                    out.extend_from_slice(&data);
+                    out
+                } else {
+                    data
                 }
             } else {
-                output.data
+                if keyframe {
+                    let _ = param_sets_cache(&data, false);
+                }
+                data
             };
             for target in &targets {
                 let _ = target.send_video_frame(
