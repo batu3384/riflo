@@ -85,6 +85,37 @@ final class MediaPipelineTests: XCTestCase {
         XCTAssertFalse(sets.pps.isEmpty)
     }
 
+    /// Dinamik cozunurluk: capture scale degisince encode input boyutu session'dan
+    /// farkli gelir — EncodeEngine kendini restart edip ilk frame'i keyframe uretmeli.
+    func testEncodeAutoRestartsOnResolutionChange() throws {
+        let engine = EncodeEngine()
+        let sink = EncodeSink()
+        engine.output = sink
+        try engine.start(configuration: EncodeConfiguration(width: 640, height: 480, bitrate: 4_000_000, expectedFrameRate: 60))
+        guard let first = makeNV12Frame(width: 640, height: 480) else {
+            return XCTFail("pixel buffer creation failed")
+        }
+        let firstExp = XCTestExpectation(description: "first encoded")
+        sink.expectation = firstExp
+        engine.encode(frame: CapturedFrame(pixelBuffer: first, presentationTimeNs: 1_000_000_000))
+        wait(for: [firstExp], timeout: 5.0)
+        XCTAssertEqual(sink.units.count, 1)
+
+        // boyut degisimi — capture scale down simulasyonu
+        guard let scaled = makeNV12Frame(width: 320, height: 240) else {
+            return XCTFail("scaled pixel buffer creation failed")
+        }
+        let secondExp = XCTestExpectation(description: "resized encoded")
+        sink.expectation = secondExp
+        engine.encode(frame: CapturedFrame(pixelBuffer: scaled, presentationTimeNs: 2_000_000_000))
+        wait(for: [secondExp], timeout: 5.0)
+        engine.stop()
+        XCTAssertEqual(sink.units.count, 2)
+        let resizedUnit = sink.units[1]
+        XCTAssertTrue(resizedUnit.isKeyframe, "restart sonrasi ilk frame keyframe olmali — client delta zinciri kesintisiz devam eder")
+        XCTAssertNotNil(resizedUnit.parameterSets, "restart keyframe'i yeni boyutun parameter setlerini tasimali")
+    }
+
     func testEncodeDecodeRoundtripRestoresFrame() throws {
         guard let frame = makeNV12Frame(width: 640, height: 480) else {
             return XCTFail("pixel buffer creation failed")

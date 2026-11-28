@@ -31,6 +31,9 @@ public final class EncodeEngine: @unchecked Sendable {
 
     private var session: VTCompressionSession?
     private var codec: VideoCodec = .hevc
+    private var sessionWidth = 0
+    private var sessionHeight = 0
+    private var sessionConfig: EncodeConfiguration?
     private var forceNextKeyframe = false
     private let lock = NSLock()
     private var sharp: OpaquePointer?
@@ -74,6 +77,9 @@ public final class EncodeEngine: @unchecked Sendable {
         }
         self.session = session
         self.codec = configuration.codec
+        self.sessionWidth = configuration.width
+        self.sessionHeight = configuration.height
+        self.sessionConfig = configuration
         try configure(session: session, configuration: configuration)
     }
 
@@ -160,10 +166,22 @@ public final class EncodeEngine: @unchecked Sendable {
             encodeSharp(frame: frame, forceKeyframe: forceKeyframe)
             return
         }
+        // dinamik cozunurluk: capture scale degisince frame boyutu session'dan farkli
+        // gelir — VT session boyutu sabittir, restart sart. restart sonrasi ilk frame
+        // keyframe zorlanir: client delta zinciri kesintisiz devam eder
+        let fw = CVPixelBufferGetWidth(frame.pixelBuffer)
+        let fh = CVPixelBufferGetHeight(frame.pixelBuffer)
+        if sessionWidth > 0, (fw != sessionWidth || fh != sessionHeight), var config = sessionConfig {
+            config.width = fw
+            config.height = fh
+            try? start(configuration: config)
+            forceNextKeyframe = true
+        }
         guard let session else { return }
         var properties: [CFString: Any] = [:]
-        if forceKeyframe {
+        if forceKeyframe || forceNextKeyframe {
             properties[kVTEncodeFrameOptionKey_ForceKeyFrame] = true
+            forceNextKeyframe = false
         }
         let pts = CMTime(value: CMTimeValue(frame.presentationTimeNs), timescale: 1_000_000_000)
         VTCompressionSessionEncodeFrame(

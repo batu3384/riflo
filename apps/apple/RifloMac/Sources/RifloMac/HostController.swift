@@ -24,6 +24,13 @@ final class HostController: NSObject, @unchecked Sendable {
     private var availableDisplays: [SCDisplay]?
     private var activeDisplayIndex = 0
     private var encoder: EncodeEngine?
+    // dinamik cozunurluk: ABR bitrate dusukken capture scale down, yukselince geri.
+    // hysteresis: dusme hizli, yukselme uzun stabilite gerektirir — flap onlemi
+    private var scaleFactor: Double = 1.0
+    private var scaleBaseW = 0
+    private var scaleBaseH = 0
+    private var lowBitrateSince: ContinuousClock.Instant?
+    private var highBitrateSince: ContinuousClock.Instant?
     private var pcmConverter: PcmConverter?
     private var cursorTracker: CursorTracker?
     private let injector = InputInjector()
@@ -183,6 +190,7 @@ final class HostController: NSObject, @unchecked Sendable {
                     },
                     onBitrate: { [weak self] bitrate in
                         self?.encoder?.setBitrate(Int(bitrate))
+                        self?.evaluateResolutionScale(bitrate: Int(bitrate))
                     },
                     onFps: { [weak self] fps in
                         guard let capture = self?.capture else { return }
@@ -490,6 +498,11 @@ final class HostController: NSObject, @unchecked Sendable {
         spanning = false
         self.capture = capture
         self.encoder = encoder
+        scaleFactor = 1.0
+        scaleBaseW = encWidth
+        scaleBaseH = encHeight
+        lowBitrateSince = nil
+        highBitrateSince = nil
         noteFrame()
     }
 
@@ -896,6 +909,46 @@ extension HostController: CaptureOutput {
     func captureEngine(_ engine: CaptureEngine, didCapture frame: CapturedFrame) {
         noteFrame()
         encoder?.encode(frame: frame)
+    }
+
+    /// ABR bitrate'a bagli cozunurluk olcegi: <2.5Mbps'de 3sn sonra %66'ya, orada
+    /// kalirsa %50'ye; >6Mbps 20sn stabilse kademeli geri yukari. Dusus hizli
+    /// (tek karar), yukselis temkinli (flap onlemi). SCK scaler encode input'unu
+    /// boyutlandirir, EncodeEngine boyut degisiminde kendini restart eder.
+    func evaluateResolutionScale(bitrate: Int) {
+        guard scaleBaseW > 0, let capture else { return }
+        let now = ContinuousClock.now
+        let steps: [Double] = [1.0, 0.66, 0.5]
+        let current = scaleFactor
+        if bitrate < 2_500_000 {
+            highBitrateSince = nil
+            if lowBitrateSince == nil { lowBitrateSince = now }
+            guard now - lowBitrateSince! >= .seconds(3) else { return }
+            let idx = steps.firstIndex(of: current) ?? 0
+            guard idx + 1 < steps.count else { return }
+            applyScale(steps[idx + 1], capture: capture)
+            lowBitrateSince = now
+        } else if bitrate > 6_000_000 {
+            lowBitrateSince = nil
+            guard current < 1.0 else { return }
+            if highBitrateSince == nil { highBitrateSince = now }
+            guard now - highBitrateSince! >= .seconds(20) else { return }
+            let idx = steps.firstIndex(of: current) ?? 0
+            applyScale(steps[max(0, idx - 1)], capture: capture)
+            highBitrateSince = now
+        } else {
+            lowBitrateSince = nil
+            highBitrateSince = nil
+        }
+    }
+
+    private func applyScale(_ factor: Double, capture: CaptureEngine) {
+        scaleFactor = factor
+        let w = max(2, Int(Double(scaleBaseW) * factor) & ~1)
+        let h = max(2, Int(Double(scaleBaseH) * factor) & ~1)
+        Task {
+            await capture.updateResolution(width: w, height: h)
+        }
     }
 
     func captureEngine(_ engine: CaptureEngine, didFail error: MediaError) {}

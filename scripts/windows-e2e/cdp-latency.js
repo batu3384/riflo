@@ -149,7 +149,7 @@ function httpJson(path) {
         if (f !== null && f >= 0 && Math.abs(f - ${target}) < 0.04) {
           return JSON.stringify({ lat: performance.now() - window._latT0, frac: f });
         }
-        await new Promise(r2 => setTimeout(r2, 4));
+        await new Promise(r2 => requestAnimationFrame(r2));
       }
       const lastF = window._latRead();
       return JSON.stringify({ timeout: true, lastFrac: lastF });

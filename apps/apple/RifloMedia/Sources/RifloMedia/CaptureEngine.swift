@@ -92,6 +92,27 @@ public final class CaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable 
         try? await stream.updateConfiguration(configuration)
     }
 
+    /// Dinamik çözünürlük: SCK scaler capture'i hedef boyuta indirir — encode input
+    /// boyutu degisir, EncodeEngine frame boyut mismatch'inde kendini restart eder.
+    /// ABR dusuk bant genisliginde algirdiginda kaliteyi bitarta bogulmadan korumanin
+    /// tek yolu cozunurlugu dusurmek (muadil parity).
+    public func updateResolution(width: Int, height: Int) async {
+        guard let stream, width > 0, height > 0 else { return }
+        guard width != lastConfiguration?.width || height != lastConfiguration?.height else { return }
+        let configuration = SCStreamConfiguration()
+        configuration.width = width
+        configuration.height = height
+        configuration.minimumFrameInterval = lastConfiguration?.minimumFrameInterval ?? CMTime(value: 1, timescale: 60)
+        configuration.queueDepth = lastConfiguration?.queueDepth ?? 4
+        configuration.pixelFormat = lastConfiguration?.pixelFormat ?? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        configuration.showsCursor = false
+        do {
+            try await stream.updateConfiguration(configuration)
+            lastConfiguration?.width = width
+            lastConfiguration?.height = height
+        } catch {}
+    }
+
     public func stop() async {
         guard let stream else { return }
         self.stream = nil

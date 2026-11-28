@@ -357,12 +357,18 @@ in git history; deliberately not implemented without PC access.
   apply_peer_found'da kopyalanıyor, platformLabel includes() ile eşliyor — zincir sağlam.
 - CDP captureScreenshot WebView2'de GPU composite'i yakalayamıyor (corrupt renkler,
   içerik boş) — görsel verification macOS Chrome iterate ile yapılmalı.
-- **Dinamik çözünürlük implementasyon planı** (sonraki tur ilk işi):
-  CaptureEngine.updateFrameRate zaten updateConfiguration kullanıyor — aynı pattern ile
-  width/height güncelleme mümkün. Zincir: ABR düşük bitrate algılar → capture scale down
-  (streamConfig.width/height) → EncodeEngine restart (VT session boyut sabit) → client
-  decoder boyut değişimini displayWidth/Height'tan zaten handle ediyor. Encoder restart
-  keyframe üretir — delta zinciri kesintisi sorun değil. Muadil parity eksigi.
+- **Dinamik çözünürlük IMPLEMENTE EDİLDİ** (muadil parity gap'i kapandı):
+  CaptureEngine.updateResolution (SCK updateConfiguration width/height) +
+  EncodeEngine auto-restart — encode input boyutu session'dan farklı gelince
+  VT session restart + keyframe zorlanır (testEncodeAutoRestartsOnResolutionChange
+  yeşil: restart keyframe + yeni parameter sets). Karar: HostController
+  evaluateResolutionScale — <2.5Mbps 3sn stabilse %66'ya, orada kalırsa %50'ye;
+  >6Mbps 20sn stabilse kademeli yukarı (flap hysteresis). Client tarafı: WebCodecs
+  decoder boyutu bitstream'den okur, displayWidth/Height callback'i zaten canvas
+  resize ediyor. SINIRLAR: span (çift monitör) pipeline scale kapsamıyor; Windows
+  native MftDecoder sized-init — boyut değişiminde kırılır ama webui WebCodecs
+  yolu bağışık. E2E doğrulama production Mac pair blocker'ına takılı — ABR'yi
+  düşük bitrate'a zorlayan network koşulu gerekir.
 
 ## Latency decomposition bulguları (2026-11-28, devam)
 
