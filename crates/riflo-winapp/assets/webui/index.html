@@ -1356,6 +1356,99 @@ document.getElementById('pair-done').addEventListener('click', () => {
 // ---- video player (WebCodecs) ----
 // wire codec: 1=hevc, 3=h264. kareler custom protocol'den binary cekilir:
 // [1B codec][1B keyframe][8B seq le][annexb]. seq artana kadar 204 doner.
+// wire formati length-prefixed NAL ([u32be len][nal] x N); WebCodecs description'suz
+// stream'de annexb start-code bekler. Donusturulmezse decoder kareleri parse edemez,
+// sessizce yutar — output 2fps'e duser (PC testinde kanitlandi: input 235fps output 2fps)
+function toAnnexB(payload) {
+  // hizli yol: annexb start-code zaten varsa dokunma
+  if (payload.length > 4 && payload[0] === 0 && payload[1] === 0 && payload[2] === 0 && payload[3] === 1) return payload;
+  let nalCount = 0;
+  for (let off = 0; off + 4 <= payload.length;) {
+    const l = (payload[off] << 24) | (payload[off + 1] << 16) | (payload[off + 2] << 8) | payload[off + 3];
+    if (l <= 0 || off + 4 + l > payload.length) return payload; // parse bozuk — length-prefixed degil, dokunma
+    nalCount++;
+    off += 4 + l;
+    if (off === payload.length) break;
+  }
+  if (nalCount === 0) return payload;
+  const out = new Uint8Array(payload.length + nalCount * 4);
+  let wpos = 0;
+  for (let off = 0; off + 4 <= payload.length;) {
+    const l = (payload[off] << 24) | (payload[off + 1] << 16) | (payload[off + 2] << 8) | payload[off + 3];
+    if (l <= 0 || off + 4 + l > payload.length) break;
+    out[wpos++] = 0; out[wpos++] = 0; out[wpos++] = 0; out[wpos++] = 1;
+    out.set(payload.subarray(off + 4, off + 4 + l), wpos);
+    wpos += l;
+    off += 4 + l;
+    if (off === payload.length) break;
+  }
+  return out.subarray(0, wpos);
+}
+
+// HEVC Windows hardware decode hvcC description ister — annexb stream ile decoder
+// kareleri sessizce yutar (h264 25fps cikarken hevc 1-2fps olcusunda kanitlandi).
+// Ilk keyframe'den VPS/SPS/PPS extract edip HEVCDecoderConfigurationRecord kurulur.
+function parseHevcNals(annexb) {
+  const nals = [];
+  let off = 0;
+  while (off + 5 < annexb.length) {
+    if (annexb[off] === 0 && annexb[off + 1] === 0 && annexb[off + 2] === 0 && annexb[off + 3] === 1) {
+      let end = annexb.length;
+      for (let j = off + 4; j + 3 < annexb.length; j++) {
+        if (annexb[j] === 0 && annexb[j + 1] === 0 && annexb[j + 2] === 1) { end = j; break; }
+        if (annexb[j] === 0 && annexb[j + 1] === 0 && annexb[j + 2] === 0 && annexb[j + 3] === 1) { end = j; break; }
+      }
+      const nal = annexb.subarray(off + 4, end);
+      if (nal.length > 0) nals.push({ type: (nal[0] >> 1) & 0x3f, data: nal });
+      off = end;
+    } else off++;
+  }
+  return nals;
+}
+
+function buildHvccDescription(vps, sps, pps) {
+  // SPS profile_tier_level parse: nal header 2 byte, sonra sps_video_parameter_set_id(4bit)
+  // + max_sub_layers_minus1(3bit) + reserved(1bit) = 1 byte; ardindan profile_tier_level:
+  // profile_space(2)+tier(1)+profile_idc(5) = 1 byte, compat 4 byte, constraint 6 byte, level 1 byte
+  if (sps.length < 15) return null;
+  const ptl = 3; // nal header(2) + sps header byte(1)
+  const profileIdc = sps[ptl] & 0x1f;
+  const compat = sps.slice(ptl + 1, ptl + 5);
+  const constraint = sps.slice(ptl + 5, ptl + 11);
+  const levelIdc = sps[ptl + 11];
+  const arrays = [
+    [32, vps], [33, sps], [34, pps],
+  ];
+  let size = 23;
+  for (const [, nals] of arrays) { size += 3; for (const n of nals) size += 2 + n.length; }
+  const out = new Uint8Array(size);
+  const dv = new DataView(out.buffer);
+  let p = 0;
+  out[p++] = 1; // configurationVersion
+  out[p++] = profileIdc; // profile_space/tier/profile_idc (space=0 tier=0 yaklasimi — sps ustu byte'i korur)
+  out[p - 1] = sps[ptl]; // tam byte'i koru (space+tier+idc)
+  out.set(compat, p); p += 4;
+  out.set(constraint, p); p += 6;
+  out[p++] = levelIdc;
+  dv.setUint16(p, 0xf000); p += 2; // min_spatial_segmentation_idc unknown
+  out[p++] = 0xfc; // parallelismType unknown
+  out[p++] = 0xfc | 1; // chromaFormat 4:2:0
+  out[p++] = 0xf8; // bitDepthLumaMinus8 = 0
+  out[p++] = 0xf8; // bitDepthChromaMinus8 = 0
+  dv.setUint16(p, 0); p += 2; // avgFrameRate unknown
+  out[p++] = 0x0f; // constantFrameRate=0 numTemporalLayers=1 temporalIdNested=0 lengthSizeMinusOne=3
+  out[p++] = arrays.length;
+  for (const [type, nals] of arrays) {
+    out[p++] = type; // array_completeness=0 + nal type
+    dv.setUint16(p, nals.length); p += 2;
+    for (const n of nals) {
+      dv.setUint16(p, n.length); p += 2;
+      out.set(n, p); p += n.length;
+    }
+  }
+  return out;
+}
+
 const VideoPlayer = {
   decoder: null,
   codec: 0,
@@ -1459,11 +1552,15 @@ const VideoPlayer = {
         VideoPlayer.onDecoderError();
       },
     });
-    this.decoder.configure({
+    const cfg = {
       codec: codecStr,
       hardwareAcceleration: 'prefer-hardware',
       optimizeForLatency: true,
-    });
+    };
+    // hevc windows hardware decode ancak hvcc description ile calisiyor — annexb
+    // stream'de decoder kareleri yutuyordu (h264 25fps / hevc 1fps olcumu)
+    if (codec !== 3 && this._hvcc) cfg.description = this._hvcc;
+    this.decoder.configure(cfg);
     this.codec = codec;
     jslog('video decoder configure codec=' + codec);
   },
@@ -1501,7 +1598,26 @@ const VideoPlayer = {
             this.lastSeq = seq;
             this.bytes += payload.length;
             if (!this._keySeen && !keyframe) continue; // decoder ancak keyframe ile acilir
-            if (keyframe) this._keySeen = true;
+            if (keyframe) {
+              this._keySeen = true;
+              // hevc hardware decode icin hvcc description — ilk keyframe'den extract
+              if (codec !== 3 && !this._hvcc) {
+                const nals = parseHevcNals(payload);
+                const vps = [], sps = [], pps = [];
+                for (const n of nals) {
+                  if (n.type === 32) vps.push(n.data);
+                  else if (n.type === 33) sps.push(n.data);
+                  else if (n.type === 34) pps.push(n.data);
+                }
+                if (vps.length && sps.length && pps.length) {
+                  this._hvcc = buildHvccDescription(vps, sps, pps);
+                  jslog('hvcc description kuruldu vps=' + vps.length + ' sps=' + sps.length + ' pps=' + pps.length + (this._hvcc ? '' : ' (HATA)'));
+                  // decoder descriptionsuz configure edildiyse hvcc ile reconfigure —
+                  // aksi halde ilk keyframe'in sonrasi hic decode edilemez
+                  if (this.decoder) { try { this.decoder.close(); } catch (_) {} this.decoder = null; this.codec = 0; }
+                }
+              }
+            }
             this.configure(codec);
             if (this.decoder && this.decoder.state === 'configured') {
               try {
@@ -1511,7 +1627,7 @@ const VideoPlayer = {
               this.decoder.decode(new EncodedVideoChunk({
                 type: keyframe ? 'key' : 'delta',
                 timestamp: this._tsCounter,
-                data: payload,
+                data: toAnnexB(payload),
               }));
               } catch (decErr) { console.error('decode-chunk', decErr && decErr.message ? decErr.message : decErr); }
               // decoder queue tasmasin — derinlik yuksekse biraz bekle
