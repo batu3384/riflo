@@ -127,6 +127,23 @@ impl RifloConnection {
         self.inner.close_reason().is_some()
     }
 
+    /// Host'un trust-red close'u ile kapanıp kapanmadığı. Asimetrik trust
+    /// self-heal: client bu bayrağı görünce stale trust kaydını düşürüp yeniden
+    /// eşleştirme akışı açar — sessiz deadlock yerine.
+    /// İki kod kabul edilir: dominant sinyal endpoint katmanının
+    /// CONNECTION_CLOSE_AUTH_FAILURE'ı (trust policy accept'te reddeder),
+    /// legacy/fallback uygulama katmanının close(1)'i (pairing-armed race).
+    pub fn closed_as_untrusted(&self) -> bool {
+        match self.inner.close_reason() {
+            Some(iroh::endpoint::ConnectionError::ApplicationClosed(close)) => {
+                let code = close.error_code.into_inner();
+                code == u64::from(crate::CONNECTION_CLOSE_AUTH_FAILURE)
+                    || code == CLOSE_CODE_UNTRUSTED
+            }
+            _ => false,
+        }
+    }
+
     /// Kapanma nedeninin okunabilir özeti — teşhis logları için.
     pub fn close_reason_text(&self) -> String {
         match self.inner.close_reason() {
@@ -136,6 +153,10 @@ impl RifloConnection {
     }
 
 }
+
+/// Host'un trust-olmayan client'ı reddettiği application close kodu —
+/// accept loop'u bununla kapatır, client `closed_as_untrusted` ile tanır.
+pub const CLOSE_CODE_UNTRUSTED: u64 = 1;
 
 async fn write_preamble(send: &mut SendStream, kind: StreamKind) -> Result<()> {
     let mut preamble = [0_u8; STREAM_PREAMBLE_LEN];

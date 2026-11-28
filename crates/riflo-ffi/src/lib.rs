@@ -515,13 +515,20 @@ pub unsafe extern "C" fn riflo_host_create(out_host: *mut *mut RifloHost) -> i32
                                 .read()
                                 .map(|guard| guard.clone())
                                 .unwrap_or_default();
-                            let _ = riflo_net::handle_pairing_connection(
+                            let paired = riflo_net::handle_pairing_connection(
                                 &candidate, &pairing, &trusted, &host_pub, &name,
                             )
-                            .await;
+                            .await
+                            .unwrap_or(false);
+                            if !paired {
+                                // normal-connect client pairing handler'a düştü (asimetrik
+                                // trust: client host'u trusted sanıyor ama host unutmuş) —
+                                // ayırt edilebilir close ile kapat ki client self-heal edebilsin
+                                candidate.close(riflo_net::CONNECTION_CLOSE_AUTH_FAILURE, b"untrusted peer");
+                            }
                             continue;
                         }
-                        candidate.close(1, b"untrusted");
+                        candidate.close(riflo_net::CONNECTION_CLOSE_AUTH_FAILURE, b"untrusted peer");
                     }
                 });
             }
@@ -1456,10 +1463,12 @@ unsafe fn connect_impl(
         })
     };
 
+    let untrusted_probe = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let result = block_on_anywhere(async {
         let connection = unsafe { (*client).endpoint.connect(&discovered) }
             .await
             .ok()?;
+        let conn_probe = connection.clone();
         let (video_tx, video_rx) = mpsc::channel(VIDEO_CHANNEL_CAPACITY);
         let (audio_tx, audio_rx) = mpsc::channel(AUDIO_CHANNEL_CAPACITY);
         let dispatcher = Arc::new(DatagramDispatcher::start(
@@ -1497,7 +1506,7 @@ unsafe fn connect_impl(
                 }
             })
         };
-        let session = ClientSession::new(
+        let session = match ClientSession::new(
             connection,
             Arc::clone(&dispatcher),
             riflo_net::ClientMediaPipeline {
@@ -1512,7 +1521,19 @@ unsafe fn connect_impl(
             ReassemblerConfig::default(),
         )
         .await
-        .ok()?;
+        {
+            Ok(session) => session,
+            Err(err) => {
+                // asimetrik trust self-heal: host bizi untrusted close'uyla reddettiyse
+                // generic hata yerine ayırt edilebilir sinyal — client stale trust'ını
+                // düşürüp re-pair akışı açabilir
+                if conn_probe.closed_as_untrusted() {
+                    untrusted_probe.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                eprintln!("riflo-ffi: client session kurulumu başarısız: {err}");
+                return None;
+            }
+        };
         // spec: son kullanım zamanı oturum kurulumunda güncellenir
         if let Ok(key) = riflo_crypto::DevicePublicKey::from_bytes(peer.as_bytes()) {
             let _ = unsafe { &*client }.trusted.touch(&key);
@@ -1537,6 +1558,9 @@ unsafe fn connect_impl(
             unsafe { *out_session = Box::into_raw(boxed) };
             0
         }
+        // -10: host bizi untrusted reddetti — client stale trust kaydını düşürüp
+        // yeniden eşleştirme akışı açmalı (asimetrik trust self-heal)
+        None if untrusted_probe.load(std::sync::atomic::Ordering::Relaxed) => -10,
         None => -3,
     }
 }

@@ -276,17 +276,23 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
                 continue;
             }
             if accept_state.pairing.is_armed() {
-                let _ = riflo_net::handle_pairing_connection(
+                let paired = riflo_net::handle_pairing_connection(
                     &candidate,
                     &accept_state.pairing,
                     &accept_trusted,
                     &host_pub,
                     &accept_name,
                 )
-                .await;
+                .await
+                .unwrap_or(false);
+                if !paired {
+                    // asimetrik trust: client trusted sanıp normal connect açmış —
+                    // ayırt edilebilir close, client self-heal edebilsin
+                    candidate.close(riflo_net::CONNECTION_CLOSE_AUTH_FAILURE, b"untrusted peer");
+                }
                 continue;
             }
-            candidate.close(1, b"untrusted");
+            candidate.close(riflo_net::CONNECTION_CLOSE_AUTH_FAILURE, b"untrusted peer");
         }
     });
 

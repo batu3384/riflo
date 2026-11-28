@@ -6,6 +6,10 @@ public enum RifloError: Error, Sendable {
     case internalError
     case networkError
     case closed
+    /// Host bu cihazı trusted olarak tanımıyor — asimetrik trust: client host'u
+    /// trusted sanıyordu ama host unutmuş (reinstall/keychain wipe). Client stale
+    /// trust kaydını düşürüp yeniden eşleştirme akışı açmalı.
+    case untrustedByHost
     case unknown(Int32)
     case operationFailed(String)
 
@@ -15,6 +19,7 @@ public enum RifloError: Error, Sendable {
         case -2: self = .internalError
         case -3: self = .networkError
         case -4: self = .closed
+        case -10: self = .untrustedByHost
         default: self = .unknown(status)
         }
     }
@@ -27,6 +32,7 @@ extension RifloError: CustomStringConvertible {
         case .internalError: return "internalError"
         case .networkError: return "networkError"
         case .closed: return "closed"
+        case .untrustedByHost: return "untrustedByHost"
         case .unknown(let code): return "unknown(\(code))"
         case .operationFailed(let msg): return "operationFailed(\(msg))"
         }
@@ -40,6 +46,7 @@ extension RifloError: CustomStringConvertible {
         case .internalError: return "Cihaz kimliği geçersiz veya ağda çözümlenemedi"
         case .networkError: return "Cihaza ulaşılamadı — çevrimdışı olabilir veya ağ bağlantınızı kontrol edin"
         case .closed: return "Bağlantı karşı tarafça kapatıldı"
+        case .untrustedByHost: return "Karşı cihaz bu cihazı tanımıyor — yeniden eşleştirme gerekli. Eşleştirme kaydı temizlendi; cihaza dokunup yeni kod ile tekrar eşleştirin."
         case .unknown(let code): return "Beklenmeyen hata (kod \(code))"
         case .operationFailed(let msg): return msg
         }

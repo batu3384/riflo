@@ -211,6 +211,7 @@ public final class RemoteSession: Identifiable {
         })
         state = .connecting
         let target = device.connectTarget
+        let deviceId = device.id
         let client = client
         let decoder = decoder
         let audio = audio
@@ -277,6 +278,11 @@ public final class RemoteSession: Identifiable {
                 box.set(session)
                 await self?.didConnect(session)
             } catch {
+                // asimetrik trust self-heal: host bizi tanımıyorsa stale trust kaydını
+                // düşür — sonraki deneme doğrudan connect yerine eşleştirme akışı açar
+                if case .untrustedByHost = (error as? RifloError) ?? .closed {
+                    try? client.revokePeer(deviceId)
+                }
                 let message = (error as? RifloError)?.userFacingMessage ?? L10n.s("Bağlantı kurulamadı.")
                 await self?.didFail(message)
             }

@@ -216,6 +216,7 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
     .await
     .map_err(|_| "bağlantı kurulamadı (eşleşme var mı?): 10sn zaman aşımı".to_string())?
     .map_err(|e| format!("bağlantı kurulamadı (eşleşme var mı?): {e}"))?;
+    let conn_probe = connection.clone();
 
     // fragment kanalı: tek keyframe burst'ü ~90+ fragment olabiliyor (100KB/1100B) —
     // 64 kapasite keyframe fragmentlerini try_send ile düşürüp frame'i hiç
@@ -340,7 +341,15 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
         ReassemblerConfig::default(),
     )
     .await
-    .map_err(|e| format!("oturum açılamadı: {e}"))?);
+    .map_err(|e| {
+        // asimetrik trust self-heal: host bizi untrusted reddettiyse kullanıcıya
+        // yeniden eşleştirme gerektiğini açıkça söyle — sessiz generic hata yerine
+        if conn_probe.closed_as_untrusted() {
+            "UNTRUSTED: host bu cihazı tanımıyor — yeniden eşleştirme gerekli (host yeniden kurulmuş veya trust kayıtları silinmiş olabilir)".to_string()
+        } else {
+            format!("oturum açılamadı: {e}")
+        }
+    })?);
 
     // istemci yetenekleri: HEVC+H264 decode, 120fps tavanı
     let _ = session

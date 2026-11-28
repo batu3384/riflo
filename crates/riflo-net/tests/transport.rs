@@ -65,6 +65,94 @@ async fn endpoint_pair() -> EndpointPair {
     }
 }
 
+/// Asimetrik trust self-heal: host client'i tanimiyor (reinstall/keychain wipe
+/// senaryosu) ama client host'a hala guveniyor. Endpoint katmani reject eder —
+/// client closed_as_untrusted() ile ayirt edebilmeli, generic network hatasi degil.
+#[tokio::test]
+async fn untrusted_rejection_is_distinguishable_for_self_heal() {
+    let host_identity = DeviceIdentity::generate().expect("generate host identity");
+    let client_identity = DeviceIdentity::generate().expect("generate client identity");
+
+    // host client'a GÜVENMİYOR — asimetrik senaryo
+    let host_peers = Arc::new(TrustedPeers::new());
+    // client host'a hâlâ güveniyor (stale trust) — pre-check'i geçer
+    let client_peers = Arc::new(TrustedPeers::new());
+    client_peers
+        .trust(host_identity.public_key())
+        .expect("trust host");
+
+    let host_policy: Arc<dyn TrustPolicy> = host_peers;
+    let client_policy: Arc<dyn TrustPolicy> = client_peers;
+    let host = RifloEndpoint::bind(
+        EndpointConfig::new(host_identity, NetworkMode::LanOnly, host_policy)
+            .with_bind_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)),
+    )
+    .await
+    .expect("bind host endpoint");
+    let client = RifloEndpoint::bind(
+        EndpointConfig::new(client_identity, NetworkMode::LanOnly, client_policy)
+            .with_bind_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)),
+    )
+    .await
+    .expect("bind client endpoint");
+
+    let host_port = host.primary_udp_port().expect("host UDP port");
+    let host_peer = DiscoveredPeer::lan(
+        host.local_peer(),
+        vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), host_port)],
+    )
+    .expect("host peer address");
+
+    let accept_host = pair_host_clone(&host);
+    // accept() trusted bağlantı gelene kadar loop'lar — untrusted senaryoda hiç
+    // dönmez; timeout ile "session kurulamadı" kanıtlanır
+    let accept_task = tokio::spawn(async move {
+        tokio::time::timeout(std::time::Duration::from_millis(1500), accept_host.accept()).await
+    });
+
+    let connect_result = client.connect(&host_peer).await;
+    let accept_result = accept_task.await.expect("accept join");
+
+    // host tarafı: endpoint hiç accept dönmemeli (policy reject) veya hemen kapanmalı
+    // client tarafı: iki yarıştan biri — ya connect hatası ya da bağlanıp ilk işlemde düşme
+    match connect_result {
+        Ok(conn) => {
+            // bağlantı kurulduysa close frame'i kısa sürede ulaşır — stream açma
+            // başarısız olmalı ve close_reason untrusted olarak tanınmalı
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let stream_result = conn.open_bi_stream(StreamKind::Control).await;
+            assert!(
+                stream_result.is_err() || conn.is_closed(),
+                "untrusted client stream açabildi — host reject etmiyor"
+            );
+            assert!(
+                conn.closed_as_untrusted(),
+                "close reason untrusted olarak tanınmadı: {}",
+                conn.close_reason_text()
+            );
+        }
+        Err(err) => {
+            // connect yarışı close'un lehine bitti — hata auth failure içermeli.
+            // typed classification henüz connect path'inde yok — display üzerinden
+            // doğrula (close frame'in ulaştığının kanıtı)
+            let text = format!("{err}");
+            assert!(
+                text.contains("untrusted") || text.contains("1380319233") || text.contains("closed"),
+                "connect hatası auth rejection izi taşımıyor: {text}"
+            );
+        }
+    }
+    // host accept timeout'a düşmeli — reject edilen bağlantı session olamaz
+    assert!(
+        accept_result.is_err(),
+        "untrusted client host'ta session elde etti — trust policy çalışmıyor"
+    );
+}
+
+fn pair_host_clone(endpoint: &RifloEndpoint) -> RifloEndpoint {
+    endpoint.clone()
+}
+
 #[tokio::test]
 async fn mutually_authenticated_control_stream_roundtrip() {
     let pair = endpoint_pair().await;
