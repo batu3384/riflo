@@ -348,6 +348,13 @@ func connectMain() {
                 frames.lock.unlock()
             }
         )
+        // rust core file transfer izolasyon testi: advertise harness 3sn sonra
+        // teklif eder — offer client'a ulasiyor mu (ios bypass)
+        session.setFileOfferHandler { offer in
+            print("e2e-connect: FILE OFFER GELDI name=\(offer.name) size=\(offer.size)")
+            fflush(stdout)
+            try? session.acceptFile(transferId: offer.transferId, destPath: "/tmp/riflo-recv/conn-\(offer.name)")
+        }
         print("CONNECT PASS: oturum kuruldu — host onayı kabul edildi")
         fflush(stdout)
         // input e2e: pc tarafinda cursor pozisyonu degisimi observable kanit.
