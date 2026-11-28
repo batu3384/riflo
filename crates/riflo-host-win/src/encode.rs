@@ -291,6 +291,26 @@ impl MftEncoder {
         }
     }
 
+    /// MF_MT_MPEG_SEQUENCE_HEADER blob'unu output type'tan okur (annexb VPS/SPS/PPS).
+    /// Encoder ilk keyframe'i uretmeden once dolu olmayabilir — encode akisi sirasinda
+    /// cagrilmasi gerekir. Windows MFT keyframe'lerine parameter setleri GOMMEZ;
+    /// apple decode zinciri her keyframe'de extract bekler — host prepend etmeli.
+    pub fn sequence_header(&self) -> Option<Vec<u8>> {
+        use windows::Win32::Media::MediaFoundation::MF_MT_MPEG_SEQUENCE_HEADER;
+        unsafe {
+            let out_type = self.transform.GetOutputCurrentType(0).ok()?;
+            let len = out_type.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER).ok()?;
+            if len == 0 || len > 4096 {
+                return None;
+            }
+            let mut buf = vec![0_u8; len as usize];
+            out_type
+                .GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut buf, None)
+                .ok()?;
+            Some(buf)
+        }
+    }
+
     /// Encoder'ı yeniden kurmadan keyframe zorlar — akış kesintisiz devam eder.
     pub fn force_keyframe(&self) -> bool {
         use windows::Win32::Media::MediaFoundation::CODECAPI_AVEncVideoForceKeyFrame;

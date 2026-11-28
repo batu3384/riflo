@@ -325,9 +325,29 @@ pub fn run_capture_loop(
             // keyframe bayrağı bitstream'den okunur — zorlanan IDR'ler de doğru işaretlenir;
             // sonradan katılan client yalnızca bu bayrakla parametre setlerini kurar
             let keyframe = sequence_timestamp == 0 || is_hevc_keyframe(&output.data);
+            // windows MFT keyframe'lerine vps/sps/pps GOMMEZ — apple decode zinciri
+            // (ve webcodecs) her keyframe'de parameter setleri bitstream'de bekler.
+            // sequence header blob'unu length-prefixed'e cevirip prepend ediyoruz;
+            // yoksa macOS/ios client hic decode baslatamiyordu (harness'ta kanitli)
+            let data = if keyframe {
+                match encoder.sequence_header() {
+                    Some(annexb) if !annexb.is_empty() => {
+                        let mut lp = crate::wire::annexb_to_length_prefixed(&annexb);
+                        if lp.is_empty() {
+                            output.data
+                        } else {
+                            lp.extend_from_slice(&output.data);
+                            lp
+                        }
+                    }
+                    _ => output.data,
+                }
+            } else {
+                output.data
+            };
             for target in &targets {
                 let _ = target.send_video_frame(
-                    &output.data,
+                    &data,
                     sequence_timestamp,
                     riflo_protocol::Codec::Hevc,
                     0,

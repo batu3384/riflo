@@ -171,3 +171,53 @@ mod tests {
         assert!(build_hvcc_from_length_prefixed(&wire).is_none());
     }
 }
+
+/// Annex B start-code'lu NAL dizisini length-prefixed wire formatina cevirir.
+/// MF sequence header blob'u annexb gelir; wire formati length-prefixed oldugu
+/// icin keyframe prepend'inde donusum gerekir.
+pub fn annexb_to_length_prefixed(data: &[u8]) -> Vec<u8> {
+    // start-code sinirlarini bul (00 00 01 veya 00 00 00 01)
+    let mut starts: Vec<(usize, usize)> = Vec::new(); // (nal_baslangic, sc_len)
+    let mut i = 0_usize;
+    while i + 3 <= data.len() {
+        if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+            starts.push((i + 3, 3));
+            i += 3;
+        } else if i + 4 <= data.len()
+            && data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 0 && data[i + 3] == 1
+        {
+            starts.push((i + 4, 4));
+            i += 4;
+        } else {
+            i += 1;
+        }
+    }
+    let mut out = Vec::with_capacity(data.len());
+    for (idx, (start, _)) in starts.iter().enumerate() {
+        let end = if idx + 1 < starts.len() {
+            // sonraki start-code'un baslangici: sc_len kadar geri
+            let (ns, nsl) = starts[idx + 1];
+            ns - nsl
+        } else {
+            data.len()
+        };
+        if end <= *start {
+            continue;
+        }
+        let nal = &data[*start..end];
+        // trailing zero'lar start-code'un parcasi olabilir — trim
+        let nal_len = {
+            let mut l = nal.len();
+            while l > 1 && nal[l - 1] == 0 {
+                l -= 1;
+            }
+            l
+        };
+        if nal_len == 0 {
+            continue;
+        }
+        out.extend_from_slice(&(nal_len as u32).to_be_bytes());
+        out.extend_from_slice(&nal[..nal_len]);
+    }
+    out
+}
