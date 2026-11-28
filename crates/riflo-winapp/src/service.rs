@@ -237,18 +237,37 @@ fn agent_watch_loop() {
                 }
             }
             if child.is_none() {
-                match spawn_agent_in_console_session(&exe) {
-                    Ok(h) => {
-                        log_line("agent başlatıldı");
-                        child = Some(h);
-                    }
-                    Err(e) => {
-                        log_line(&format!("agent başlatılamadı: {e}"));
+                // agent zaten çalışıyorsa (kullanıcı/test launcher başlattıysa) spawn
+                // etme — yeni instance tek-instance mutex'inden hemen çıkar ve watchdog
+                // crash-loop'a girerdi. mutex session-local, servis göremez — process
+                // enumeration ile console oturumundaki agent'ı bul.
+                if agent_running_in_console() {
+                    // adopt edilemez (handle yok) — izleme pasif kalır; agent ölürse
+                    // bir sonraki turda yokluğu görülüp yenisi başlatılır
+                } else {
+                    match spawn_agent_in_console_session(&exe) {
+                        Ok(h) => {
+                            log_line("agent başlatıldı");
+                            child = Some(h);
+                        }
+                        Err(e) => {
+                            log_line(&format!("agent başlatılamadı: {e}"));
+                        }
                     }
                 }
             }
         }
-        std::thread::sleep(std::time::Duration::from_secs(5));
+        // 5sn'lik turu dilimle — SCM stop isteğine 500ms içinde yanıt verilsin,
+        // yoksa servis STOP_PENDING'de takılı kalıyor (10sn'lik shutdown'larda sorun)
+        for _ in 0..10 {
+            unsafe {
+                #[allow(static_mut_refs)]
+                if STOP_REQUESTED {
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
     }
 }
 
@@ -308,5 +327,52 @@ fn spawn_agent_in_console_session(exe: &std::path::Path) -> Result<HANDLE, Strin
                 Err(format!("CreateProcessAsUser: {e}"))
             }
         }
+    }
+}
+
+/// Console oturumunda çalışan riflo.exe agent'ı var mı — servis process'ini
+/// (session 0) ve kendini hariç tutar. Toolhelp32 snapshot ile tarar.
+fn agent_running_in_console() -> bool {
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW,
+        PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+    };
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return false; // snapshot alınamazsa spawn'a izin ver — watchdog düzeltir
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let self_pid = GetCurrentProcessId();
+        let mut found = false;
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                let name_len = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
+                let name = String::from_utf16_lossy(&entry.szExeFile[..name_len]);
+                if name.eq_ignore_ascii_case("riflo.exe") && entry.th32ProcessID != self_pid {
+                    // session 0'daki servis process'leri de riflo.exe — yalnızca
+                    // console oturumundaki (session > 0) agent sayılır
+                    let mut session_id = 0u32;
+                    if windows::Win32::System::RemoteDesktop::ProcessIdToSessionId(
+                        entry.th32ProcessID,
+                        &mut session_id,
+                    )
+                    .is_ok()
+                        && session_id > 0
+                    {
+                        found = true;
+                        break;
+                    }
+                }
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snapshot);
+        found
     }
 }

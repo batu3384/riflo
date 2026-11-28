@@ -885,3 +885,13 @@ Onceki "bos log" test altyapisi hatasiydi (log loopback modunda, pc advertise'e 
 PC flutter: zip indirme yavas (47MB+/1GB), rustup kurulu, VS2022 BuildTools+MSVC var,
 git+cmake var. Windows flutter build dogrulamasi SONRAKI OTURUMDA — zip tamamlaninca:
 C:\flutter-sdk\bin\flutter.bat + repo clone + flutter build windows.
+
+## Windows servis durumu (PC'de e2e kanıtlı, 2026-11 devam oturumu)
+
+- `--service-install/remove` SCM entegrasyonu çalışıyor (AUTO_START), `--service-run` watch-loop 5sn tur
+- Kanıtlı davranışlar: agent zaten console session'da çalışıyorsa servis spawn ETMİYOR (Toolhelp32 process enum — mutex `Local\` session-local olduğundan servis göremez); agent ölünce console oturumuna yeniden spawn (`WTSGetActiveConsoleSessionId`+`CreateProcessAsUserW`, `winsta0\default`, Session 1'de webview2 canlı doğrulandı)
+- Servis log'u `C:\Windows\Temp\riflo-service.log` — Türkçe karakterler SSH cat'te mojibake görünür, yanıltıcı olmasın
+- Tuzak: `taskkill /F /IM riflo.exe` hem agent'ı HEM servisi öldürür (aynı exe adı) — watchdog testi `taskkill /PID` ile yapılmalı; servis böyle ölürse SCM exit 1067 gösterir, bug değil
+- Tuzak: servis-spawn agent test env'lerini (RIFLO_CDP, WEBVIEW2_USER_DATA_FOLDER, RIFLO_WEBUI_HTML) taşımaz — CDP smoke yalnızca launcher-agent'ta çalışır; ürün davranışı bu, bug değil
+- Kalan dilimler: UAC/kilit ekranı input piping (secure desktop'ta yalnız SYSTEM+UIAccess enjekte eder — agent input'u named pipe ile servise iletmeli), reboot persistence e2e (AUTO_START konfigürasyonu doğrulandı, donanım restart testi yapılmadı), no-console-session bekleme davranışı
+
