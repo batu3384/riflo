@@ -24,6 +24,15 @@ Bilinen Windows PC test ortami tuzaklari (hepsi dogrulanmis):
 - discovery task'ine keyring erisimi SOKMA — blocking kitler (OnceLock cache zorunlu)
 - zombi webview2'ler user-data-dir'i kilitler — deploy oncesi ikisini de oldur
 - WEBVIEW2_USER_DATA_FOLDER custom path zorunlu (Chromium 136+), RIFLO_CDP=1
+- MFT encoder annexb uretir, wire standardi length-prefixed (avcc) — HER encoder
+  output'u annexb_to_length_prefixed'den gecmeli. annexb gonderilirse apple client
+  hic decode baslatamaz (extractParameterSets length parse eder). MFT sequence
+  header attribute'unu expose ETMEZ; vps/sps/pps ilk keyframe'den cache'lenip
+  sonraki keyframe'lere prepend edilir (MFT yalniz ilk IDR'ye gomer)
+- mac->pc e2e harness'i: RIFLO_CONNECT_PEER=<hex-prefix> RifloE2EHarness --connect
+  (video+input+pano+ses hepsi olcumlu). input/pano ssh winstation'indan
+  okunamaz — pc host log'u tek guvenilir kanit
+
 
 
 Windows client remote cursor uçtan uca doğrulandı: harness periyodik cursor
