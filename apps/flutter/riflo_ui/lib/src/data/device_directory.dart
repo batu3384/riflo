@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import 'chat_store.dart';
 import 'device_model.dart';
 import 'riflo_backend.dart';
 
@@ -10,10 +11,21 @@ enum DirectoryStatus { starting, ready, failed }
 /// macOS DeviceDirectory semantiginin Flutter karsiligi: mDNS online kayitlari
 /// + kalici trust kayitlari tek cihaz listesinde birlesir.
 class RifloDirectory extends ChangeNotifier {
-  RifloDirectory({required this.backend, required this.deviceName});
+  RifloDirectory({required this.backend, required this.deviceName}) {
+    // Sidebar rozeti ve Bu Mac karti hostChat degisiminde de tazelenmeli —
+    // directory dinleyicileri tek animasyon kaynagi olarak kullanir.
+    hostChat.addListener(notifyListeners);
+  }
 
   final RifloBackend backend;
   final String deviceName;
+
+  /// Host tarafi sohbet store'u — apple HostService.ChatStore parity'si:
+  /// uzak client mesajlari kind="chat" host event'iyle duser, gonderim tum
+  /// aktif istemci oturumlarina fan-out edilir, son oturum kapaninca reset.
+  late final ChatController hostChat = ChatController(
+    send: backend.hostSendChat,
+  );
 
   DirectoryStatus status = DirectoryStatus.starting;
   String failureMessage = '';
@@ -55,8 +67,19 @@ class RifloDirectory extends ChangeNotifier {
         onError: (_) {},
       );
       _hostSub = backend.watchHostEvents().listen((event) async {
+        // kind="chat": trust/localinfo tazelemesi gerektirmez — mesaj dogrudan
+        // host sohbet store'una duser (apple receiveChat parity'si).
+        if (event.kind == 'chat') {
+          if (event.text.isNotEmpty) hostChat.receive(event.text);
+          return;
+        }
         await refreshTrusted();
         await refreshLocalInfo();
+        // apple HostController parity'si: sohbet gecmisi oturum kapsamlidir —
+        // son istemci oturumu kapandiginda store reset'lenir.
+        if (event.kind == 'session_ended' && localInfo.activeSessions == 0) {
+          hostChat.reset();
+        }
       }, onError: (_) {});
     } catch (error) {
       status = DirectoryStatus.failed;
@@ -213,6 +236,7 @@ class RifloDirectory extends ChangeNotifier {
   void dispose() {
     unawaited(_discoverySub?.cancel() ?? Future<void>.value());
     unawaited(_hostSub?.cancel() ?? Future<void>.value());
+    hostChat.dispose();
     super.dispose();
   }
 }

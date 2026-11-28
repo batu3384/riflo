@@ -21,3 +21,8 @@ riflo-protocol = { path = "../../../../crates/riflo-protocol" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 riflo-host-win = { path = "../../../../crates/riflo-host-win", features = ["net-session"] }
+
+[lints.rust]
+# flutter_rust_bridge::frb attribute makrosu cfg(frb_expand) isaretleri uretir;
+# rustc check-cfg bunu tanimadigindan ignore icin bilincli olarak sessiz.
+unexpected_cfgs = { level = "allow", check-cfg = ["cfg(frb_expand)"] }

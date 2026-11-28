@@ -7,6 +7,8 @@ import '../data/device_model.dart';
 import '../data/session_bridge.dart';
 import '../rust/api.dart';
 import '../theme/riflo_theme.dart';
+import 'audio/audio_playback_controller.dart';
+import 'audio/pcm_audio_bridge.dart';
 import 'cursor/remote_cursor.dart';
 import 'reconnect_controller.dart';
 import 'riflo_strings.dart';
@@ -37,6 +39,7 @@ class RemoteSessionPage extends StatefulWidget {
     required this.onClose,
     this.videoBridge,
     this.sessionBridge,
+    this.audioBridge,
   });
 
   final RifloDevice device;
@@ -47,6 +50,9 @@ class RemoteSessionPage extends StatefulWidget {
 
   /// Test enjeksiyonu — null ise production FRB session bridge'i kurulur.
   final RifloSessionBridge? sessionBridge;
+
+  /// Test enjeksiyonu — null ise production MethodChannel audio bridge'i.
+  final PcmAudioBridge? audioBridge;
 
   @override
   State<RemoteSessionPage> createState() => _RemoteSessionPageState();
@@ -63,6 +69,14 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     bridge: widget.sessionBridge ?? const FrbSessionBridge(),
     hostIsWindows: widget.device.platform == DevicePlatform.windows,
     isOnlinePath: !widget.device.isOnline,
+  );
+
+  /// Uzak ses playout zinciri — rust jitter/pacing ciktisini native render
+  /// halkasina forward eder. Reconnect'te dokunulmaz: rust broadcast stream'i
+  /// oturumlar ustu yasar, yeni oturumun frameleri ayni dinleyiciye duser.
+  late final AudioPlaybackController _audio = AudioPlaybackController(
+    bridge: widget.audioBridge ?? MethodChannelAudioBridge(),
+    pcmStreamFactory: () => watchAudioPcm().map((dto) => dto.samples),
   );
 
   /// Klavye input'u bu node'a akar — oturum sayfasi acikken yazilan her tus
@@ -175,6 +189,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
       try {
         _session.start();
       } catch (_) {}
+      _audio.start();
       _statsTimer = Timer.periodic(
         const Duration(seconds: 1),
         (_) => unawaited(_pollStats()),
@@ -342,6 +357,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     try {
       await _bridge.shutdown();
     } catch (_) {}
+    unawaited(_audio.dispose());
     try {
       await disconnectDevice();
     } catch (_) {}
@@ -356,6 +372,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     _keyFocus.dispose();
     _session.dispose();
     unawaited(_bridge.shutdown().catchError((_) {}));
+    unawaited(_audio.dispose());
     unawaited(disconnectDevice().catchError((_) {}));
     super.dispose();
   }

@@ -219,10 +219,14 @@ class HostEvent {
     required this.kind,
     required this.peerId,
     required this.name,
+    this.text = '',
   });
   final String kind;
   final String peerId;
   final String name;
+
+  /// Yalniz `chat` kind'inda uzak client'in mesaji; diger kind'lerde bos.
+  final String text;
 }
 
 enum PairingErrorKind { wrongOrExpired, unreachable, unknown }

@@ -180,6 +180,12 @@ abstract final class S {
       RifloL10n.t('chatMessagePlaceholder');
   static String get chatSend => RifloL10n.t('chatSend');
   static String get chatSendFailed => RifloL10n.t('chatSendFailed');
+  static String get hostChatDetail => RifloL10n.t('hostChatDetail');
+  static String get openChat => RifloL10n.t('openChat');
+  static String newMessages(int count) =>
+      RifloL10n.f('newMessages', {'count': count});
+  static String get chatRequiresActiveSession =>
+      RifloL10n.t('chatRequiresActiveSession');
   static String get connectionDetails => RifloL10n.t('connectionDetails');
   static String get connection => RifloL10n.t('connection');
   static String get pathLabel => RifloL10n.t('pathLabel');

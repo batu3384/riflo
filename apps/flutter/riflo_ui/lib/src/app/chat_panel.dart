@@ -3,80 +3,14 @@
 
 import 'package:material_ui/material_ui.dart';
 
+import '../data/chat_store.dart';
 import '../theme/riflo_theme.dart';
 import 'riflo_strings.dart';
 import 'riflo_widgets.dart';
 
-/// Tek sohbet mesaji. [failed] gonderim hatasi — apple client `try?` ile
-/// yutuyordu; slice B sozlesmesi hata yuzeyleme gerektirir.
-class ChatMessage {
-  ChatMessage({required this.text, required this.fromMe});
-
-  final String text;
-  final bool fromMe;
-  bool failed = false;
-}
-
-/// Oturum ici sohbet durumu — apple RemoteSession chat parity'si:
-/// 200 mesaj tavani, panel kapaliyken okunmamiz rozeti, trim bos mesaj gitmez.
-/// Hata yuzeyleme: gonderim basarisizsa mesaj failed isaretlenir, kullaniciya
-/// panele yansir (sessiz kayip yok).
-class ChatController extends ChangeNotifier {
-  ChatController({required Future<void> Function(String text) send})
-    : _send = send;
-
-  final Future<void> Function(String text) _send;
-
-  final List<ChatMessage> messages = [];
-  int _unread = 0;
-  bool _panelOpen = false;
-
-  int get unread => _unread;
-  bool get panelOpen => _panelOpen;
-
-  /// Host'tan gelen mesaj — panel kapaliysa rozet artar.
-  void receive(String text) {
-    messages.add(ChatMessage(text: text, fromMe: false));
-    if (messages.length > 200) messages.removeRange(0, messages.length - 200);
-    if (!_panelOpen) _unread += 1;
-    notifyListeners();
-  }
-
-  /// Optimistic yerel ekleme; gonderim hatasi mesaj uzerinde isaretlenir.
-  void send(String text) {
-    final trimmed = text.trim();
-    if (trimmed.isEmpty) return;
-    final message = ChatMessage(text: trimmed, fromMe: true);
-    messages.add(message);
-    if (messages.length > 200) messages.removeRange(0, messages.length - 200);
-    notifyListeners();
-    _send(trimmed).catchError((_) {
-      message.failed = true;
-      notifyListeners();
-    });
-  }
-
-  void markRead() {
-    if (_unread == 0) return;
-    _unread = 0;
-    notifyListeners();
-  }
-
-  void setPanelOpen(bool open) {
-    _panelOpen = open;
-    if (open) markRead();
-  }
-
-  /// Yeni oturumda gecmis tasiyici degildir — apple parity: mesajlar oturum
-  /// kapsamli, reconnect'te korunur (host paneli de oyle); tam reset yalnizca
-  /// yeni cihaz oturumunda.
-  void reset() {
-    messages.clear();
-    _unread = 0;
-    _panelOpen = false;
-    notifyListeners();
-  }
-}
+// ChatController/ChatMessage veri katmanina tasindi (host tarafi da ayni
+// store'u kullanir); mevcut import'lar bozulmasin diye geri re-export.
+export '../data/chat_store.dart' show ChatController, ChatMessage;
 
 /// Sohbet butonu rozeti — 9 ustu "9+" (apple ChatBadge parity).
 class ChatBadge extends StatelessWidget {

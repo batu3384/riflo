@@ -3,6 +3,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use crate::frb_generated::StreamSink;
 
+// Dahili medya koprusu dart'a acilmaz — ignore olmadan codegen pub(super)
+// tipleri opaque wrapper'lara donusturup bozuk binding uretir.
+#[flutter_rust_bridge::frb(ignore)]
 mod host_media;
 
 /// FRB 2.11.1'in Dart tarafinda cancellation bildirimi yok; iptal edilen
@@ -160,6 +163,8 @@ struct HostEvent {
     kind: &'static str,
     peer_id_hex: String,
     name: String,
+    /// Yalniz `chat` kind'i tasir; diger kind'lerde bos.
+    text: String,
 }
 
 struct SpikeState {
@@ -235,6 +240,8 @@ pub struct HostEventDto {
     pub kind: String,
     pub peer_id_hex: String,
     pub name: String,
+    /// Yalniz `chat` kind'inda uzak client'in mesaji; diger kind'lerde bos.
+    pub text: String,
 }
 
 fn spike_state() -> &'static StdMutex<Option<Arc<SpikeState>>> {
@@ -662,7 +669,10 @@ async fn connect_device_inner(peer_hex: String, sink: StreamSink<FrameDto>) -> a
                 }
             }),
             clipboard_callback: clipboard_cb,
-            audio_pcm_callback: Box::new(|_| {}),
+            // Playout zaten riflo-net icinde jitter-buffer + 20ms pacing ile
+            // yapiliyor; burada yalnizca dart stream'ine fan-out var. Native
+            // render halkasi dart tarafinda beslenir (riflo/audio channel).
+            audio_pcm_callback: Box::new(|pcm| emit_audio_pcm(pcm)),
             monitor_list_callback: monitor_cb,
         },
         riflo_core::ReassemblerConfig::default(),
@@ -1065,6 +1075,60 @@ fn emit_session_event(event: SessionEventDto) {
     let _ = session_event_bus().send(event);
 }
 
+// --- ses playout stream'i: host -> client pcm ---
+
+/// Tek playout tick'inin decode edilmis PCM'i — wire formati sabit:
+/// 48kHz stereo interleaved i16, 20ms = 1920 ornek. Jitter buffer + opus decode
+/// + 20ms pacing riflo-net ClientSession icindedir; dart tarafi yalnizca
+/// native render halkasina iletir. Bos `samples` yalnizca FRB cancellation
+/// liveness mesajidir — hicbir gercek frame bos olmaz.
+#[derive(Clone)]
+pub struct AudioPcmDto {
+    pub samples: Vec<i16>,
+}
+
+fn audio_pcm_bus() -> &'static tokio::sync::broadcast::Sender<AudioPcmDto> {
+    use std::sync::OnceLock;
+    static BUS: OnceLock<tokio::sync::broadcast::Sender<AudioPcmDto>> = OnceLock::new();
+    // 128 frame ~2.5sn — dart tarafi bu kadar geriye duserse ses zaten
+    // anlamsizdir; lagged receiver atlayip guncel frame'e hizalanir.
+    BUS.get_or_init(|| tokio::sync::broadcast::channel(128).0)
+}
+
+fn emit_audio_pcm(pcm: &[i16]) {
+    // alici yoksa send hata doner — session sayfasi kapaliyken playout duser;
+    // maliyet yalnizca kisa bir vec kopyasi
+    let _ = audio_pcm_bus().send(AudioPcmDto { samples: pcm.to_vec() });
+}
+
+/// Decode edilmis uzak ses akisi — dart tarafi oturum sayfasi acilirken
+/// subscribe olur ve dogrudan native render halkasina forward eder.
+pub fn watch_audio_pcm(sink: StreamSink<AudioPcmDto>) {
+    let mut rx = audio_pcm_bus().subscribe();
+    spike_runtime().spawn(async move {
+        loop {
+            match tokio::time::timeout(STREAM_LIVENESS_INTERVAL, rx.recv()).await {
+                Ok(Ok(frame)) => {
+                    if sink.add(frame).is_err() {
+                        break;
+                    }
+                }
+                // geride kalindi — atlanan frame'ler glitch olarak duyulur ama
+                // latency birikmez; guncel frame'e hizalanmak dogru secimdir
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => break,
+                Err(_) => {
+                    // cancellation uyandirma — gercek frame hic bos olmadigindan
+                    // bos vec dart tarafinda no-op sayilir
+                    if sink.add(AudioPcmDto { samples: Vec::new() }).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+}
+
 /// Session ici event stream'i — dart tarafi oturum sayfasi acilirken subscribe olur.
 /// Broadcast: baglanmadan once emit edilenler duser (monitor listesi host'ta
 /// tekrarli gonderildigi icin pratik kayip yok).
@@ -1238,6 +1302,7 @@ pub async fn revoke_trusted_peer(peer_hex: String) -> anyhow::Result<bool> {
         kind: "trust_changed",
         peer_id_hex: peer_hex,
         name: String::new(),
+        text: String::new(),
     });
     Ok(removed)
 }
@@ -1249,7 +1314,20 @@ fn emit_host_event(state: &SpikeState, kind: &'static str, peer: riflo_net::Peer
             (record.public_key.as_bytes() == peer.as_bytes()).then_some(record.metadata.name)
         }))
         .unwrap_or_default();
-    let _ = state.host_events.send(HostEvent { kind, peer_id_hex, name });
+    let _ = state.host_events.send(HostEvent { kind, peer_id_hex, name, text: String::new() });
+}
+
+/// Host tarafinda uzak client'tan gelen sohbet mesaji — apple HostService
+/// receiveChat parity'si. kind="chat" host event'i olarak yayilir; dart tarafi
+/// host sohbet panelini besler.
+fn emit_host_chat(state: &SpikeState, peer: riflo_net::PeerId, text: String) {
+    let peer_id_hex = peer_debug_hex(&peer);
+    let name = state.trusted.records().ok()
+        .and_then(|records| records.into_iter().find_map(|record| {
+            (record.public_key.as_bytes() == peer.as_bytes()).then_some(record.metadata.name)
+        }))
+        .unwrap_or_default();
+    let _ = state.host_events.send(HostEvent { kind: "chat", peer_id_hex, name, text });
 }
 
 /// Inbound pairing/session degisimleri — shell trust listesini ve host kartini tazeler.
@@ -1264,6 +1342,7 @@ pub fn watch_host_events(sink: StreamSink<HostEventDto>) {
                         kind: event.kind.to_string(),
                         peer_id_hex: event.peer_id_hex,
                         name: event.name,
+                        text: event.text,
                     }).is_err() {
                         break;
                     }
@@ -1279,6 +1358,7 @@ pub fn watch_host_events(sink: StreamSink<HostEventDto>) {
                         kind: "keepalive".to_string(),
                         peer_id_hex: local_peer_hex_or_empty(),
                         name: String::new(),
+                        text: String::new(),
                     }).is_err() {
                         break;
                     }
@@ -1313,6 +1393,14 @@ fn spawn_inbound_host_session(connection: riflo_net::RifloConnection, state: Arc
         };
         if let Ok(key) = riflo_crypto::DevicePublicKey::from_bytes(peer.as_bytes()) {
             let _ = state.trusted.touch(&key);
+        }
+        // Uzak client chat gonderirse host event bus'a yayilir — dart tarafi
+        // host sohbet panelini besler (apple HostService receiveChat parity'si).
+        {
+            let chat_state = Arc::clone(&state);
+            session.set_chat_callback(Box::new(move |text| {
+                emit_host_chat(&chat_state, peer, text);
+            }));
         }
         state.host_sessions.lock().expect("host-sessions").push(Arc::clone(&session));
         let media_stop = state.host_media.register_session(&session);
@@ -1488,6 +1576,33 @@ pub fn pairing_qr_payload() -> anyhow::Result<String> {
         peer_debug_hex(&state.endpoint.local_peer()),
         pin
     ))
+}
+
+/// Host tarafindan tum canli inbound oturumlara sohbet mesaji fan-out'u —
+/// apple HostService chat.send parity'si (`for target in targets sendChat`).
+/// Hic aktif oturum yoksa hata doner; dart tarafi mesaji failed isaretler
+/// (sessiz kayip yok sozlesmesi).
+pub async fn host_send_chat(text: String) -> anyhow::Result<()> {
+    let state = require_state()?;
+    let sessions: Vec<Arc<riflo_net::HostSession>> = state.host_sessions
+        .lock().expect("host-sessions")
+        .iter()
+        .filter(|session| !session.connection().is_closed())
+        .cloned()
+        .collect();
+    if sessions.is_empty() {
+        return Err(anyhow::anyhow!("aktif istemci oturumu yok"));
+    }
+    let mut first_error: Option<anyhow::Error> = None;
+    for session in &sessions {
+        if let Err(error) = session.send_chat(text.clone()).await {
+            first_error.get_or_insert_with(|| anyhow::anyhow!("chat: {error}"));
+        }
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
 }
 
 // ============================================================================

@@ -171,6 +171,72 @@ bool FlutterWindow::OnCreate() {
         result->NotImplemented();
       });
 
+  // riflo/audio kanali — dart MethodChannelAudioBridge ile birebir ayni
+  // protokol: init / pcm (data) / stats / shutdown. macOS tarafi:
+  // macos/Runner/PcmAudioPlayer.swift.
+  audio_renderer_ = std::make_unique<WasapiAudioRenderer>();
+  audio_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          video_registrar_->messenger(), "riflo/audio",
+          &flutter::StandardMethodCodec::GetInstance());
+
+  auto* audio = audio_renderer_.get();
+  audio_channel_->SetMethodCallHandler(
+      [audio](const auto& call, auto result) {
+        if (call.method_name() == "init") {
+          // Render thread ilk cagrida kurulur; cikis aygiti yoksa native
+          // taraf sessizce veri yutar (halka yine de tasinir).
+          audio->EnsureStarted();
+          result->Success();
+          return;
+        }
+        if (call.method_name() == "pcm") {
+          if (!call.arguments() ||
+              !std::holds_alternative<flutter::EncodableMap>(
+                  *call.arguments())) {
+            result->Error("bad_args", "pcm args eksik");
+            return;
+          }
+          const auto& args =
+              std::get<flutter::EncodableMap>(*call.arguments());
+          const auto data_it = args.find(flutter::EncodableValue("data"));
+          if (data_it == args.end() ||
+              !std::holds_alternative<std::vector<uint8_t>>(data_it->second)) {
+            result->Error("bad_args", "pcm data eksik");
+            return;
+          }
+          const auto& bytes =
+              std::get<std::vector<uint8_t>>(data_it->second);
+          if (!bytes.empty()) {
+            audio->WritePcm(bytes.data(), bytes.size());
+          }
+          result->Success();
+          return;
+        }
+        if (call.method_name() == "stats") {
+          const auto stats = audio->GetStats();
+          flutter::EncodableMap map;
+          map[flutter::EncodableValue("written")] =
+              flutter::EncodableValue(stats.written);
+          map[flutter::EncodableValue("played")] =
+              flutter::EncodableValue(stats.played);
+          map[flutter::EncodableValue("underruns")] =
+              flutter::EncodableValue(stats.underruns);
+          map[flutter::EncodableValue("droppedOverflow")] =
+              flutter::EncodableValue(stats.dropped_overflow);
+          map[flutter::EncodableValue("ringMs")] =
+              flutter::EncodableValue(stats.ring_ms);
+          result->Success(flutter::EncodableValue(map));
+          return;
+        }
+        if (call.method_name() == "shutdown") {
+          audio->Shutdown();
+          result->Success();
+          return;
+        }
+        result->NotImplemented();
+      });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });
@@ -184,8 +250,16 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
-  // Video zinciri engine'den once yikilir — worker thread'in son isi texture
-  // registrar'a dokunabilir; handler temizlenmeden controller oldurulmez.
+  // Video/ses zincirleri engine'den once yikilir — worker thread'lerin son
+  // isi engine kaynaklarina dokunabilir; handler temizlenmeden yikilmaz.
+  if (audio_channel_) {
+    audio_channel_->SetMethodCallHandler(nullptr);
+    audio_channel_ = nullptr;
+  }
+  if (audio_renderer_) {
+    audio_renderer_->Shutdown();
+    audio_renderer_ = nullptr;
+  }
   if (video_channel_) {
     video_channel_->SetMethodCallHandler(nullptr);
     video_channel_ = nullptr;

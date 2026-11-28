@@ -7,9 +7,9 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `active_host_session_count`, `app_data_dir`, `blank`, `bridge_send_file`, `chat`, `clipboard_png`, `clipboard_text`, `connect_device_inner`, `connect_error_slot`, `cursor_bitmap`, `cursor_position`, `cursor_shape`, `dbglog`, `dispatcher_slot`, `emit_host_event`, `emit_session_event`, `encode_bridge_file_message`, `ensure_host_accept_loop`, `ensure_spike_state`, `file_offer`, `file_recv_progress`, `file_send_done`, `file_send_progress`, `first_ipv4`, `host_accept_loop`, `identity_path`, `input_tx_slot`, `monitors`, `pair_peer`, `parse_mac_hex`, `peer_debug_hex`, `pending_file_offers`, `pin_status_text`, `read_bridge_file_message`, `read_wol_cache`, `remember_wol_candidate`, `require_session`, `require_state`, `sanitized_device_name`, `session_event_bus`, `session_slot`, `setup_file_receiver`, `spawn_bridge_file_send`, `spawn_inbound_host_session`, `spawn_input_drain`, `spike_runtime`, `spike_state`, `to_wire`, `trust_path`, `wol_cache_path`, `write_bridge_file_message`, `write_wol_cache`
+// These functions are ignored because they are not marked as `pub`: `active_host_session_count`, `app_data_dir`, `audio_pcm_bus`, `blank`, `bridge_send_file`, `chat`, `clipboard_png`, `clipboard_text`, `connect_device_inner`, `connect_error_slot`, `cursor_bitmap`, `cursor_position`, `cursor_shape`, `dbglog_path`, `dbglog`, `device_event_keepalive`, `dispatcher_slot`, `emit_audio_pcm`, `emit_host_chat`, `emit_host_event`, `emit_session_event`, `encode_bridge_file_message`, `ensure_host_accept_loop`, `ensure_spike_state`, `file_offer`, `file_recv_progress`, `file_send_done`, `file_send_progress`, `first_ipv4`, `host_accept_loop`, `identity_path`, `input_tx_slot`, `keepalive`, `legacy_device_keepalive`, `local_peer_hex_or_empty`, `monitors`, `pair_peer`, `parse_mac_hex`, `peer_debug_hex`, `pending_file_offers`, `pin_status_text`, `read_bridge_file_message`, `read_wol_cache`, `remember_wol_candidate`, `require_session`, `require_state`, `sanitized_device_name`, `session_event_bus`, `session_slot`, `setup_file_receiver`, `spawn_bridge_file_send`, `spawn_frame_stream_guard`, `spawn_inbound_host_session`, `spawn_input_drain`, `spike_runtime`, `spike_state`, `to_wire`, `trust_path`, `wol_cache_path`, `write_bridge_file_message`, `write_wol_cache`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BridgeSendFailure`, `HostEvent`, `SpikeState`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `from`, `from`, `from`, `from`
 
 /// Spike dilim 1: crypto katmani — sync, tokio gerektirmez.
 Future<String> generatePeerIdHex() =>
@@ -87,6 +87,11 @@ Future<void> sendScrollInput({required int dx, required int dy}) =>
 Future<void> sendInputEvents({required List<InputEventDto> events}) =>
     RustLib.instance.api.crateApiSendInputEvents(events: events);
 
+/// Decode edilmis uzak ses akisi — dart tarafi oturum sayfasi acilirken
+/// subscribe olur ve dogrudan native render halkasina forward eder.
+Stream<AudioPcmDto> watchAudioPcm() =>
+    RustLib.instance.api.crateApiWatchAudioPcm();
+
 /// Session ici event stream'i — dart tarafi oturum sayfasi acilirken subscribe olur.
 /// Broadcast: baglanmadan once emit edilenler duser (monitor listesi host'ta
 /// tekrarli gonderildigi icin pratik kayip yok).
@@ -134,7 +139,8 @@ Stream<HostEventDto> watchHostEvents() =>
     RustLib.instance.api.crateApiWatchHostEvents();
 
 /// Sharing toggle: mDNS advertise + inbound pairing accept loop.
-/// Media capture bu dilimde yok; trusted session transport seviyesinde kabul edilir.
+/// Windows'ta ilk acilista paylasilan capture/encode/audio pipeline'i da kurulur;
+/// diger platformlarda host_media no-op fallback'tir.
 Future<void> setSharingEnabled({required bool enabled}) =>
     RustLib.instance.api.crateApiSetSharingEnabled(enabled: enabled);
 
@@ -148,6 +154,13 @@ Future<String> pairingStatus() => RustLib.instance.api.crateApiPairingStatus();
 /// QR payload — LAN ip/port alanlari native host'a ozgu; id+pin internet yolunu acar.
 Future<String> pairingQrPayload() =>
     RustLib.instance.api.crateApiPairingQrPayload();
+
+/// Host tarafindan tum canli inbound oturumlara sohbet mesaji fan-out'u —
+/// apple HostService chat.send parity'si (`for target in targets sendChat`).
+/// Hic aktif oturum yoksa hata doner; dart tarafi mesaji failed isaretler
+/// (sessiz kayip yok sozlesmesi).
+Future<void> hostSendChat({required String text}) =>
+    RustLib.instance.api.crateApiHostSendChat(text: text);
 
 /// Son connect_device bootstrap hatasi — FRB stream API'si async setup hatasini
 /// Dart stream error'i olarak tasimadigi icin reconnect siniflandirmasi bunu pollar.
@@ -207,6 +220,27 @@ Future<void> wakeDevice({required String peerHex}) =>
 Future<bool> canWakeDevice({required String peerHex}) =>
     RustLib.instance.api.crateApiCanWakeDevice(peerHex: peerHex);
 
+/// Tek playout tick'inin decode edilmis PCM'i — wire formati sabit:
+/// 48kHz stereo interleaved i16, 20ms = 1920 ornek. Jitter buffer + opus decode
+/// + 20ms pacing riflo-net ClientSession icindedir; dart tarafi yalnizca
+/// native render halkasina iletir. Bos `samples` yalnizca FRB cancellation
+/// liveness mesajidir — hicbir gercek frame bos olmaz.
+class AudioPcmDto {
+  final Int16List samples;
+
+  const AudioPcmDto({required this.samples});
+
+  @override
+  int get hashCode => samples.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AudioPcmDto &&
+          runtimeType == other.runtimeType &&
+          samples == other.samples;
+}
+
 /// Dart tarafina giden cihaz dto'su — frb struct olarak serilestirilir.
 class DeviceDto {
   final String peerIdHex;
@@ -237,6 +271,7 @@ class DeviceDto {
 }
 
 /// Dart tarafina giden kesif event'i — found/lost ayrimi offline state icin sart.
+/// `keepalive` yalniz FRB cancellation liveness mesajidir; cihaz state'i tasimaz.
 class DeviceEventDto {
   final String kind;
   final String peerIdHex;
@@ -342,20 +377,26 @@ class FrameDto {
           seq == other.seq;
 }
 
-/// Ici host accept loop'undan gelen asenkron degisimler.
+/// Ici host accept loop'undan gelen asenkron degisimler. `keepalive` state
+/// degisimi degil, FRB cancellation liveness mesajidir.
 class HostEventDto {
   final String kind;
   final String peerIdHex;
   final String name;
 
+  /// Yalniz `chat` kind'inda uzak client'in mesaji; diger kind'lerde bos.
+  final String text;
+
   const HostEventDto({
     required this.kind,
     required this.peerIdHex,
     required this.name,
+    required this.text,
   });
 
   @override
-  int get hashCode => kind.hashCode ^ peerIdHex.hashCode ^ name.hashCode;
+  int get hashCode =>
+      kind.hashCode ^ peerIdHex.hashCode ^ name.hashCode ^ text.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -364,7 +405,8 @@ class HostEventDto {
           runtimeType == other.runtimeType &&
           kind == other.kind &&
           peerIdHex == other.peerIdHex &&
-          name == other.name;
+          name == other.name &&
+          text == other.text;
 }
 
 /// Dart'dan gelen tek input olayı. `kind` alanina gore diger alanlar yorumlanir:
@@ -515,6 +557,7 @@ class MonitorDto {
 /// - "chat": text alaninda sohbet mesaji
 /// - "clipboard_text": text alaninda uzak pano metni
 /// - "clipboard_png": png alaninda uzak pano goruntusu (v1 dart tarafi metne oncelik verir)
+/// - "keepalive": yalniz FRB cancellation liveness mesaji; session state'i tasimaz
 class SessionEventDto {
   final String kind;
   final String text;

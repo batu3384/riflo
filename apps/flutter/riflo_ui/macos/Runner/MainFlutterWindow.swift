@@ -61,6 +61,40 @@ class MainFlutterWindow: NSWindow {
       }
     }
 
+    // riflo/audio kanali — uzak ses playout'u. Kanal protokolu dart tarafinda
+    // MethodChannelAudioBridge ve windows runner wasapi renderer ile ayni:
+    //   init     -> nil (idempotent kurulum: queue + buffer prime + start)
+    //   pcm      -> nil (data: LE i16 interleaved stereo, 20ms katlari)
+    //   stats    -> kumulatif sayac map'i
+    //   shutdown -> queue durur+yikilir, halka temizlenir, sayaclar korunur
+    let audioPlayer = PcmAudioPlayer()
+    let audioChannel = FlutterMethodChannel(
+      name: "riflo/audio",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    audioChannel.setMethodCallHandler { call, result in
+      switch call.method {
+      case "init":
+        audioPlayer.ensureStarted()
+        result(nil)
+      case "pcm":
+        guard let args = call.arguments as? [String: Any],
+              let bytes = args["data"] as? FlutterStandardTypedData else {
+          result(FlutterError(code: "bad_args", message: "pcm data eksik", details: nil))
+          return
+        }
+        audioPlayer.writePcm(bytes.data)
+        result(nil)
+      case "stats":
+        result(audioPlayer.stats)
+      case "shutdown":
+        audioPlayer.shutdown()
+        result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+
     super.awakeFromNib()
   }
 }

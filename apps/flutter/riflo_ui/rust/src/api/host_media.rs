@@ -38,11 +38,13 @@ mod platform {
     /// Windows medya motoru olmayan platformlarda transport-only fallback.
     /// Bu davranış mevcut Flutter host'unun değişmemiş macOS/Linux yoludur.
     /// `pub` yalnızca private platform modülünden kontrollü re-export içindir.
-    pub struct HostMediaState;
+    /// Boş süslü-parantez gövdesi bilinçli: FRB codegen parser'i unit struct'ta
+    /// panikliyor (2.11.1) — braces formu parser'i atlatır, semantik aynıdır.
+    pub struct HostMediaState {}
 
     impl HostMediaState {
         pub const fn new() -> Self {
-            Self
+            Self {}
         }
 
         pub const fn ensure_started(&self) {}

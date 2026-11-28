@@ -286,6 +286,11 @@ class RifloL10n extends ChangeNotifier {
     'chatMessagePlaceholder': 'Message',
     'chatSend': 'Send',
     'chatSendFailed': 'Could not send',
+    'hostChatDetail':
+        'Messages from the connected client appear here; replies go to all connected clients.',
+    'openChat': 'Open chat',
+    'newMessages': '{count} new',
+    'chatRequiresActiveSession': 'No client is connected right now.',
     'connectionDetails': 'Connection details',
     'connection': 'Connection',
     'pathLabel': 'Path',
@@ -485,6 +490,11 @@ class RifloL10n extends ChangeNotifier {
     'chatMessagePlaceholder': 'Mesaj',
     'chatSend': 'Gönder',
     'chatSendFailed': 'Gönderilemedi',
+    'hostChatDetail':
+        'Bağlı istemciden gelen mesajlar burada görünür; yanıtlar bağlı tüm istemcilere gider.',
+    'openChat': 'Sohbeti aç',
+    'newMessages': '{count} yeni',
+    'chatRequiresActiveSession': 'Şu anda bağlı istemci yok.',
     'connectionDetails': 'Bağlantı detayları',
     'connection': 'Bağlantı',
     'pathLabel': 'Yol',

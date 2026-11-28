@@ -22,6 +22,11 @@ abstract interface class RifloBackend {
   // gonderildigini bildirir (SECURITY.md §12 — cihazin uyandigi garanti edilemez).
   Future<bool> canWakeDevice(String peerId);
   Future<void> wakeDevice(String peerId);
+
+  /// Host tarafindan tum aktif istemci oturumlarina sohbet fan-out'u —
+  /// apple HostService chat.send parity'si. Aktif oturum yoksa hata doner;
+  /// UI mesaji failed isaretler.
+  Future<void> hostSendChat(String text);
 }
 
 class FrbRifloBackend implements RifloBackend {
@@ -45,8 +50,12 @@ class FrbRifloBackend implements RifloBackend {
 
   @override
   Stream<HostEvent> watchHostEvents() => frb.watchHostEvents().map(
-    (event) =>
-        HostEvent(kind: event.kind, peerId: event.peerIdHex, name: event.name),
+    (event) => HostEvent(
+      kind: event.kind,
+      peerId: event.peerIdHex,
+      name: event.name,
+      text: event.text,
+    ),
   );
 
   @override
@@ -127,6 +136,9 @@ class FrbRifloBackend implements RifloBackend {
 
   @override
   Future<void> wakeDevice(String peerId) => frb.wakeDevice(peerHex: peerId);
+
+  @override
+  Future<void> hostSendChat(String text) => frb.hostSendChat(text: text);
 
   LocalDeviceInfo _local(frb.LocalDeviceDto dto) => LocalDeviceInfo(
     peerId: dto.peerIdHex,

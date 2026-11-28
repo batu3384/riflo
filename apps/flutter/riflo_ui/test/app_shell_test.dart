@@ -91,6 +91,15 @@ class FakeBackend implements RifloBackend {
 
   @override
   Future<void> wakeDevice(String peerId) async {}
+
+  final List<String> hostChatSent = [];
+  bool failHostChat = false;
+
+  @override
+  Future<void> hostSendChat(String text) async {
+    if (failHostChat) throw StateError('aktif istemci oturumu yok');
+    hostChatSent.add(text);
+  }
 }
 
 String id64(String ch) => List<String>.filled(64, ch).join();

@@ -9,6 +9,7 @@
 #include <memory>
 
 #include "video_session_controller.h"
+#include "wasapi_audio_renderer.h"
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -38,6 +39,13 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<VideoSessionController> video_controller_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       video_channel_;
+
+  // riflo/audio kanal zinciri — texture registrar gerektirmez; messenger
+  // icin video registrar'i paylasilir (ayni engine). renderer engine'den
+  // once yikilmali — render thread mutex'leri guvenli bosaltsin diye.
+  std::unique_ptr<WasapiAudioRenderer> audio_renderer_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      audio_channel_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

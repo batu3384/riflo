@@ -4,6 +4,7 @@ import '../data/device_directory.dart';
 import '../data/device_model.dart';
 import '../theme/riflo_theme.dart';
 import '../theme/riflo_theme_ext.dart';
+import 'chat_panel.dart';
 import 'library_page.dart';
 import 'riflo_strings.dart';
 import 'riflo_widgets.dart';
@@ -165,6 +166,9 @@ class RifloSidebar extends StatelessWidget {
                         : sharing
                         ? RifloColors.online
                         : RifloColors.statusOffDim,
+                    // apple menu cubugu "Sohbet… (N yeni)" parity'si — kullanici
+                    // baska sekmedeyken gelen mesaj gorunmez kalmaz.
+                    badgeCount: directory.hostChat.unread,
                   ),
                   const SizedBox(height: RifloSpacing.sidebarSectionSpacing),
                   SidebarItem(
@@ -197,6 +201,7 @@ class SidebarItem extends StatefulWidget {
     required this.onSelected,
     this.selectedIcon,
     this.trailingDot,
+    this.badgeCount,
   });
   final int index;
   final int selected;
@@ -209,6 +214,9 @@ class SidebarItem extends StatefulWidget {
 
   /// macOS Bu Mac satiri trailing host durum noktasi.
   final Color? trailingDot;
+
+  /// Okunmamis host sohbet rozeti — 0/null gosterilmez.
+  final int? badgeCount;
 
   @override
   State<SidebarItem> createState() => _SidebarItemState();
@@ -275,6 +283,10 @@ class _SidebarItemState extends State<SidebarItem> {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+              if ((widget.badgeCount ?? 0) > 0) ...[
+                ChatBadge(count: widget.badgeCount!),
+                const SizedBox(width: RifloSpacingX.x6),
+              ],
               if (widget.trailingDot != null)
                 Container(
                   width: RifloSpacingX.sidebarHostDot,

@@ -7,8 +7,10 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../data/device_directory.dart';
 import '../theme/riflo_theme.dart';
 import '../theme/riflo_theme_ext.dart';
+import 'chat_panel.dart';
 import 'riflo_strings.dart';
 import 'riflo_widgets.dart';
+import 'session_chrome.dart';
 
 class ThisDevicePage extends StatefulWidget {
   const ThisDevicePage({super.key, required this.directory});
@@ -152,6 +154,8 @@ class _ThisDevicePageState extends State<ThisDevicePage> {
                     ),
                     const SizedBox(height: RifloSpacing.thisMacSectionSpacing),
                     _ClientsCard(devices: paired),
+                    const SizedBox(height: RifloSpacing.thisMacSectionSpacing),
+                    _HostChatCard(directory: widget.directory),
                   ],
                   const SizedBox(height: RifloSpacing.thisMacSectionSpacing),
                   _HostOptionsCard(
@@ -574,6 +578,58 @@ class _SettingsStyleCard extends StatelessWidget {
           ],
           const SizedBox(height: RifloSpacingX.settingsContentSpacing),
           child,
+        ],
+      ),
+    );
+  }
+}
+
+/// Host tarafi sohbet karti — apple menu cubugu "Sohbet… (N yeni)" parity'si.
+/// Uzak istemciden gelen mesajlar [RifloDirectory.hostChat]'e duser; panel
+/// client sohbetiyle ayni ChatPanel'i kullanir. Rozet okunmamis sayisi
+/// sidebar'daki Bu Mac satirinda da gorunur.
+class _HostChatCard extends StatelessWidget {
+  const _HostChatCard({required this.directory});
+  final RifloDirectory directory;
+
+  @override
+  Widget build(BuildContext context) {
+    final unread = directory.hostChat.unread;
+    final hasSessions = directory.localInfo.activeSessions > 0;
+    return _SettingsStyleCard(
+      title: S.chat,
+      detail: S.hostChatDetail,
+      child: Row(
+        children: [
+          RifloButton(
+            label: S.openChat,
+            prominent: true,
+            onPressed: () => showGlassPopover(
+              context,
+              width: 340,
+              child: ChatPanel(controller: directory.hostChat),
+            ),
+          ),
+          const SizedBox(width: RifloSpacingX.x10),
+          if (unread > 0) ...[
+            ChatBadge(count: unread),
+            const SizedBox(width: RifloSpacingX.x6),
+            Text(
+              S.newMessages(unread),
+              style: RifloTypography.callout.copyWith(
+                color: RifloColors.textSecondary,
+              ),
+            ),
+          ] else if (!hasSessions) ...[
+            Expanded(
+              child: Text(
+                S.chatRequiresActiveSession,
+                style: RifloTypography.callout.copyWith(
+                  color: RifloColors.textTertiary,
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

@@ -25,8 +25,54 @@ Future<void> main() async {
   );
   runApp(RifloApp(directory: directory));
   unawaited(
-    directory.start().then((_) => unawaited(_runSpikeAutopairHook(directory))),
+    directory.start().then((_) {
+      unawaited(_runSpikeAutopairHook(directory));
+      unawaited(_runSpikeHostmodeHook(directory));
+    }),
   );
+}
+
+/// GAP 2 host-chat e2e hook'u — harness `--connect` modu bu host'a client
+/// olarak baglanir: sharing acilir, pairing arm edilip PIN `/tmp/riflo-app-pin`'e
+/// yazilir (harness connectMain'in okudugu kanonik path). Gelen chat mesajlari
+/// loglanir ve hostSendChat fan-out'uyla reply gonderilir — harness tarafinda
+/// /tmp/riflo-connect-chat.log'a duser. Yalnizca RIFLO_SPIKE_HOSTMODE=1 ile.
+Future<void> _runSpikeHostmodeHook(RifloDirectory directory) async {
+  if (Platform.environment['RIFLO_SPIKE_HOSTMODE'] != '1') return;
+  try {
+    await directory.backend.setSharingEnabled(true);
+    final pin = await directory.backend.beginPairing();
+    File('/tmp/riflo-app-pin').writeAsStringSync(pin);
+    // ignore: avoid_print
+    print('spike-hostmode: sharing acik, pairing arm pin=$pin');
+  } catch (error) {
+    // ignore: avoid_print
+    print('spike-hostmode-hata: $error');
+    return;
+  }
+  var lastCount = 0;
+  directory.hostChat.addListener(() {
+    final messages = directory.hostChat.messages;
+    if (messages.length <= lastCount) return;
+    for (final message in messages.sublist(lastCount)) {
+      if (message.fromMe) continue;
+      // ignore: avoid_print
+      print('spike-hostchat-inbound: ${message.text}');
+      unawaited(
+        directory.backend
+            .hostSendChat('flutter-host-reply: ${message.text}')
+            .then((_) {
+              // ignore: avoid_print
+              print('spike-hostchat-reply: gonderildi');
+            })
+            .catchError((Object error) {
+              // ignore: avoid_print
+              print('spike-hostchat-reply-hata: $error');
+            }),
+      );
+    }
+    lastCount = messages.length;
+  });
 }
 
 class RifloApp extends StatelessWidget {
@@ -91,6 +137,31 @@ Future<void> _forwardHarnessVideo(RifloDevice target) async {
   try {
     await channel.invokeMethod<dynamic>('init');
   } catch (_) {}
+  // Ses zinciri headless dogrulamasi — session_page wiring'iyle ayni
+  // primitive'ler: FRB pcm stream'i -> riflo/audio kanali -> native render.
+  // Sayaclar (written/played/underrun) zincirin canli oldugunun kaniti.
+  const audioChannel = MethodChannel('riflo/audio');
+  try {
+    await audioChannel.invokeMethod<dynamic>('init');
+  } catch (_) {}
+  var audioChunks = 0;
+  watchAudioPcm()
+      .map((dto) => dto.samples)
+      .listen(
+        (samples) {
+          if (samples.isEmpty) return;
+          audioChunks++;
+          final bytes = samples.buffer.asUint8List(
+            samples.offsetInBytes,
+            samples.lengthInBytes,
+          );
+          unawaited(audioChannel.invokeMethod('pcm', {'data': bytes}));
+        },
+        onError: (Object error) {
+          // ignore: avoid_print
+          print('spike-audio-hata: $error');
+        },
+      );
   var count = 0;
   connectDevice(peerHex: target.id).listen(
     (frame) {
@@ -111,8 +182,9 @@ Future<void> _forwardHarnessVideo(RifloDevice target) async {
     await Future<void>.delayed(const Duration(seconds: 1));
     try {
       final decoded = await channel.invokeMethod<dynamic>('decodedCount');
+      final audioStats = await audioChannel.invokeMethod<dynamic>('stats');
       // ignore: avoid_print
-      print('spike-video: wire=$count native=$decoded');
+      print('spike-video: wire=$count native=$decoded audio=$audioChunks stats=$audioStats');
     } catch (_) {}
   }
 }
