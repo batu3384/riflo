@@ -1,4 +1,30 @@
-## Remote cursor e2e KANITLI (push 6bda326 sonrası deploy)
+# Riflo — Agent Bilgi Tabanı
+
+## GUNCEL DURUM (2026-11-28, commit 915606b sonrasi) — once bunu oku
+
+Uc platform feature parity TAMAMLANDI ve e2e kanitli (Windows client tam matris:
+video 60fps HEVC, ses, input, chat, dosya, pano, cursor, trust self-heal, churn).
+Windows regression-fix serisi push'lu: trust persistence dosya fallback'i +
+discovery blocking fix + self-filter + sayim parity. Smoke 6/6 PASS.
+XCUITest iOS PASSED. Asagidaki eski bolumlerin cogu TARIHI — "Açık büyük işler"
+listesi stale; guncel acik isler:
+
+1. UI parity fine-pass: yapisal parity tamam (pill kartlar, sayim semantigi,
+   sidebar) — pixel polish + filtre chipleri karari (Windows'a ozgu, macOS'ta yok)
+2. Windows host chat UX: gelen mesaj MessageBox, cevap verme yok (macOS host
+   paneliyle parity gap'i)
+3. Cursor shape/bitmap fidelity — v1 yalniz pozisyon; protokol hazir
+4. Windows servisi (kilit ekrani/UAC) — buyuk faz, tasarim asagida
+5. Kullanici kararlari bekliyor: Flutter pivot, kod imzalama, production Mac pair
+6. 4:4:4 chroma keskin metin — yazilim encoder gerektirir (Jump Desktop parity)
+
+Bilinen Windows PC test ortami tuzaklari (hepsi dogrulanmis):
+- keyring bu ortamda fail edebiliyor — identity+trust dosya fallback'ine duser,
+  kalicilik yine de saglanir (trusted-*.store)
+- discovery task'ine keyring erisimi SOKMA — blocking kitler (OnceLock cache zorunlu)
+- zombi webview2'ler user-data-dir'i kilitler — deploy oncesi ikisini de oldur
+- WEBVIEW2_USER_DATA_FOLDER custom path zorunlu (Chromium 136+), RIFLO_CDP=1
+
 
 Windows client remote cursor uçtan uca doğrulandı: harness periyodik cursor
 akışı → wire → atomik slot → state push → DOM overlay. İki ölçümde pozisyon
