@@ -1433,12 +1433,19 @@ const VideoPlayer = {
         if (res.status === 200) {
           if (!this._gotFirst) { this._gotFirst = true; jslog('video protokol ilk kare geldi'); }
           const buf = new Uint8Array(await res.arrayBuffer());
-          if (buf.length > 10) {
-            const codec = buf[0];
-            const keyframe = buf[1] === 1;
-            const view = new DataView(buf.buffer);
-            const seq = Number(view.getBigUint64(2, true));
-            const payload = buf.subarray(10);
+          const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+          // wire formati concat: [codec][key][seq u64][len u32][data] × N kare
+          // (len okunmadan tum buffer tek kare saniliyordu — 2+ kare birikince
+          // bitstream corruption, decoder kilitlenmesinin kokuydu)
+          let off = 0;
+          while (off + 14 <= buf.length) {
+            const codec = buf[off];
+            const keyframe = buf[off + 1] === 1;
+            const seq = Number(view.getBigUint64(off + 2, true));
+            const len = view.getUint32(off + 10, true);
+            if (off + 14 + len > buf.length) break; // yarim kare — sonraki poll'da gelecek
+            const payload = buf.subarray(off + 14, off + 14 + len);
+            off += 14 + len;
             // seq gap = delta zinciri koptu — decoder kilitlenir; host'tan keyframe iste
             // (macos RemoteSession.requestKeyframeThrottled ile ayni pattern)
             if (this.lastSeq && seq > this.lastSeq + 1) {
@@ -1465,7 +1472,7 @@ const VideoPlayer = {
               // decoder queue tasmasin — derinlik yuksekse biraz bekle
               if (this.decoder.decodeQueueSize > 4) {
                 await new Promise(r => setTimeout(r, 8));
-                continue;
+                break;
               }
             }
           }

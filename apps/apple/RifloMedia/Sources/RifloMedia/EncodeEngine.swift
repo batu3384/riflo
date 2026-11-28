@@ -127,6 +127,9 @@ public final class EncodeEngine: @unchecked Sendable {
             (kVTCompressionPropertyKey_MaxFrameDelayCount, 1),
             (kVTCompressionPropertyKey_ExpectedFrameRate, configuration.expectedFrameRate),
             (kVTCompressionPropertyKey_ProfileLevel, profileLevel),
+            // periyodik keyframe: gap/reconnect recovery'si buna dayanır — istemci
+            // keyframe istemeden de zincir kendini iyileştirir (2sn, LAN'da maliyeti önemsiz)
+            (kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration, 2.0),
         ]
         for (key, value) in optional {
             VTSessionSetProperty(session, key: key, value: value as CFTypeRef)
