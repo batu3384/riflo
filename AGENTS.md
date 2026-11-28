@@ -1,3 +1,11 @@
+## Chat parity durumu (bu oturum doğrulandı)
+
+Windows CLIENT chat e2e kanıtlı: PC → harness → echo zinciri çift yön çalışıyor
+(webui chat render + wire). winapp host.rs:366'da host-side chat callback de
+implemente — ama Windows HOST olarak chat henüz e2e doğrulanmadı (harness
+client-mode ile test edilebilir). "Windows host chat sessiz" notu stale —
+implementasyon var, eksik olan doğrulama.
+
 ## Windows smoke 6/6 TAM YEŞİL + session-churn bug adayı (push sonrası, aynı oturum)
 
 Temiz exe restart'ında smoke tam geçiyor: `video-surekli +120 kare/2sn` (60fps
