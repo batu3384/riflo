@@ -1463,9 +1463,12 @@ const VideoPlayer = {
             this.configure(codec);
             if (this.decoder && this.decoder.state === 'configured') {
               try {
+              // timestamp: seq*spacing degil monotonic sayac — wire 126fps akarken
+              // 33ms spacing absurt degerler uretiyordu, decoder drop'unun suphelisi
+              this._tsCounter = (this._tsCounter || 0) + 16666; // 60fps spacing us
               this.decoder.decode(new EncodedVideoChunk({
                 type: keyframe ? 'key' : 'delta',
-                timestamp: seq * 33333,
+                timestamp: this._tsCounter,
                 data: payload,
               }));
               } catch (decErr) { console.error('decode-chunk', decErr && decErr.message ? decErr.message : decErr); }
