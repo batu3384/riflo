@@ -62,6 +62,14 @@ pub fn run(state: Arc<HostState>, device_name: String) -> ! {
     loop {
         // oturum sayısı değiştiyse durum satırını, simgeyi ve kes düğmesini güncelle
         let count = state.active_session_count();
+        // webui ayar toggles'i count degisiminden bagimsiz aninda uygulanir
+        if crate::shared::PRIVACY_TOGGLED.swap(false, Ordering::Relaxed) {
+            if state.privacy_shield.load(Ordering::Relaxed) && count > 0 {
+                crate::shield::show();
+            } else {
+                crate::shield::hide();
+            }
+        }
         if count != shown_session_count {
             shown_session_count = count;
             // kontrol edilirken ekran uyanık kalsın — uyuyan ekran DXGI duplication'ı
@@ -146,6 +154,7 @@ pub fn run(state: Arc<HostState>, device_name: String) -> ! {
             } else if event.id == privacy_id {
                 let enabled = !state.privacy_shield.load(Ordering::Relaxed);
                 state.privacy_shield.store(enabled, Ordering::Relaxed);
+                crate::settings::set_bool("privacy_shield", enabled);
                 privacy.set_checked(enabled);
                 if enabled {
                     if state.active_session_count() > 0 {

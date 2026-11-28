@@ -122,7 +122,7 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
         media_sessions: Arc::new(Mutex::new(Vec::new())),
         encoder_control: Arc::new(riflo_host_win::MftEncoderControl::new(INITIAL_BITRATE, INITIAL_FPS)),
         active_output: Arc::new(AtomicU32::new(0)),
-        privacy_shield: AtomicBool::new(false),
+        privacy_shield: AtomicBool::new(crate::settings::get_bool("privacy_shield", false)),
         pin_cache: Mutex::new(None),
         self_peer_id: endpoint.local_peer().to_string(),
         self_udp_port: endpoint.primary_udp_port().unwrap_or(0),

@@ -665,6 +665,17 @@ pub fn run() -> ! {
                             uilog(&format!("webui: uzaktan erisim {on}"));
                         }
                     }
+                    if key == "privacy_shield" {
+                        if let Some(on) = value.as_bool() {
+                            crate::settings::set_bool("privacy_shield", on);
+                            if let Some(host) = crate::host::HOST_STATE.get() {
+                                host.privacy_shield.store(on, std::sync::atomic::Ordering::Relaxed);
+                                // tray dongusu count degisiminde uygular; aninda etki icin
+                                crate::shared::PRIVACY_TOGGLED.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                            uilog(&format!("webui: gizlilik modu {on}"));
+                        }
+                    }
                 }
                 Cmd::FilesList(path) => {
                     if let Some(session) = &active_session {
@@ -1021,6 +1032,7 @@ pub fn run() -> ! {
                 payload["lang"] = serde_json::Value::String(crate::l10n::preference());
                 payload["settings"] = serde_json::json!({
                     "clipboard_sync": crate::settings::get_bool("clipboard_sync", true),
+                    "privacy_shield": crate::host::HOST_STATE.get().map(|h| h.privacy_shield.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or_else(|| crate::settings::get_bool("privacy_shield", false)),
                     "lan_only": crate::settings::get_bool("lan_only", false),
                     "remote_access": crate::host::HOST_STATE.get().map(|h| h.remote_access.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(true),
                 });

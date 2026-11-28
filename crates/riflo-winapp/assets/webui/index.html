@@ -780,6 +780,13 @@ body { border-radius: 10px; overflow: hidden; }
           </div>
           <button class="toggle on" id="clipboard-toggle"></button>
         </div>
+        <div class="rowline">
+          <div class="rowline-label">
+            <div class="rowline-title" data-l10n="Gizlilik modu">Gizlilik modu</div>
+            <div class="rowline-detail" data-l10n="Oturum açıkken bu PC'nin ekranında siyah perde görünür; uzaktan görüntü etkilenmez">Oturum açıkken bu PC'nin ekranında siyah perde görünür; uzaktan görüntü etkilenmez</div>
+          </div>
+          <button class="toggle" id="privacy-toggle"></button>
+        </div>
       </div>
 
       <div class="block glass">
@@ -1152,6 +1159,8 @@ function rifloUpdate(payload) {
     const lt = document.getElementById('lanonly-toggle');
     const rt = document.getElementById('remote-toggle');
     if (ct) ct.classList.toggle('on', !!s.clipboard_sync);
+    const pt = document.getElementById('privacy-toggle');
+    if (pt && s.privacy_shield !== undefined) pt.classList.toggle('on', !!s.privacy_shield);
     if (lt) lt.classList.toggle('on', !!s.lan_only);
     if (rt) rt.classList.toggle('on', !!s.remote_access);
   }
@@ -1348,6 +1357,8 @@ const L10N = {
     "Henüz eşleşmiş cihaz yok": "No paired devices yet",
     "Dil": "Language", "Sistem": "System", "Oturum": "Session", "Ağ": "Network",
     "Panoyu paylaş": "Share clipboard",
+    "Gizlilik modu": "Privacy mode",
+    "Oturum açıkken bu PC'nin ekranında siyah perde görünür; uzaktan görüntü etkilenmez": "While a session is active, a black shield appears on this PC's screen; the remote view is unaffected",
     "Kopyaladığınız metin ve görüntüler iki cihaz arasında eşitlenir": "Copied text and images sync between the two devices",
     "Yalnızca yerel ağ": "Local network only", "Açıkken internet üzerinden bağlantı kurulmaz": "When on, no connections over the internet",
     "Bu cihaz": "This device", "Uçtan uca şifreli. Yalnızca eşleştiğiniz cihazlar bağlanabilir.": "End-to-end encrypted. Only devices you pair with can connect.",
@@ -2394,6 +2405,11 @@ document.getElementById('nav-host-chat').addEventListener('click', () => {
 });
 
 // frameless pencere kontrolleri
+document.getElementById('privacy-toggle').addEventListener('click', function() {
+  const on = !this.classList.contains('on');
+  this.classList.toggle('on', on);
+  sendCmd({ cmd: 'setting', key: 'privacy_shield', value: on });
+});
 document.getElementById('clipboard-toggle').addEventListener('click', function() {
   const on = !this.classList.contains('on');
   this.classList.toggle('on', on);

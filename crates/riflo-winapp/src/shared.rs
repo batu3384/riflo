@@ -36,6 +36,7 @@ pub enum UiEvent {
 }
 
 /// Tray menüsünden "pencereyi göster" isteği — event loop kontrol edip öne getirir.
+pub static PRIVACY_TOGGLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static SHOW_WINDOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Host tarafi sohbet durumu — host.rs chat callback'i yazar, webui okur.
