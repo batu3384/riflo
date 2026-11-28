@@ -1,3 +1,17 @@
+## Windows PC deploy/CDP tuzakları (2026-11-28 akşam)
+
+- **Zombi webview2**: `taskkill /IM riflo.exe` parent'ı öldürür ama msedgewebview2
+  child süreçleri hayatta kalır — user-data-dir kilitli kalır, yeni instance CDP
+  debug portunu (9222) açamaz. Deploy protokolü her ikisini de öldürmeli
+  (deploy.sh güncellendi). Semptom: log "CDP acik" diyor ama netstat listening
+  göstermiyor ya da port kısa süre sonra kapanıyor (FIN_WAIT/CLOSED artıkları).
+- **CDP port instabilitesi**: art arda hızlı kill/restart döngüleri sonrası port
+  bir türlü stabil listening'e gelmeyebilir — user-data-dir corrupt/locked
+  şüphesi. Çözüm adayı (denenmedi): user-data-dir'i silip temiz başlatmak ya da
+  PC'yi yeniden başlatmak. Derin debug'a girme — test infra'sı, ürün kodu değil.
+- ssh tunnel: `ssh -N -L 9222:localhost:9222` — local port bazen ölü ssh'de
+  takılı kalır, farklı local port (9223) denemek yerine önce pkill.
+
 ## Asimetrik trust self-heal (2026-11-28, push 996f82e) — EN GÜNCEL
 
 Senaryo: host client'ı unutmuş (reinstall/keychain wipe) ama client host'u trusted
