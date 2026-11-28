@@ -1,3 +1,24 @@
+## Asimetrik trust self-heal (2026-11-28, push 996f82e) — EN GÜNCEL
+
+Senaryo: host client'ı unutmuş (reinstall/keychain wipe) ama client host'u trusted
+biliyor — eski davranışta client sonsuz "ulaşılamadı" döngüsüne giriyordu çünkü
+rejection generic ağ hatasından ayırt edilemiyordu.
+
+Zincir: endpoint accept katmanı untrusted peer'ı `CONNECTION_CLOSE_AUTH_FAILURE`
+(0x5246_0001, riflo-net endpoint.rs) ile reject eder. `RifloConnection::
+closed_as_untrusted()` primitive'i typed ayırt eder (legacy code 1 de normalize).
+Integration test: `untrusted_rejection_is_distinguishable_for_self_heal`.
+
+- FFI: distinct error code -10 → Swift `RifloError.untrustedByHost`
+- Swift self-heal: RemoteSession stale trust kaydını revoke eder +
+  `.rifloTrustDidChange` notification'ı DeviceDirectory'yi tazeler — cihaz
+  eşleşmemişe düşer, dokunma pairing sheet açar
+- winapp client: aynı revoke; webui: SessionFailed `untrusted` flag'i gelince
+  reconnect loop'una GİRMEZ — re-pair sheet'i hedef cihaz için açıklamayla açılır
+
+DİKKAT: trust yalnızca auth-failure close'da silinir — code 5 (user rejected)
+veya ağ hatalarında silmek yanlış trust kaybı olur.
+
 ## Windows video decode — cozuldu (383e883)
 
 HEVC hardware decode PC'de 56fps sustained calisiyor. Kesin kok zinciri:
