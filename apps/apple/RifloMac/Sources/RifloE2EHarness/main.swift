@@ -583,8 +583,22 @@ print("e2e-harness: başlatılıyor codec=\(codecArg.rawValue)")
         do {
             let session = try host.acceptSession(
                 onKeyframeRequest: {},
-                onBitrate: { _ in },
-                onFps: { _ in },
+                onBitrate: { bitrate in
+                    let line = "host-bitrate:\(bitrate)\n"
+                    if let handle = FileHandle(forWritingAtPath: "/tmp/riflo-host-input.log") {
+                        handle.seekToEndOfFile()
+                        handle.write(Data(line.utf8))
+                        try? handle.close()
+                    }
+                },
+                onFps: { fps in
+                    let line = "host-fps:\(fps)\n"
+                    if let handle = FileHandle(forWritingAtPath: "/tmp/riflo-host-input.log") {
+                        handle.seekToEndOfFile()
+                        handle.write(Data(line.utf8))
+                        try? handle.close()
+                    }
+                },
                 onInput: { event in
                     state.lock.lock()
                     state.hostInputEvents.append(String(describing: event))
