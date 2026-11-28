@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -17,6 +18,57 @@ use tokio::time::timeout;
 
 use crate::{NetError, PeerId, Result};
 
+/// Preamble'i kısmen okunmuş accept edilmiş stream — accept future'ı preamble
+/// ortasında cancel edilirse ilerleme burada saklanır; sonraki `accept_bi_stream`
+/// kaldığı bayttan devam eder. `filled` yalnızca tam kopyalanmış baytları sayar:
+/// quinn read future'ı Pending düşerken hiç byte tüketmez, Ready dönüşünde
+/// senkron kod günceller — cancel anında yerel durum her zaman doğrudur.
+struct PartialAccept {
+    send: SendStream,
+    recv: RecvStream,
+    buf: [u8; STREAM_PREAMBLE_LEN],
+    filled: usize,
+}
+
+/// Accept ilerlemesinin drop guard'ı — explicit return path'lerinde defuse edilir,
+/// dolayısıyla slot'a geri yazım YALNIZCA future cancel edildiğinde gerçekleşir.
+/// Hata path'lerinde stream zaten kırıktır; resume edilmesi accept kuyruğunu
+/// zehirlerdi, bu yüzden hatalar state'i bilerek drop eder.
+struct AcceptProgressGuard {
+    slot: Arc<std::sync::Mutex<Option<PartialAccept>>>,
+    state: Option<PartialAccept>,
+}
+
+impl AcceptProgressGuard {
+    fn defuse(&mut self) -> PartialAccept {
+        self.state.take().expect("guard state present")
+    }
+}
+
+impl Drop for AcceptProgressGuard {
+    fn drop(&mut self) {
+        if let Some(state) = self.state.take() {
+            // stream accept kuyruğundan tüketildi — guard'siz drop'ta stream tamamen
+            // kaybolurdu ve sıradaki accept bir SONRAKİ stream'i okurdu (host'un
+            // Input'u Control sanması bug'ının kökü). std mutex: drop async olamaz.
+            if let Ok(mut slot) = self.slot.lock() {
+                *slot = Some(state);
+            }
+        }
+    }
+}
+
+/// Reverse-asymmetry probe'unun sonucu — accept loop pairing niyetini session
+/// akışından ayırt ederken kullanır.
+pub enum ProbeOutcome {
+    /// İlk stream accept edildi, preamble eksiksiz okundu.
+    Stream(StreamKind, SendStream, RecvStream),
+    /// Timeout içinde hiç stream gelmedi — hiçbir ilerleme tüketilmedi.
+    Timeout,
+    /// Accept ya da preamble okuma hatası — bağlantı kırık sayılmalı.
+    Error(NetError),
+}
+
 #[derive(Clone)]
 pub struct RifloConnection {
     inner: Connection,
@@ -25,8 +77,12 @@ pub struct RifloConnection {
     // accept edilip yanlış path'te olduğu anlaşılan stream'lerin geri konduğu
     // kuyruk — asimetrik trust senaryosunda accept loop pairing niyetini ancak
     // ilk stream'i accept ederek ayırt edebilir; session stream'i çıkarsa buraya
-    // geri konur ve HostSession'ın accept'i şeffaf biçimde kuyruktan okur
-    pushback: Arc<tokio::sync::Mutex<Vec<(StreamKind, SendStream, RecvStream)>>>,
+    // geri konur ve HostSession'ın accept'i şeffaf biçimde kuyruktan okur.
+    // FIFO: birden çok pushback birikirse açılış sırası korunur.
+    pushback: Arc<tokio::sync::Mutex<VecDeque<(StreamKind, SendStream, RecvStream)>>>,
+    // cancellation-safe accept: probe timeout'u preamble ortasında düşerse partial
+    // state burada bekler. std mutex — drop guard async lock alamaz.
+    partial_accept: Arc<std::sync::Mutex<Option<PartialAccept>>>,
 }
 
 impl RifloConnection {
@@ -35,7 +91,8 @@ impl RifloConnection {
             inner,
             remote_peer,
             rtt_measurement_lock: Arc::new(tokio::sync::Mutex::new(())),
-            pushback: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+            pushback: Arc::new(tokio::sync::Mutex::new(VecDeque::new())),
+            partial_accept: Arc::new(std::sync::Mutex::new(None)),
         }
     }
 
@@ -43,7 +100,7 @@ impl RifloConnection {
     /// `accept_bi_stream` çağrısı bunu döndürür. Yalnızca accept loop'unun
     /// niyet ayırt etmesi (pairing vs session) için kullanılmalı.
     pub async fn pushback_bi_stream(&self, kind: StreamKind, send: SendStream, recv: RecvStream) {
-        self.pushback.lock().await.push((kind, send, recv));
+        self.pushback.lock().await.push_back((kind, send, recv));
     }
 
     pub const fn remote_peer(&self) -> PeerId {
@@ -64,17 +121,131 @@ impl RifloConnection {
         Ok((send, recv))
     }
 
+    /// Sıradaki gelen bi-stream'i preamble'iyle birlikte accept eder.
+    ///
+    /// Cancellation-safe: future preamble okuması ortasında drop edilirse (probe
+    /// timeout'u gibi) accept edilmiş stream ve okunan kısmi baytlar kaybolmaz —
+    /// sonraki çağrı aynı stream'in kaldığı bayttan devam eder. quinn'in accept'i
+    /// tamamlanmadan drop edilirse stream kuyruktan hiç tüketilmemiştir; iki faz
+    /// da kayıpsızdır. Tüketim sırası: pushback (FIFO) → kısmi accept → yeni accept;
+    /// kısmi accept varken pushback'in öne geçemeyeceği usage-ordering ile garantidir.
     pub async fn accept_bi_stream(&self) -> Result<(StreamKind, SendStream, RecvStream)> {
-        if let Some(pushed) = self.pushback.lock().await.pop() {
+        if let Some(pushed) = self.pushback.lock().await.pop_front() {
             return Ok(pushed);
         }
-        let (send, mut recv) = self
-            .inner
-            .accept_bi()
+        let resumed = self
+            .partial_accept
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take());
+        let initial = match resumed {
+            Some(state) => state,
+            None => {
+                let (send, recv) = self
+                    .inner
+                    .accept_bi()
+                    .await
+                    .map_err(|err| NetError::StreamOpen(err.to_string()))?;
+                PartialAccept {
+                    send,
+                    recv,
+                    buf: [0_u8; STREAM_PREAMBLE_LEN],
+                    filled: 0,
+                }
+            }
+        };
+        self.finish_preamble(initial).await
+    }
+
+    /// Reverse-asymmetry probe'u: ilk stream'in gelişini `accept_timeout` ile
+    /// bekler, kind'ı döner. İki fazlı cancellation-safety:
+    /// - accept fazı: timeout düşerse hiç stream tüketilmemiştir (quinn accept
+    ///   cancel-safe) — `Timeout` kayıpsızdır, session path'i etkilenmez.
+    /// - preamble fazı: stream accept edildiği anda timeout penceresi kapanır —
+    ///   probe okumayı tamamlar. Burada ek timeout koymak mid-preamble drop ile
+    ///   stream kaybettiren eski bug'ın ta kendisiydi; kırık/resetlenen stream
+    ///   zaten hata ile hızla döner. Future dışarıdan cancel edilirse partial
+    ///   state connection'da saklanır — ilerleme yine kaybolmaz.
+    pub async fn probe_bi_stream(&self, accept_timeout: Duration) -> ProbeOutcome {
+        let pending_progress = !self.pushback.lock().await.is_empty()
+            || self
+                .partial_accept
+                .lock()
+                .map(|slot| slot.is_some())
+                .unwrap_or(false);
+        if pending_progress {
+            // devam eden accept ilerlemesi var — probe onu tamamlayarak sınıflandırır
+            return match self.accept_bi_stream().await {
+                Ok((kind, send, recv)) => ProbeOutcome::Stream(kind, send, recv),
+                Err(err) => ProbeOutcome::Error(err),
+            };
+        }
+        let accepted = tokio::time::timeout(accept_timeout, self.inner.accept_bi()).await;
+        match accepted {
+            Err(_) => ProbeOutcome::Timeout,
+            Ok(Err(err)) => ProbeOutcome::Error(NetError::StreamOpen(err.to_string())),
+            Ok(Ok((send, recv))) => {
+                let initial = PartialAccept {
+                    send,
+                    recv,
+                    buf: [0_u8; STREAM_PREAMBLE_LEN],
+                    filled: 0,
+                };
+                match self.finish_preamble(initial).await {
+                    Ok((kind, send, recv)) => ProbeOutcome::Stream(kind, send, recv),
+                    Err(err) => ProbeOutcome::Error(err),
+                }
+            }
+        }
+    }
+
+    /// Preamble okumasının ortak state machine'i — cancel edilirse partial state
+    /// connection'a geri yazılır, explicit hata/başarı path'leri defuse eder.
+    async fn finish_preamble(
+        &self,
+        initial: PartialAccept,
+    ) -> Result<(StreamKind, SendStream, RecvStream)> {
+        let mut guard = AcceptProgressGuard {
+            slot: Arc::clone(&self.partial_accept),
+            state: Some(initial),
+        };
+        loop {
+            let state = guard.state.as_mut().expect("guard state present");
+            if state.filled >= STREAM_PREAMBLE_LEN {
+                break;
+            }
+            // read_exact yerine manuel döngü: cancel anında `filled` tam kaç baytın
+            // kopyalandığını bilir — read_exact'in iç sayacına erişilemezdi
+            match state.recv.read(&mut state.buf[state.filled..]).await {
+                Ok(Some(n)) => state.filled += n,
+                Ok(None) => {
+                    // stream preamble ortasında kapandı — kırık, resume edilemez;
+                    // defuse et ki sonraki accept'ler zehirlenmiş partial'a takılmasın
+                    let _ = guard.defuse();
+                    return Err(NetError::StreamRead(
+                        "stream finished mid-preamble".to_string(),
+                    ));
+                }
+                Err(err) => {
+                    let _ = guard.defuse();
+                    return Err(NetError::StreamRead(err.to_string()));
+                }
+            }
+        }
+        let state = guard.defuse();
+        let kind = decode_preamble(&state.buf)?.kind;
+        Ok((kind, state.send, state.recv))
+    }
+
+    /// Test/diyagnostik desteği — preamble YAZMAZ, ham stream döner. Üretim
+    /// kodu `open_bi_stream` kullanmalı; bu yalnızca kısmi-preamble senaryolarını
+    /// kontrollü üretmek içindir.
+    #[doc(hidden)]
+    pub async fn open_bi_stream_raw(&self) -> Result<(SendStream, RecvStream)> {
+        self.inner
+            .open_bi()
             .await
-            .map_err(|err| NetError::StreamOpen(err.to_string()))?;
-        let kind = read_preamble(&mut recv).await?;
-        Ok((kind, send, recv))
+            .map_err(|err| NetError::StreamOpen(err.to_string()))
     }
 
     pub async fn measure_rtt(&self, timeout_duration: Duration) -> Result<Duration> {
@@ -167,7 +338,6 @@ impl RifloConnection {
             Some(reason) => format!("{reason:?}"),
         }
     }
-
 }
 
 /// Host'un trust-olmayan client'ı reddettiği application close kodu —
@@ -180,14 +350,6 @@ async fn write_preamble(send: &mut SendStream, kind: StreamKind) -> Result<()> {
     send.write_all(&preamble)
         .await
         .map_err(|err| NetError::StreamWrite(err.to_string()))
-}
-
-async fn read_preamble(recv: &mut RecvStream) -> Result<StreamKind> {
-    let mut preamble = [0_u8; STREAM_PREAMBLE_LEN];
-    recv.read_exact(&mut preamble)
-        .await
-        .map_err(|err| NetError::StreamRead(err.to_string()))?;
-    Ok(decode_preamble(&preamble)?.kind)
 }
 
 fn next_ping_nonce() -> u64 {
@@ -216,7 +378,9 @@ pub fn monotonic_time_ns() -> u64 {
     {
         // QueryPerformanceCounter makine-geneli monotoniktir — cross-machine
         // gecikme ölçümünde iki tarafın saat domain'i uyumludur
-        use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+        use windows_sys::Win32::System::Performance::{
+            QueryPerformanceCounter, QueryPerformanceFrequency,
+        };
         static FREQUENCY: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
         let frequency = *FREQUENCY.get_or_init(|| {
             let mut freq = 0_i64;

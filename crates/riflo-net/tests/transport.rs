@@ -2714,3 +2714,722 @@ async fn client_session_never_succeeds_against_pairing_armed_untrusted_host() {
         eprintln!("not: close inmeden yakalanan erken-stage hata: {err}");
     }
 }
+
+// ============================================================================
+// FAZ 4-c: connect-race structural fix + cancellation-safe probe/accept
+// ============================================================================
+
+/// Item 4 regression testi — ffi/winapp accept-loop probe kalıbının birebir
+/// reproduksiyonu: `timeout(süre, conn.accept_bi_stream())` timeout'u preamble
+/// ortasında düşürüyor. Fix öncesi: accept edilmiş stream'in handle'ları future
+/// drop'uyla kaybolur, client'ın Control stream'i yok olur — host session path'i
+/// ya sonsuza bekler ya da bir SONRAKİ stream'i (Input) Control sanırdı.
+/// Fix sonrası: partial accept state korunur, session path'i aynı stream'i
+/// kaldığı bayttan devam ettirip doğru kind ile döner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_timeout_mid_preamble_preserves_stream_progress() {
+    use riflo_protocol::{STREAM_PREAMBLE_LEN, encode_preamble};
+
+    let pair = endpoint_pair().await;
+    let accept_host = pair_host_clone(&pair.host);
+    let accept_task = tokio::spawn(async move { accept_host.accept().await });
+    let client_conn = pair.client.connect(&pair.host_peer).await.expect("connect");
+    let host_conn = accept_task.await.expect("join").expect("accept");
+
+    // client control stream'ini raw açar ve preamble'i parça parça yazar —
+    // probe timeout'unun preamble ortasında düşmesi deterministik kılınır
+    let writer = tokio::spawn(async move {
+        let (mut raw_send, _raw_recv) = client_conn.open_bi_stream_raw().await.expect("raw open");
+        let mut preamble = [0_u8; STREAM_PREAMBLE_LEN];
+        encode_preamble(StreamKind::Control, &mut preamble);
+        raw_send
+            .write_all(&preamble[..3])
+            .await
+            .expect("write preamble part 1");
+        // probe timeout'u (250ms) bu pencerede düşmeli — preamble eksik
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        raw_send
+            .write_all(&preamble[3..])
+            .await
+            .expect("write preamble part 2");
+        write_frame(&mut raw_send, 0x42, 0, b"control-payload")
+            .await
+            .expect("write control frame");
+        // stream'i test sonuna dek canlı tut — düşerse okuma tarafı finish görür
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        drop(raw_send);
+    });
+
+    // wire'a inmesi için kısa bekleme — sonra probe başlar; accept hemen tamamlanır
+    // ama preamble eksik olduğundan okuma pending kalır, timeout ortada düşer
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let probe = timeout(Duration::from_millis(250), host_conn.accept_bi_stream()).await;
+    assert!(
+        probe.is_err(),
+        "probe timeout'a düşmeli — aksi halde test mid-preamble senaryosunu üretmiyor"
+    );
+
+    // session path'i: probe hiçbir şey pushback'lemedi (timeout düştü) —
+    // accept aynı stream'i resume edip Control kind ile dönmeli, frame bozulmamalı
+    let (kind, _send, mut recv) = timeout(Duration::from_secs(3), host_conn.accept_bi_stream())
+        .await
+        .expect("resume accept timeout — probe stream'i yuttu, session path'i kilitlendi")
+        .expect("resume accept");
+    assert_eq!(
+        kind,
+        StreamKind::Control,
+        "probe kaybı yüzünden stream sırası kaydı — host Input'u Control sanıyor"
+    );
+    let mut payload = Vec::new();
+    let header = timeout(
+        Duration::from_secs(3),
+        read_frame_into(&mut recv, &mut payload),
+    )
+    .await
+    .expect("frame read timeout")
+    .expect("frame read");
+    assert_eq!(header.message_type, 0x42);
+    assert_eq!(
+        payload, b"control-payload",
+        "frame byte-exact — preamble resume sonrası stream sağlıklı"
+    );
+    writer.abort();
+}
+
+/// `probe_bi_stream` primitivesi: pairing niyeti doğru sınıflandırılır, hiç
+/// stream gelmezse Timeout döner ve Timeout hiçbir ilerleme tüketmez — sonrasında
+/// gelen stream normal accept ile alınabilir.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_bi_stream_classifies_intent_and_timeout_is_lossless() {
+    use riflo_net::ProbeOutcome;
+
+    let pair = endpoint_pair().await;
+    let accept_host = pair_host_clone(&pair.host);
+    let accept_task = tokio::spawn(async move { accept_host.accept().await });
+    let client_conn = pair.client.connect(&pair.host_peer).await.expect("connect");
+    let host_conn = accept_task.await.expect("join").expect("accept");
+
+    // 1) hiç stream yokken probe Timeout dönmeli
+    let outcome = host_conn.probe_bi_stream(Duration::from_millis(300)).await;
+    assert!(
+        matches!(outcome, ProbeOutcome::Timeout),
+        "stream yokken Timeout bekleniyor"
+    );
+
+    // 2) Timeout hiçbir şey tüketmemiş olmalı — client pairing stream'i açınca
+    // probe onu doğru kind ile sınıflandırmalı
+    client_conn
+        .open_bi_stream(StreamKind::Pairing)
+        .await
+        .expect("open pairing");
+    let outcome = host_conn.probe_bi_stream(Duration::from_secs(2)).await;
+    let ProbeOutcome::Stream(kind, send, recv) = outcome else {
+        panic!("pairing stream Stream olarak sınıflandırılmalı");
+    };
+    assert_eq!(kind, StreamKind::Pairing);
+
+    // 3) pairing olmayan stream pushback ile session path'ine bırakılabilir —
+    // probe'un döndürdüğü handle'lar çalışır durumda olmalı
+    host_conn.pushback_bi_stream(kind, send, recv).await;
+    let (kind2, _send2, _recv2) = timeout(Duration::from_secs(2), host_conn.accept_bi_stream())
+        .await
+        .expect("pushback reaccept timeout")
+        .expect("pushback reaccept");
+    assert_eq!(
+        kind2,
+        StreamKind::Pairing,
+        "pushback aynı stream'i aynen dönmeli"
+    );
+}
+
+/// Probe timeout'u preamble ortasında düşse bile `probe_bi_stream`'in kendisi
+/// cancellation-safe: probe future'ı drop edilir, sonra normal accept aynı
+/// stream'i resume eder. `open_bi_stream` atomik yazdığından parçalı preamble
+/// raw stream ile üretilir.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_future_drop_mid_preamble_is_lossless() {
+    use riflo_protocol::{STREAM_PREAMBLE_LEN, encode_preamble};
+
+    let pair = endpoint_pair().await;
+    let accept_host = pair_host_clone(&pair.host);
+    let accept_task = tokio::spawn(async move { accept_host.accept().await });
+    let client_conn = pair.client.connect(&pair.host_peer).await.expect("connect");
+    let host_conn = accept_task.await.expect("join").expect("accept");
+
+    let writer = tokio::spawn(async move {
+        let (mut raw_send, _raw_recv) = client_conn.open_bi_stream_raw().await.expect("raw open");
+        let mut preamble = [0_u8; STREAM_PREAMBLE_LEN];
+        encode_preamble(StreamKind::Clipboard, &mut preamble);
+        raw_send
+            .write_all(&preamble[..5])
+            .await
+            .expect("write part 1");
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        raw_send
+            .write_all(&preamble[5..])
+            .await
+            .expect("write part 2");
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        drop(raw_send);
+    });
+
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    // probe future'ını preamble ortasında drop et — outer timeout cancellation'ı simüle eder
+    {
+        let probe_future = host_conn.probe_bi_stream(Duration::from_secs(10));
+        tokio::pin!(probe_future);
+        let _ = timeout(Duration::from_millis(250), &mut probe_future).await;
+        // probe_future burada drop ediliyor — preamble 5/8 bayt okunmuşken
+    }
+
+    // normal accept partial progress'i resume etmeli — Clipboard kind dönmeli
+    let (kind, _send, _recv) = timeout(Duration::from_secs(3), host_conn.accept_bi_stream())
+        .await
+        .expect("resume accept timeout — drop edilen probe stream'i kaybettirdi")
+        .expect("resume accept");
+    assert_eq!(kind, StreamKind::Clipboard);
+    writer.abort();
+}
+
+// ============================================================================
+// FAZ 4-c item 1-3: ClientConnector — generation token, orphan prevention,
+// reconnect dedup
+// ============================================================================
+
+/// Host harness eventi — bağlantı yaşam döngüsü gözlemi.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HostConnEvent {
+    Accepted,
+    SessionReady,
+    Closed(String),
+}
+
+/// Test host harness'i: her bağlantıyı ayrı task'te karşılar, client'ın 3
+/// stream'ini (control/input/clipboard sırasıyla) accept eder, `ack_delay`
+/// sonrası Hello ack gönderir, control mesajlarını echo'lar ve connection
+/// close'u event olarak raporlar. Production host ack zincirinin minimal
+/// kontrollü reprodüksiyonu.
+fn spawn_test_host(
+    host: &RifloEndpoint,
+    ack_delay: Duration,
+) -> (
+    tokio::task::JoinHandle<()>,
+    tokio::sync::mpsc::UnboundedReceiver<(usize, HostConnEvent)>,
+) {
+    spawn_test_host_selective(host, move |_| Some(ack_delay))
+}
+
+/// Per-connection ack kontrolü: closure conn id'den ack gecikmesine karar verir,
+/// None bağlantının hiç ack almayacağı anlamına gelir (sessiz/stuck host simülasyonu).
+fn spawn_test_host_selective(
+    host: &RifloEndpoint,
+    ack_decide: impl Fn(usize) -> Option<Duration> + Send + Sync + 'static,
+) -> (
+    tokio::task::JoinHandle<()>,
+    tokio::sync::mpsc::UnboundedReceiver<(usize, HostConnEvent)>,
+) {
+    use riflo_net::send_control_message;
+
+    let ack_decide = std::sync::Arc::new(ack_decide);
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let host = host.clone();
+    let task = tokio::spawn(async move {
+        let mut conn_seq = 0_usize;
+        loop {
+            let Ok(conn) = host.accept().await else { break };
+            conn_seq += 1;
+            let id = conn_seq;
+            let _ = tx.send((id, HostConnEvent::Accepted));
+            let tx = tx.clone();
+            let ack_decide = std::sync::Arc::clone(&ack_decide);
+            tokio::spawn(async move {
+                let mut control_pair = None;
+                let mut held = Vec::new();
+                for expected in [
+                    StreamKind::Control,
+                    StreamKind::Input,
+                    StreamKind::Clipboard,
+                ] {
+                    match conn.accept_bi_stream().await {
+                        Ok((kind, send, recv)) if kind == expected => {
+                            if kind == StreamKind::Control {
+                                control_pair = Some((send, recv));
+                            } else {
+                                held.push((send, recv));
+                            }
+                        }
+                        _ => {
+                            let _ = tx.send((id, HostConnEvent::Closed(conn.close_reason_text())));
+                            return;
+                        }
+                    }
+                }
+                let Some((mut control_send, mut control_recv)) = control_pair else {
+                    return;
+                };
+                let Some(ack_delay) = ack_decide(id) else {
+                    // hiç ack yok — stream'leri canlı tut, bağlantı açık kalsın;
+                    // close ya da test sonu drop'una kadar sessiz bekle
+                    loop {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        if conn.is_closed() {
+                            let _ = tx.send((id, HostConnEvent::Closed(conn.close_reason_text())));
+                            return;
+                        }
+                    }
+                };
+                tokio::time::sleep(ack_delay).await;
+                let hello = ControlMessage::Hello {
+                    capabilities: riflo_protocol::CAP_HOST,
+                    device_name: "connector-test-host".to_owned(),
+                };
+                if send_control_message(&mut control_send, &hello)
+                    .await
+                    .is_err()
+                {
+                    let _ = tx.send((id, HostConnEvent::Closed(conn.close_reason_text())));
+                    return;
+                }
+                let _ = tx.send((id, HostConnEvent::SessionReady));
+                // echo loop + close gözlemi: control mesajlarını aynen geri yaz;
+                // connection close read'i hata ile bitirir
+                let mut scratch = Vec::new();
+                loop {
+                    match read_frame_into(&mut control_recv, &mut scratch).await {
+                        Ok(header) => {
+                            let payload = scratch[..header.payload_len].to_vec();
+                            if write_frame(&mut control_send, header.message_type, 0, &payload)
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let _ = tx.send((id, HostConnEvent::Closed(conn.close_reason_text())));
+                drop(held);
+            });
+        }
+    });
+    (task, rx)
+}
+
+/// Bağlantı kurulu host event akışında `conn_id` için Closed event'i bekler.
+async fn wait_closed_event(
+    events: &mut tokio::sync::mpsc::UnboundedReceiver<(usize, HostConnEvent)>,
+    conn_id: usize,
+    deadline: Duration,
+) -> Option<String> {
+    let result = timeout(deadline, async {
+        loop {
+            let Some((id, event)) = events.recv().await else {
+                return None;
+            };
+            if let HostConnEvent::Closed(reason) = event {
+                if id == conn_id {
+                    return Some(reason);
+                }
+            }
+        }
+    })
+    .await;
+    result.unwrap_or(None)
+}
+
+fn null_connect_parts() -> (
+    tokio::sync::mpsc::Sender<bytes::Bytes>,
+    tokio::sync::mpsc::Sender<bytes::Bytes>,
+    riflo_net::ClientMediaPipeline,
+) {
+    let (video_tx, video_rx) = tokio::sync::mpsc::channel(64);
+    let (audio_tx, audio_rx) = tokio::sync::mpsc::channel(64);
+    (video_tx, audio_tx, null_client_pipeline(video_rx, audio_rx))
+}
+
+/// Item 1 invariantı: connect B başlatılırken connect A in-flight — A'nın
+/// supersede/teardown'u B'nin kurulmuş oturumuna ASLA dokunamaz.
+/// Generation token modeli olmadan iki deneme de kurulurdu (duplicate session)
+/// ya da eski denemenin timeout temizliği yeni session'ı vururdu.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn newer_connect_supersedes_inflight_and_never_disturbs_newer_session() {
+    use riflo_net::{ClientConnector, NetError};
+
+    let pair = endpoint_pair().await;
+    // conn1 (A) HİÇ ack almaz — in-flight supersede sinyali olmadan A ack
+    // timeout'a düşerdi ve ConnectSuperseded dönemezdi; bu sayede test in-flight
+    // iptal zincirini post-completion check'ten ayırt eder. conn2 (B) 300ms ack.
+    let (_host_task, mut events) = spawn_test_host_selective(&pair.host, |conn_id| {
+        if conn_id == 1 {
+            None
+        } else {
+            Some(Duration::from_millis(300))
+        }
+    });
+    let connector = ClientConnector::new(pair.client.clone());
+
+    // A denemesi — ack hiç gelmeyecek, yalnızca supersede sinyali kurtarır
+    let attempt_a = tokio::spawn({
+        let connector = connector.clone();
+        let peer = pair.host_peer.clone();
+        let (video_tx, audio_tx, pipeline) = null_connect_parts();
+        async move {
+            connector
+                .connect(
+                    &peer,
+                    video_tx,
+                    audio_tx,
+                    pipeline,
+                    riflo_core::ReassemblerConfig::default(),
+                )
+                .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    // B denemesi — A hâlâ ack beklerken başlar; A'yı geçersiz kılmalı
+    let attempt_b = tokio::spawn({
+        let connector = connector.clone();
+        let peer = pair.host_peer.clone();
+        let (video_tx, audio_tx, pipeline) = null_connect_parts();
+        async move {
+            connector
+                .connect(
+                    &peer,
+                    video_tx,
+                    audio_tx,
+                    pipeline,
+                    riflo_core::ReassemblerConfig::default(),
+                )
+                .await
+        }
+    });
+
+    let result_a = timeout(Duration::from_secs(6), attempt_a)
+        .await
+        .expect("a join timeout")
+        .expect("a join");
+    let result_b = timeout(Duration::from_secs(6), attempt_b)
+        .await
+        .expect("b join timeout")
+        .expect("b join");
+
+    assert!(
+        matches!(result_a, Err(NetError::ConnectSuperseded)),
+        "in-flight A typed superseded dönmeli — duplicate session üretmemeli"
+    );
+    let connected_b = result_b.expect("B oturumu kurulmalı");
+
+    // A'nın teardown'u host'a ulaşana dek bekle — conn 1 (A) Closed gözlenmeli
+    assert!(
+        wait_closed_event(&mut events, 1, Duration::from_secs(3))
+            .await
+            .is_some(),
+        "supersede edilen A'nın bağlantısı host'ta deterministik kapanmalı — orphan yok"
+    );
+
+    // B hâlâ sağlıklı mı — A'nın teardown'u B'yi vurmuş olsaydı bağlantı kapalı olurdu
+    assert!(
+        !connected_b.session.connection().is_closed(),
+        "A'nın teardown'u B'nin session'ını vurdu — generation izolasyonu yok"
+    );
+
+    // B ile uçtan uca roundtrip: chat gönder → host echo → chat callback
+    let (chat_tx, mut chat_rx) = tokio::sync::mpsc::channel::<String>(4);
+    connected_b.session.set_chat_callback(Box::new(move |text| {
+        let _ = chat_tx.try_send(text);
+    }));
+    connected_b
+        .session
+        .send_chat("b-alive".to_owned())
+        .await
+        .expect("send chat");
+    let echoed = timeout(Duration::from_secs(3), chat_rx.recv())
+        .await
+        .expect("chat echo timeout — B session'ı teardown'dan etkilenmiş")
+        .expect("chat channel open");
+    assert_eq!(echoed, "b-alive");
+
+    // generation token taşınıyor — uygulama katmanı stale-teardown ayrımı yapabilir
+    assert!(
+        connected_b.generation > 0,
+        "generation token expose edilmeli"
+    );
+}
+
+/// Item 2: abandon edilen connect denemesi host kaynaklarını deterministik
+/// temizlemeli — caller timeout ile future'ı drop edince bağlantı explicit
+/// close alır, host'ta orphan live session kalmaz.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn abandoned_connect_attempt_closes_connection_deterministically() {
+    use riflo_net::ClientConnector;
+
+    let pair = endpoint_pair().await;
+    // ack delay 1000ms: abandon penceresi (300ms) için yeterince uzun ama
+    // paralel testin env override ettiği ack timeout'unun (1500ms) altında —
+    // retry ack'ı deadline'dan önce ulaşır, yarışsız
+    let (_host_task, mut events) = spawn_test_host(&pair.host, Duration::from_millis(1000));
+    let connector = ClientConnector::new(pair.client.clone());
+
+    // caller 300ms sonra ilgisini kaybediyor — ack 1000ms'de geleceği için
+    // future ack-wait ortasında drop edilir (reconnect timeout kalıbı)
+    let (video_tx, audio_tx, pipeline) = null_connect_parts();
+    let outcome = timeout(
+        Duration::from_millis(300),
+        connector.connect(
+            &pair.host_peer,
+            video_tx,
+            audio_tx,
+            pipeline,
+            riflo_core::ReassemblerConfig::default(),
+        ),
+    )
+    .await;
+    assert!(outcome.is_err(), "timeout düşmeli — deneme abandon edildi");
+
+    // deterministik temizlik: host conn 1'in close'unu kısa sürede görmeli —
+    // explicit close olmasaydı bağlantı QUIC idle timeout'a (onlarca saniye)
+    // kadar açık kalırdı: orphan live session
+    let close_reason = wait_closed_event(&mut events, 1, Duration::from_secs(2))
+        .await
+        .expect("abandon edilen deneme host bağlantısını kapatmalı — orphan session tespit edildi");
+    assert!(
+        close_reason.contains("connect abandoned"),
+        "close explicit guard path'inden gelmeli (implicit drop-close değil) — reason: {close_reason}"
+    );
+
+    // abandon edilmiş deneme sonrası yeni connect engellenmemeli — kayıt hijyeni
+    let (video_tx, audio_tx, pipeline) = null_connect_parts();
+    let retry = timeout(
+        Duration::from_secs(6),
+        connector.connect(
+            &pair.host_peer,
+            video_tx,
+            audio_tx,
+            pipeline,
+            riflo_core::ReassemblerConfig::default(),
+        ),
+    )
+    .await
+    .expect("retry timeout")
+    .expect("retry connect");
+    assert!(!retry.session.connection().is_closed());
+}
+
+/// Item 3: canlı oturum varken ikinci connect coalesce-by-refusal — typed
+/// AlreadyConnected döner ve mevcut oturuma DOKUNMAZ. Replace ancak explicit
+/// teardown sonrası mümkün (doğru teardown ordering: önce shutdown, sonra connect).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn duplicate_connect_while_live_refused_and_replace_requires_shutdown() {
+    use riflo_net::{ClientConnector, NetError};
+
+    let pair = endpoint_pair().await;
+    let (_host_task, mut events) = spawn_test_host(&pair.host, Duration::ZERO);
+    let connector = ClientConnector::new(pair.client.clone());
+
+    let (video_tx, audio_tx, pipeline) = null_connect_parts();
+    let first = timeout(
+        Duration::from_secs(5),
+        connector.connect(
+            &pair.host_peer,
+            video_tx,
+            audio_tx,
+            pipeline,
+            riflo_core::ReassemblerConfig::default(),
+        ),
+    )
+    .await
+    .expect("first timeout")
+    .expect("first connect");
+
+    // canlı oturum varken ikinci deneme — coalesce-by-refusal
+    let (video_tx, audio_tx, pipeline) = null_connect_parts();
+    let second = connector
+        .connect(
+            &pair.host_peer,
+            video_tx,
+            audio_tx,
+            pipeline,
+            riflo_core::ReassemblerConfig::default(),
+        )
+        .await;
+    assert!(
+        matches!(second, Err(NetError::AlreadyConnected(_))),
+        "canlı oturum varken AlreadyConnected typed refusal bekleniyor"
+    );
+
+    // refusal mevcut oturumu bozmamalı — chat roundtrip hâlâ çalışıyor
+    let (chat_tx, mut chat_rx) = tokio::sync::mpsc::channel::<String>(4);
+    first.session.set_chat_callback(Box::new(move |text| {
+        let _ = chat_tx.try_send(text);
+    }));
+    first
+        .session
+        .send_chat("still-alive".to_owned())
+        .await
+        .expect("send chat");
+    let echoed = timeout(Duration::from_secs(3), chat_rx.recv())
+        .await
+        .expect("chat echo timeout — refusal eski oturumu vurdu")
+        .expect("chat channel open");
+    assert_eq!(echoed, "still-alive");
+
+    // replace doğru sırayla: önce explicit shutdown, sonra connect —
+    // connector sağlıklı oturumu asla sessizce söndürmez
+    first.session.shutdown();
+    let (video_tx, audio_tx, pipeline) = null_connect_parts();
+    let third = timeout(
+        Duration::from_secs(5),
+        connector.connect(
+            &pair.host_peer,
+            video_tx,
+            audio_tx,
+            pipeline,
+            riflo_core::ReassemblerConfig::default(),
+        ),
+    )
+    .await
+    .expect("third timeout")
+    .expect("shutdown sonrası replace connect başarılı olmalı");
+    assert!(!third.session.connection().is_closed());
+    assert!(
+        third.generation > first.generation,
+        "generation monotonik artmalı"
+    );
+    let _ = &mut events;
+}
+
+/// Reconnect chain dedup entegrasyonu: eşzamanlı iki connect zinciri (watchdog
+/// + kullanıcı tıklaması senaryosu) tam olarak bir oturum üretmeli — kaybeden
+/// typed hata alır, kazanan oturum sağlıklı kalır.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn simultaneous_connect_chains_yield_exactly_one_session() {
+    use riflo_net::{ClientConnector, NetError};
+
+    let pair = endpoint_pair().await;
+    let (_host_task, mut events) = spawn_test_host(&pair.host, Duration::ZERO);
+    let connector = ClientConnector::new(pair.client.clone());
+
+    let mut attempts = Vec::new();
+    for _ in 0..2 {
+        let connector = connector.clone();
+        let peer = pair.host_peer.clone();
+        let (video_tx, audio_tx, pipeline) = null_connect_parts();
+        attempts.push(tokio::spawn(async move {
+            connector
+                .connect(
+                    &peer,
+                    video_tx,
+                    audio_tx,
+                    pipeline,
+                    riflo_core::ReassemblerConfig::default(),
+                )
+                .await
+        }));
+    }
+
+    let mut successes = Vec::new();
+    let mut typed_failures = 0_usize;
+    for attempt in attempts {
+        match timeout(Duration::from_secs(6), attempt)
+            .await
+            .expect("join timeout")
+            .expect("join")
+        {
+            Ok(connected) => successes.push(connected),
+            Err(NetError::ConnectSuperseded) | Err(NetError::AlreadyConnected(_)) => {
+                typed_failures += 1;
+            }
+            Err(other) => panic!("beklenmeyen connect hatası: {other}"),
+        }
+    }
+    assert_eq!(
+        successes.len(),
+        1,
+        "tam olarak bir oturum kurulmalı — chain dedup"
+    );
+    assert_eq!(typed_failures, 1, "kaybeden zincir typed hata ile dönmeli");
+
+    // kazanan oturum sağlıklı
+    let winner = successes.pop().expect("winner");
+    assert!(!winner.session.connection().is_closed());
+    let (chat_tx, mut chat_rx) = tokio::sync::mpsc::channel::<String>(4);
+    winner.session.set_chat_callback(Box::new(move |text| {
+        let _ = chat_tx.try_send(text);
+    }));
+    winner
+        .session
+        .send_chat("winner".to_owned())
+        .await
+        .expect("send chat");
+    timeout(Duration::from_secs(3), chat_rx.recv())
+        .await
+        .expect("winner chat echo timeout")
+        .expect("chat channel");
+
+    // host tarafında tek canlı bağlantıya oturmalı — kaybeden zincirin
+    // bağlantısı (eğer kurulduysa) deterministik söndürülür
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let mut accepted = 0_usize;
+    let mut closed = 0_usize;
+    while let Ok((_, event)) = events.try_recv() {
+        match event {
+            HostConnEvent::Accepted => accepted += 1,
+            HostConnEvent::Closed(_) => closed += 1,
+            _ => {}
+        }
+    }
+    assert!(
+        accepted.saturating_sub(closed) <= 1,
+        "host'ta en çok bir canlı bağlantı olmalı — accepted {accepted}, closed {closed}"
+    );
+}
+
+/// Pushback FIFO ordering: birden çok stream geri konursa açılış sırası korunur.
+/// Probe akışında pratikte en çok bir stream geri konur ama kuyruk LIFO olsaydı
+/// çoklu durumda stream sırası tersine dönerdi — Control/Input/Clipboard sırası
+/// bozulur, HostSession "expected control stream first" ile düşerdi.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pushback_preserves_stream_open_order() {
+    let pair = endpoint_pair().await;
+    let accept_host = pair_host_clone(&pair.host);
+    let accept_task = tokio::spawn(async move { accept_host.accept().await });
+    let client_conn = pair.client.connect(&pair.host_peer).await.expect("connect");
+    let host_conn = accept_task.await.expect("join").expect("accept");
+
+    // client iki stream açar — control sonra input (açılış sırası)
+    let (_cs, _cr) = client_conn
+        .open_bi_stream(StreamKind::Control)
+        .await
+        .expect("open control");
+    let (_is, _ir) = client_conn
+        .open_bi_stream(StreamKind::Input)
+        .await
+        .expect("open input");
+
+    // host ikisini accept edip ikisini de geri koyuyor
+    for _ in 0..2 {
+        let (kind, send, recv) = timeout(Duration::from_secs(2), host_conn.accept_bi_stream())
+            .await
+            .expect("accept timeout")
+            .expect("accept");
+        host_conn.pushback_bi_stream(kind, send, recv).await;
+    }
+
+    // geri alınırken açılış sırası korunmalı — önce control, sonra input
+    let (kind1, _s1, _r1) = timeout(Duration::from_secs(2), host_conn.accept_bi_stream())
+        .await
+        .expect("reaccept 1 timeout")
+        .expect("reaccept 1");
+    let (kind2, _s2, _r2) = timeout(Duration::from_secs(2), host_conn.accept_bi_stream())
+        .await
+        .expect("reaccept 2 timeout")
+        .expect("reaccept 2");
+    assert_eq!(kind1, StreamKind::Control, "ilk açılan ilk dönmeli — FIFO");
+    assert_eq!(
+        kind2,
+        StreamKind::Input,
+        "ikinci açılan ikinci dönmeli — FIFO"
+    );
+}

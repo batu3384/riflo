@@ -55,6 +55,10 @@ pub enum NetError {
     SessionAckTimeout,
     #[error("connection closed before session ack: {0}")]
     ClosedBeforeAck(String),
+    #[error("connect attempt superseded by a newer attempt — do not retry")]
+    ConnectSuperseded,
+    #[error("peer {0} already has a live session — shutdown before replacing")]
+    AlreadyConnected(PeerId),
     #[error("invalid WoL MAC address length: {0}")]
     InvalidMacLength(usize),
     #[error("I/O error: {0}")]
