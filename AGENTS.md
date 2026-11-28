@@ -30,6 +30,23 @@ delta'larin bile drop'u reference tutarsizligina isaret). Ilk test: timestamp'i
 monotonic artan sayacla degistir (seq yerine frame counter * gercek fps araligi).
 Kalici mimari cozum yine F4: push-based binary pipe + proper jitter buffer.
 
+## Windows webui auto-reconnect durumu (2026-12)
+
+- Implementasyon tamam ve push'lu: 5sn video-stall watchdog + 1/2/4/8sn backoff x 4 deneme,
+  reconnecting UI durumu, kullanici-kapatti ayrimi (macOS RemoteSession parity).
+- Kanitli: harness kill -> 5sn -> 'Baglanti koptu — 1/4 yeniden deneniyor' + connect cmd'lerinin
+  Rust tarafina ulastigi riflo-ui.log'da goruldu.
+- in-flight race fix'i yapildi: connect gonderildikten sonra timeout suresince watchdog paralel
+  zincir baslatiyordu (log'da 1/4->2/4->1/4 pattern'i) — artik in-flight connected/4-deneme/
+  closeSession'a kadar kaliyor.
+- ACIK: uctan uca recovery (SIGSTOP/SIGCONT ile peer-id-koruyan test) henuz dogrulanamadi.
+  Bilinen engeller: (1) connect timeout uzun — backoff penceresi 15sn ama her connect 10-30sn
+  surebilir, test en az 90sn beklemeli; (2) harness RIFLO_IDENTITY_MEMORY=1 ile restart'ta
+  peer id degisir — kill-testiyle recovery imkansiz, SIGSTOP/SIGCONT sart; (3) olu Bonjour
+  kayitlari TTL 120sn 'online' gorunur — test /tmp/riflo-test-peer hedeflemeli.
+- Degerli aday iyilestirme: connect timeout'u reconnect senaryosunda kisaltmak (iroh endpoint
+  config) — recovery latency'sini belirleyen ana faktor.
+
 ## webui oturum notlari (2026-11-28 gecesi, commit 8b086b3 sonrasi) — EN GUNCEL
 
 KANITLI ozellikler (hepsi uctan uca): video (HEVC WebCodecs), input (mouse+klavye, letterbox dogru),
