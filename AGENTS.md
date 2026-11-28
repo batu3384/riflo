@@ -1,3 +1,21 @@
+## Windows smoke 6/6 TAM YEŞİL + session-churn bug adayı (push sonrası, aynı oturum)
+
+Temiz exe restart'ında smoke tam geçiyor: `video-surekli +120 kare/2sn` (60fps
+sustained), `stats 60 fps · 466 kbps`. Smoke testine temiz-zincir fix'i eklendi:
+connect tıklamadan önce `closeSession()` — açık session varken tıklama eski/yeni
+çakışması yaratıyordu (video-surekli fail artefaktı).
+
+**AÇIK BUG ADAYI — session churn birikimi**: uzun yaşayan exe'de ardışık
+connect/disconnect cycle'larından sonra video decode bir daha düzgün kurulamıyor
+(wire akıyor, 1.4Mbps bitrate geliyor, ama decode ~1fps) ve webui disconnect
+spam'i üretiyor (log'da ardışık düzinelerce `webui: disconnect` — stall watchdog
+reconnect loop'u çılgınca dönüyor). Şüpheliler: rust tarafında disconnect'in
+session'ı gerçekten öldürmemesi (ses frame'leri churn boyunca kesintisiz saymaya
+devam ediyordu — eski session zombi kalıyor olabilir), ya da watchdog'un
+document.hidden guard'ına rağmen reconnect storm. Exe restart her şeyi düzeltiyor.
+Repro: 5-10 connect/disconnect cycle sonrası smoke koştur. Öncelik: gerçek
+kullanıcı senaryosunda da birikebilir — orta-yüksek.
+
 ## Asimetrik trust deadlock — GERÇEK ÇÖZÜM e2e kanıtlı (2026-11-28 gece, push faa7954) — EN GÜNCEL
 
 Önceki self-heal implementasyonu (996f82e) detection'ı yalnızca setup-error

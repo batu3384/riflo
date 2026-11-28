@@ -31,6 +31,10 @@ async function main() {
     PEER = await evl(`(() => { for (const d of Object.values(state.devices)) { if (d.online && d.trusted) return d.peer_id; } return null; })()`);
     if (PEER) console.log('dinamik peer: ' + PEER.slice(0, 8));
   }
+  // temiz zincir: acik session varken connect tiklamasi eski/yeni cakismasi
+  // yaratiyor (video-surekli +1 kare fail artefakti) — once kapat, sonra baglan
+  await evl(`try { closeSession(); } catch (_) {} 1`);
+  await new Promise(r => setTimeout(r, 800));
   const clicked = PEER ? await evl(`(() => { const c = document.querySelector('[data-connect^="${PEER}"]'); if (!c) return 'yok'; c.click(); return 'ok'; })()`) : 'yok';
   if (clicked !== 'ok') {
     check('connect', false, 'peer ' + PEER + ' karti yok — harness canli mi / pair durumu?');
