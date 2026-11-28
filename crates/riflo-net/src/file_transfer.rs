@@ -27,6 +27,28 @@ pub struct IncomingOffer {
         std::sync::Arc<tokio::sync::Mutex<Option<tokio::sync::oneshot::Sender<Option<PathBuf>>>>>,
 }
 
+/// Uzaktan gelen dosya adını güvenli leaf'e indirger — path traversal koruması.
+/// macOS `FileNames.sanitized` ile birebir parity: her iki separator'a göre son
+/// segment, control char + `:` filtre, baştaki noktalar kaldırılır, max 200 char.
+/// Boş kalırsa "riflo-dosya". `..` içeren isimler son segmente indirgendiği için
+/// traversal imkânsız — `dir.join(sanitize_file_name(name))` her zaman leaf kalır.
+pub fn sanitize_file_name(raw: &str) -> String {
+    let normalized = raw.replace('\\', "/");
+    let last = normalized.rsplit('/').next().unwrap_or("");
+    let mut name: String = last
+        .chars()
+        .filter(|c| !c.is_control() && *c != ':')
+        .collect();
+    while name.starts_with('.') {
+        name.remove(0);
+    }
+    name = name.trim().to_string();
+    if name.chars().count() > 200 {
+        name = name.chars().rev().take(200).collect::<Vec<_>>().into_iter().rev().collect();
+    }
+    if name.is_empty() { "riflo-dosya".to_string() } else { name }
+}
+
 impl IncomingOffer {
     pub async fn accept(self, dest_path: PathBuf) -> bool {
         let mut guard = self.reply.lock().await;
@@ -704,6 +726,18 @@ async fn build_listing(request_id: u32, raw: &str) -> FileTransferMessage {
 
 #[cfg(test)]
 mod browser_tests {
+    use super::sanitize_file_name;
+    #[test]
+    fn sanitize_file_name_blocks_traversal() {
+        assert_eq!(sanitize_file_name("../../etc/passwd"), "passwd");
+        assert_eq!(sanitize_file_name("..\\..\\windows\\system32\\evil.dll"), "evil.dll");
+        assert_eq!(sanitize_file_name(".."), "riflo-dosya");
+        assert_eq!(sanitize_file_name(""), "riflo-dosya");
+        assert_eq!(sanitize_file_name("normal adı.txt"), "normal adı.txt");
+        assert_eq!(sanitize_file_name("...gizli"), "gizli");
+        assert_eq!(sanitize_file_name("a\u{1}b.txt"), "ab.txt");
+    }
+
     use super::place_destination;
 
     #[test]

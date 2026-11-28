@@ -389,7 +389,10 @@ fn spawn_session(connection: riflo_net::RifloConnection, state: Arc<HostState>) 
                         .map(std::path::PathBuf::from)
                         .map(|p| p.join("Downloads"))
                         .unwrap_or_else(|| std::path::PathBuf::from("."));
-                    let dest = dir.join(&incoming.name);
+                    // path traversal korumasi — uzaktan gelen isim leaf'e indirgenir
+                    // (macOS FileNames.sanitized parity); aksi halde eslesmis cihaz
+                    // ../../ ile dosya sisteminin her yerine yazabilirdi
+                    let dest = dir.join(riflo_net::sanitize_file_name(&incoming.name));
                     tokio::spawn(async move {
                         incoming.accept(dest).await;
                     });
