@@ -217,8 +217,11 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
     .map_err(|_| "bağlantı kurulamadı (eşleşme var mı?): 10sn zaman aşımı".to_string())?
     .map_err(|e| format!("bağlantı kurulamadı (eşleşme var mı?): {e}"))?;
 
-    let (video_tx, video_rx) = tokio_mpsc::channel(64);
-    let (audio_tx, audio_rx) = tokio_mpsc::channel(64);
+    // fragment kanalı: tek keyframe burst'ü ~90+ fragment olabiliyor (100KB/1100B) —
+    // 64 kapasite keyframe fragmentlerini try_send ile düşürüp frame'i hiç
+    // tamamlanamaz hale getiriyordu (decode stall -> keyframe bekleme dongusu)
+    let (video_tx, video_rx) = tokio_mpsc::channel(1024);
+    let (audio_tx, audio_rx) = tokio_mpsc::channel(256);
     let dispatcher = Arc::new(DatagramDispatcher::start(connection.clone(), video_tx, audio_tx));
 
     // decode + render kanalı: kapasite 1, doluysa eski kare düşer (en yeni öncelikli)
