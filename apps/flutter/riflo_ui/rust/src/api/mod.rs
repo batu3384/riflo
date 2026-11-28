@@ -1,7 +1,24 @@
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use crate::frb_generated::StreamSink;
+
+/// FRB 2.11.1'in Dart tarafinda cancellation bildirimi yok; iptal edilen
+/// async-generator ancak porta yeni bir mesaj gelince uyanir. Seyrek event'li
+/// stream'lerde bu mesaj keepalive ile garanti edilir. Gercek event'ler
+/// akarken timeout hic devreye girmez, dolayisiyla ek trafik uretilmez.
+const STREAM_LIVENESS_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+/// Host event keepalive'i mevcut Dart dinleyicisinde kind filtresiz refresh
+/// tetikliyor; app-omru boyunca 2Hz UI tazeleme yaratmamak icin daha seyrek.
+/// Bu stream'in cancel'i production'da await edilmiyor; amac bounded cleanup.
+const HOST_STREAM_LIVENESS_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Video wire sozlesmesinde statik ekran bile periyodik frame uretir; bu
+/// suredir suskun bir frame stream'i canli sayilmaz. Sahte frame basmak
+/// Dart tarafindaki stall watchdog'unu bozardi; bunun yerine stream acikca
+/// kapatilir ve oturum olumu kabul edilip kapatilir.
+const FRAME_STREAM_IDLE_CLOSE: std::time::Duration = std::time::Duration::from_secs(5);
+const FRAME_STREAM_GUARD_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
 fn spike_runtime() -> &'static tokio::runtime::Runtime {
     use std::sync::OnceLock;
@@ -32,6 +49,7 @@ pub async fn test_endpoint_bind() -> anyhow::Result<String> {
 }
 
 /// Dart tarafina giden cihaz dto'su — frb struct olarak serilestirilir.
+#[derive(Clone)]
 pub struct DeviceDto {
     pub peer_id_hex: String,
     pub name: String,
@@ -46,6 +64,30 @@ fn peer_debug_hex(peer: &riflo_net::PeerId) -> String {
         .to_string()
 }
 
+fn local_peer_hex_or_empty() -> String {
+    spike_state().lock().expect("state").as_ref()
+        .map(|state| peer_debug_hex(&state.endpoint.local_peer()))
+        .unwrap_or_default()
+}
+
+/// Legacy DeviceDto stream'inin kind alani yok; keepalive icin gercek yerel
+/// cihaz kimligi kullanilir. Bu API yalniz spike harness'lerinde kaldi —
+/// production shell kind alanli watch_device_events'i kullanir.
+fn legacy_device_keepalive() -> DeviceDto {
+    let (name, platform) = spike_state().lock().expect("state").as_ref()
+        .map(|state| (
+            state.device_name.lock().expect("device-name").clone(),
+            std::env::consts::OS.to_string(),
+        ))
+        .unwrap_or_else(|| (String::new(), String::new()));
+    DeviceDto {
+        peer_id_hex: local_peer_hex_or_empty(),
+        name,
+        platform,
+        addrs: Vec::new(),
+    }
+}
+
 /// Spike dilim 3: mdns discovery stream — rust async -> dart stream.
 pub fn watch_devices(sink: StreamSink<DeviceDto>) {
     spike_runtime().spawn(async move {
@@ -57,23 +99,32 @@ pub fn watch_devices(sink: StreamSink<DeviceDto>) {
             }
         };
         dbglog("watch_devices: browser basladi");
+        let mut last_device = None;
         loop {
-            match browser.next_peer().await {
-                Ok(peer) => {
+            match tokio::time::timeout(STREAM_LIVENESS_INTERVAL, browser.next_peer()).await {
+                Ok(Ok(peer)) => {
                     let dto = DeviceDto {
                         peer_id_hex: peer_debug_hex(&peer.peer_id),
                         name: peer.device_name.clone().unwrap_or_default(),
                         platform: peer.platform.clone().unwrap_or_default(),
                         addrs: peer.direct_addrs.iter().map(|a| a.to_string()).collect(),
                     };
+                    last_device = Some(dto.clone());
                     if sink.add(dto).is_err() {
                         dbglog("watch_devices: sink add hatasi");
                         break;
                     }
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     dbglog(&format!("watch_devices: next_peer HATA {:?}", e));
                     break;
+                }
+                Err(_) => {
+                    let heartbeat = last_device.clone().unwrap_or_else(legacy_device_keepalive);
+                    if sink.add(heartbeat).is_err() {
+                        dbglog("watch_devices: keepalive sonrasi sink kapali");
+                        break;
+                    }
                 }
             }
         }
@@ -112,6 +163,7 @@ struct SpikeState {
 }
 
 /// Dart tarafina giden kesif event'i — found/lost ayrimi offline state icin sart.
+/// `keepalive` yalniz FRB cancellation liveness mesajidir; cihaz state'i tasimaz.
 pub struct DeviceEventDto {
     pub kind: String,
     pub peer_id_hex: String,
@@ -119,6 +171,21 @@ pub struct DeviceEventDto {
     pub platform: String,
     pub addrs: Vec<String>,
     pub mac_hex: String,
+}
+
+/// FRB cancellation uyandirma mesaji. Production directory yerel peer'i event
+/// uygulamadan once filtreler; ham dinleyiciler bilinmeyen kind'i yoksayabilir.
+/// Herhangi bir mesaj iptal edilen Dart async-generator'unu uyandirir — amac
+/// UI state'i degistirmek degil portu bir kez tikmaktir.
+fn device_event_keepalive() -> DeviceEventDto {
+    DeviceEventDto {
+        kind: "keepalive".to_string(),
+        peer_id_hex: local_peer_hex_or_empty(),
+        name: String::new(),
+        platform: String::new(),
+        addrs: Vec::new(),
+        mac_hex: String::new(),
+    }
 }
 
 /// Kalici trust kaydi — Settings ve "Bu Mac" listeleri bununla birleşir.
@@ -142,7 +209,8 @@ pub struct LocalDeviceDto {
     pub pairing_pin: String,
 }
 
-/// Ici host accept loop'undan gelen asenkron degisimler.
+/// Ici host accept loop'undan gelen asenkron degisimler. `keepalive` state
+/// degisimi degil, FRB cancellation liveness mesajidir.
 pub struct HostEventDto {
     pub kind: String,
     pub peer_id_hex: String,
@@ -280,9 +348,10 @@ pub fn watch_devices_registered(sink: StreamSink<DeviceDto>) {
                 return;
             }
         };
+        let mut last_device = None;
         loop {
-            match browser.next_peer().await {
-                Ok(peer) => {
+            match tokio::time::timeout(STREAM_LIVENESS_INTERVAL, browser.next_peer()).await {
+                Ok(Ok(peer)) => {
                     let hex = peer_debug_hex(&peer.peer_id);
                     if let Some(state) = spike_state().lock().expect("state").as_ref() {
                         state.discovered.lock().expect("disc").insert(hex.clone(), peer.clone());
@@ -293,11 +362,18 @@ pub fn watch_devices_registered(sink: StreamSink<DeviceDto>) {
                         platform: peer.platform.clone().unwrap_or_default(),
                         addrs: peer.direct_addrs.iter().map(|a| a.to_string()).collect(),
                     };
+                    last_device = Some(dto.clone());
                     if sink.add(dto).is_err() {
                         break;
                     }
                 }
-                Err(_) => break,
+                Ok(Err(_)) => break,
+                Err(_) => {
+                    let heartbeat = last_device.clone().unwrap_or_else(legacy_device_keepalive);
+                    if sink.add(heartbeat).is_err() {
+                        break;
+                    }
+                }
             }
         }
     });
@@ -315,11 +391,17 @@ pub fn watch_device_events(sink: StreamSink<DeviceEventDto>) {
             }
         };
         loop {
-            let event = match browser.next_event().await {
-                Ok(event) => event,
-                Err(e) => {
+            let event = match tokio::time::timeout(STREAM_LIVENESS_INTERVAL, browser.next_event()).await {
+                Ok(Ok(event)) => event,
+                Ok(Err(e)) => {
                     dbglog(&format!("watch-events: next_event HATA {:?}", e));
                     break;
+                }
+                Err(_) => {
+                    if sink.add(device_event_keepalive()).is_err() {
+                        break;
+                    }
+                    continue;
                 }
             };
             let dto = match event {
@@ -424,6 +506,42 @@ pub struct FrameDto {
     pub seq: u32,
 }
 
+/// Frame stream'i icin iki korumayi tek yerde toplar:
+/// 1. Dart subscription cancel sonrasi ilk mesaj portu kapatir; ikinci add
+///    hatasi sink_open=false olur ve artik medya tuketicisi kalmayan oturum
+///    kapatilir (reconnect'teki eski-session zombisi sinifi).
+/// 2. QUIC/encoder suskunlugu wire sozlesmesine gore olum oldugunda stream'e
+///    acik close gonderilir — sahte frame basilmadigindan Dart stall
+///    watchdog'unun liveness sinyali bozulmaz.
+fn spawn_frame_stream_guard(
+    session: Arc<riflo_net::ClientSession>,
+    sink_open: Arc<AtomicBool>,
+    last_frame_ns: Arc<AtomicU64>,
+) {
+    spike_runtime().spawn(async move {
+        let started_ns = riflo_net::monotonic_time_ns();
+        let idle_close_ns = FRAME_STREAM_IDLE_CLOSE.as_nanos() as u64;
+        let mut ticks = tokio::time::interval(FRAME_STREAM_GUARD_INTERVAL);
+        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            ticks.tick().await;
+            let sink_failed = !sink_open.load(Ordering::Relaxed);
+            let connection_closed = session.connection().is_closed();
+            let last = last_frame_ns.load(Ordering::Relaxed);
+            let reference = if last == 0 { started_ns } else { last };
+            let idle = riflo_net::monotonic_time_ns().saturating_sub(reference) >= idle_close_ns;
+            if sink_failed || connection_closed || idle {
+                // Session task'leri abort edilince frame callback icindeki sink
+                // duser; FRB'nin StreamSinkCloser'i son drop'ta Dart tarafina
+                // close-stream gonderir. Boylece private CloseStream encoding'ine
+                // ya da sahte FrameDto heartbeat'ine gerek kalmaz.
+                session.shutdown();
+                break;
+            }
+        }
+    });
+}
+
 static FRAME_COUNT: AtomicU32 = AtomicU32::new(0);
 
 /// Bagli oturumdan bugune kadar alinan video frame sayisi.
@@ -463,14 +581,26 @@ async fn connect_device_inner(peer_hex: String, sink: StreamSink<FrameDto>) -> a
     // SLICE-B: rtt olcumu icin dispatcher kopyasi slot'a alinir
     *dispatcher_slot().lock().expect("disp") = Some(Arc::clone(&dispatcher));
 
-    let frame_cb: riflo_net::FrameCallback = Box::new(move |meta, bytes| {
-        FRAME_COUNT.fetch_add(1, Ordering::Relaxed);
-        let _ = sink.add(FrameDto {
-            data: bytes.to_vec(),
-            keyframe: meta.keyframe,
-            seq: meta.frame_seq,
-        });
-    });
+    let sink_open = Arc::new(AtomicBool::new(true));
+    let last_frame_ns = Arc::new(AtomicU64::new(0));
+    let frame_cb: riflo_net::FrameCallback = {
+        let sink_open = Arc::clone(&sink_open);
+        let last_frame_ns = Arc::clone(&last_frame_ns);
+        Box::new(move |meta, bytes| {
+            FRAME_COUNT.fetch_add(1, Ordering::Relaxed);
+            last_frame_ns.store(riflo_net::monotonic_time_ns(), Ordering::Relaxed);
+            if !sink_open.load(Ordering::Relaxed) {
+                return;
+            }
+            if sink.add(FrameDto {
+                data: bytes.to_vec(),
+                keyframe: meta.keyframe,
+                seq: meta.frame_seq,
+            }).is_err() {
+                sink_open.store(false, Ordering::Relaxed);
+            }
+        })
+    };
 
     // SLICE-B: monitor listesi + pano host->client event bus'a baglanir.
     // cursor callback video slice'inin konusu — dokunulmadi.
@@ -523,6 +653,11 @@ async fn connect_device_inner(peer_hex: String, sink: StreamSink<FrameDto>) -> a
         let _ = state.trusted.touch(&key);
     }
     let session = Arc::new(session);
+    spawn_frame_stream_guard(
+        Arc::clone(&session),
+        sink_open,
+        last_frame_ns,
+    );
     setup_file_receiver(session.connection());
     // SLICE-B: chat host->client; input sirali kanal drain'i bu oturuma baglanir
     session.set_chat_callback(Box::new(move |text| {
@@ -768,6 +903,7 @@ impl From<riflo_protocol::MonitorInfo> for MonitorDto {
 /// - "chat": text alaninda sohbet mesaji
 /// - "clipboard_text": text alaninda uzak pano metni
 /// - "clipboard_png": png alaninda uzak pano goruntusu (v1 dart tarafi metne oncelik verir)
+/// - "keepalive": yalniz FRB cancellation liveness mesaji; session state'i tasimaz
 #[derive(Clone)]
 pub struct SessionEventDto {
     pub kind: String,
@@ -793,6 +929,14 @@ pub struct SessionEventDto {
 }
 
 impl SessionEventDto {
+    /// Dart tarafindaki bilinmeyen-kind fallback'i sifir baytlik PNG event'ine
+    /// donusur ve SessionController bunu bilincli olarak no-op sayar. FRB'nin
+    /// cancellation bildirimi olmadigindan bu, sparse broadcast'te portu
+    /// uyandiran en ucuz zararsiz mesajdir.
+    fn keepalive() -> Self {
+        Self::blank("keepalive")
+    }
+
     fn blank(kind: &str) -> Self {
         Self {
             kind: kind.to_string(),
@@ -907,14 +1051,19 @@ pub fn watch_session_events(sink: StreamSink<SessionEventDto>) {
     let mut rx = session_event_bus().subscribe();
     spike_runtime().spawn(async move {
         loop {
-            match rx.recv().await {
-                Ok(event) => {
+            match tokio::time::timeout(STREAM_LIVENESS_INTERVAL, rx.recv()).await {
+                Ok(Ok(event)) => {
                     if sink.add(event).is_err() {
                         break;
                     }
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => break,
+                Err(_) => {
+                    if sink.add(SessionEventDto::keepalive()).is_err() {
+                        break;
+                    }
+                }
             }
         }
     });
@@ -1088,8 +1237,8 @@ pub fn watch_host_events(sink: StreamSink<HostEventDto>) {
     let mut rx = state.host_events.subscribe();
     spike_runtime().spawn(async move {
         loop {
-            match rx.recv().await {
-                Ok(event) => {
+            match tokio::time::timeout(HOST_STREAM_LIVENESS_INTERVAL, rx.recv()).await {
+                Ok(Ok(event)) => {
                     if sink.add(HostEventDto {
                         kind: event.kind.to_string(),
                         peer_id_hex: event.peer_id_hex,
@@ -1098,8 +1247,21 @@ pub fn watch_host_events(sink: StreamSink<HostEventDto>) {
                         break;
                     }
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => break,
+                Err(_) => {
+                    // HostEvent stream'inde Dart tarafi kind filtresi yok; bu
+                    // keepalive ucuz bir trust/local-info tazelemesi uretir.
+                    // Veri kalitesi degismez; mesaj yalniz FRB cancellation'in
+                    // uyandirilmasi ve task'in kapali portu gormesi icindir.
+                    if sink.add(HostEventDto {
+                        kind: "keepalive".to_string(),
+                        peer_id_hex: local_peer_hex_or_empty(),
+                        name: String::new(),
+                    }).is_err() {
+                        break;
+                    }
+                }
             }
         }
     });
