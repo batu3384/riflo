@@ -1966,3 +1966,95 @@ async fn host_serves_two_concurrent_client_sessions() {
         assert_eq!(bytes, &expected[..], "session {index} bytes");
     }
 }
+
+/// Internet mode (n0 preset) uçtan uca — relay discovery + direct/relay path selection.
+/// LanOnly testlerin aksine direct adres verilmez: `DiscoveredPeer::remote` ile yalnızca
+/// peer id üzerinden bağlanılır, iroh relay/discovery zinciri çözümlemeyi yapar.
+/// DIŞ AĞ BAĞIMLI: n0 public relay'lerine erişim gerekir; internet'siz ortamda ignore edilebilir.
+#[tokio::test]
+async fn internet_mode_remote_peer_connects_without_direct_addresses() {
+    let host_identity = riflo_crypto::DeviceIdentity::generate().expect("host identity");
+    let client_identity = riflo_crypto::DeviceIdentity::generate().expect("client identity");
+    let host_peers = Arc::new(TrustedPeers::new());
+    host_peers
+        .trust(client_identity.public_key())
+        .expect("trust client");
+    let client_peers = Arc::new(TrustedPeers::new());
+    client_peers
+        .trust(host_identity.public_key())
+        .expect("trust host");
+
+    let host = RifloEndpoint::bind(EndpointConfig::new(
+        host_identity,
+        NetworkMode::Internet,
+        host_peers as Arc<dyn TrustPolicy>,
+    ))
+    .await
+    .expect("bind host internet endpoint");
+    let client = RifloEndpoint::bind(EndpointConfig::new(
+        client_identity,
+        NetworkMode::Internet,
+        client_peers as Arc<dyn TrustPolicy>,
+    ))
+    .await
+    .expect("bind client internet endpoint");
+
+    // host relay addressing'i discovery'de yayınlanmadan client çözemez — production'da
+    // da geçerli timing: remote connect ancak online() sonrası güvenilir
+    tokio::time::timeout(std::time::Duration::from_secs(20), host.online())
+        .await
+        .expect("host relay online timeout");
+    tokio::time::timeout(std::time::Duration::from_secs(20), client.online())
+        .await
+        .expect("client relay online timeout");
+
+    let host_peer = DiscoveredPeer::remote(host.local_peer());
+    let accept_host = host.clone();
+    let accept_task = tokio::spawn(async move { accept_host.accept().await });
+
+    // relay discovery + path selection süresi cömert — n0 relay gecikmesi değişken
+    let client_conn = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        client.connect(&host_peer),
+    )
+    .await
+    .expect("connect timeout — relay/discovery zinciri cevap vermedi")
+    .expect("connect remote peer");
+
+    let host_conn = accept_task
+        .await
+        .expect("join accept")
+        .expect("accept client");
+    assert_eq!(client_conn.remote_peer(), host.local_peer());
+    assert_eq!(host_conn.remote_peer(), client.local_peer());
+
+    let (mut control_send, _control_recv) = client_conn
+        .open_bi_stream(StreamKind::Control)
+        .await
+        .expect("open control stream");
+    let accept_control = host_conn.accept_bi_stream();
+    let hello = ControlMessage::Hello {
+        capabilities: CAP_CLIENT,
+        device_name: "Riflo Relay Test".to_owned(),
+    };
+    let mut encoded = BytesMut::new();
+    encode_control_frame(&hello, &mut encoded).expect("encode hello");
+    write_encoded_frame(&mut control_send, &encoded)
+        .await
+        .expect("write hello frame");
+
+    let (kind, _host_send, mut host_recv) = timeout(Duration::from_secs(10), accept_control)
+        .await
+        .expect("control accept timeout")
+        .expect("accept control stream");
+    assert_eq!(kind, StreamKind::Control);
+    let mut payload = Vec::new();
+    let header = read_frame_into(&mut host_recv, &mut payload)
+        .await
+        .expect("read hello frame");
+    let decoded = decode_control_message(header.message_type, &payload).expect("decode hello");
+    assert_eq!(decoded, hello);
+
+    client.close().await;
+    host.close().await;
+}

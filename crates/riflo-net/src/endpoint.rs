@@ -98,6 +98,13 @@ impl RifloEndpoint {
         })
     }
 
+    /// Relay bağlantısı kurulup addressing discovery'de yayınlanana kadar bekler.
+    /// Internet mode'da uzaktan peer'ların bizi bulabilmesi için önkoşul — uygulama
+    /// "uzaktan erişilebilir" durumunu ancak bu döndükten sonra ilan etmeli.
+    pub async fn online(&self) {
+        self.endpoint.online().await;
+    }
+
     /// İşletim sisteminin ağ değişimini algılayamadığı durumlar için bildirim —
     /// spec §8 migration altyapısı: iroh path'leri yeniden değerlendirip QUIC migration'ı
     /// tetikler. macOS'ta iroh değişimi kendisi algılar; mobil platformlarda uygulama

@@ -55,7 +55,7 @@ kamu dokümanları + riflo repo envanteri. Durumlar: ✅ uçtan uca kanıtlı,
 |---|---|---|
 | Sohbet | TeamViewer/RustDesk | ✅ çift yön echo kanıtlı |
 | Çoklu eşzamanlı oturum | TeamViewer | 🟡 ağ katmanı doğrulandı, fan-out uygulama katmanı eksik (P4-22) |
-| Wake-on-LAN | TeamViewer/RustDesk | 🟡 `wol.rs` crate'te var — UI entegrasyonu belirsiz |
+| Wake-on-LAN | TeamViewer/RustDesk | ✅ üç platform: Apple UI tam (wake+alert), Windows webui offline kartta Uyandır butonu — PC testi `wol sonuc true` |
 | Unattended access / servis | Hepsi | 🟡 Windows servisi ilk dilim PC'de kanıtlı (kurulum+agent+crash recovery); UAC/kilit input için kod imzalama gerekir |
 | Installer + kod imzalama | Hepsi | ❌ Windows: SmartScreen uyarısı çıkıyor, installer yok (P3-16 kısmi) |
 | QR pairing | RustDesk/AnyDesk benzeri | ✅ QR penceresi + iOS scanner |
