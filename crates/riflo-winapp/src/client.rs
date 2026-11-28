@@ -322,7 +322,7 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
     // istemci yetenekleri: HEVC+H264 decode, 120fps tavanı
     let _ = session
         .send_control(riflo_protocol::ControlMessage::Capabilities {
-            capabilities: (1 << 0) | (1 << 4) | (1 << 7) | (1 << 8) | (1 << 10) | (1 << 11),
+            capabilities: (1 << 4) | (1 << 7) | (1 << 8) | (1 << 10) | (1 << 11),
             max_fps: 120,
             max_width: 3840,
             max_height: 2160,

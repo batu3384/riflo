@@ -115,6 +115,8 @@ pub fn run() -> ! {
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
     use tao::window::WindowBuilder;
     use wry::WebViewBuilder;
+    #[cfg(target_os = "windows")]
+    use wry::WebViewBuilderExtWindows;
 
     std::panic::set_hook(Box::new(|info| {
         uilog(&format!("PANIC webui: {info}"));
@@ -138,6 +140,9 @@ pub fn run() -> ! {
                 slot.codec = codec;
                 slot.keyframe = keyframe;
                 slot.data = annexb;
+                if slot.seq == 1 || slot.seq % 90 == 0 || keyframe {
+                    uilog(&format!("wiretap: seq={} key={} codec={} len={}", slot.seq, keyframe as u8, codec, slot.data.len()));
+                }
             }
         }));
     }
@@ -225,11 +230,26 @@ pub fn run() -> ! {
 
     let cmd_tx_ipc = cmd_tx.clone();
     let wire_store_proto = Arc::clone(&wire_store);
-    let builder = WebViewBuilder::new()
+    let html_bytes = html.clone().into_bytes();
+    let builder = WebViewBuilder::new();
+    // https scheme zorunlu — http://riflo.localhost secure context sayilmadigi icin
+    // WebCodecs (VideoDecoder) tanimlanmiyordu; https ile secure context aciliyor
+    #[cfg(target_os = "windows")]
+    let builder = builder.with_https_scheme(true);
+    let builder = builder
         .with_custom_protocol("riflo".to_string(), move |_id, req| {
             // /video — son wire kareyi binary dondurur: [1B codec][1B keyframe][8B seq le][annexb]
             // ?since=N ile istenirse ve seq ayniysa 204 bos doner (js stale frame'i atlar)
             let path = req.uri().path();
+            // index — html string ile yuklemek secure context VERMEZ (VideoDecoder undefined);
+            // sayfa protocol uzerinden servis edilip with_url ile yuklenmeli
+            if path == "/" || path == "/index.html" {
+                return wry::http::Response::builder()
+                    .status(200)
+                    .header("content-type", "text/html; charset=utf-8")
+                    .body(std::borrow::Cow::Owned(html_bytes.clone()))
+                    .unwrap();
+            }
             if path == "/video" {
                 let since: u64 = req
                     .uri()
@@ -269,7 +289,7 @@ pub fn run() -> ! {
                 .body(std::borrow::Cow::Owned(Vec::new()))
                 .unwrap()
         })
-        .with_html(html)
+        .with_url("https://riflo.localhost/index.html")
         .with_ipc_handler(move |req| {
             let body = req.body();
             if let Some(cmd) = parse_cmd(body) {
@@ -401,6 +421,8 @@ pub fn run() -> ! {
                 }
                 crate::app::UiEvent::PairResult(Ok(())) => {
                     uilog("webui: pair ok");
+                    state.lock().unwrap().session_state = Some(serde_json::json!({"state": "paired"}));
+                    state.lock().unwrap().dirty = true;
                     // trusted listesi degisti — yeniden yukle
                     let state2 = Arc::clone(&state);
                     rt_handle.spawn(async move {

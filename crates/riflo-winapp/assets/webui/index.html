@@ -776,7 +776,7 @@ function render() {
       : T('İnternet üzerinden');
     const chip = d.online ? `<div class="card-chip"><span class="dot"></span>${T("Çevrimiçi")}</div>` : '';
     return `
-    <div class="card ${d.online ? '' : 'offline'}" data-connect="${esc(d.peer_id)}" style="--spot:${spotColor(d.peer_id, d.online)}">
+    <div class="card ${d.online ? '' : 'offline'}" role="button" tabindex="0" aria-label="${esc(d.name || 'cihaz')} ${d.online ? 'online' : 'offline'} ${d.peer_id.slice(0,8)}" data-connect="${esc(d.peer_id)}" style="--spot:${spotColor(d.peer_id, d.online)}">
       <div class="card-face">
         <div class="card-bg"></div>
         <div class="card-spot"></div>
@@ -810,6 +810,9 @@ console.error = (...args) => {
   _cerr(...args);
   try { if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify({ cmd: 'jslog', level: 'error', text: args.map(String).join(' ') })); } catch (_) {}
 };
+window.addEventListener('unhandledrejection', ev => {
+  try { if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify({ cmd: 'jslog', level: 'error', text: 'unhandledrejection: ' + (ev.reason && ev.reason.message ? ev.reason.message : String(ev.reason)) })); } catch (_) {}
+});
 function jslog(text) {
   try { if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify({ cmd: 'jslog', level: 'info', text: String(text) })); } catch (_) {}
 }
@@ -869,7 +872,17 @@ function rifloUpdate(json) {
     document.getElementById('pair-code-area').style.display = 'none';
   }
   if (data.session) {
-    if (data.session.state === 'connected') {
+    if (data.session.state === 'paired') {
+      // eslestirme tamamlandi — macos akisi: otomatik baglan
+      if (window._pairPeer) {
+        const pid = window._pairPeer;
+        const dev = state.devices.find(d => d.peer_id === pid);
+        const nm = dev && dev.name ? dev.name : pid.slice(0, 12);
+        window._pairPeer = null;
+        sendCmd({ cmd: 'connect', peer: pid });
+        openSession(pid, nm);
+      }
+    } else if (data.session.state === 'connected') {
       document.getElementById('session-status').style.display = 'none';
     } else if (data.session.state === 'failed' || data.session.state === 'closed') {
       closeSession();
@@ -1085,6 +1098,12 @@ const VideoPlayer = {
     }
     // annexb akis — description yok, parameter setler stream icinde (avc/hevc)
     const codecStr = codec === 3 ? 'avc1.640033' : 'hev1.1.6.L150.90';
+    if (window.VideoDecoder && VideoDecoder.isConfigSupported) {
+      VideoDecoder.isConfigSupported({ codec: codecStr, hardwareAcceleration: 'prefer-hardware' }).then(r => {
+        jslog('isConfigSupported ' + codecStr + ' = ' + (r && r.supported));
+      }).catch(e => jslog('isConfigSupported hata: ' + (e && e.message ? e.message : e)));
+    }
+    if (typeof VideoDecoder === 'undefined') { jslog('VideoDecoder TANIMLI DEGIL'); return; }
     this.decoder = new VideoDecoder({
       output: frame => {
         if (!this.running) { frame.close(); return; }
@@ -1116,7 +1135,7 @@ const VideoPlayer = {
   async poll() {
     while (this.running) {
       try {
-        const res = await fetch('http://riflo.localhost/video?since=' + this.lastSeq);
+        const res = await fetch('https://riflo.localhost/video?since=' + this.lastSeq);
         if (res.status === 200) {
           if (!this._gotFirst) { this._gotFirst = true; jslog('video protokol ilk kare geldi'); }
           const buf = new Uint8Array(await res.arrayBuffer());
@@ -1127,6 +1146,9 @@ const VideoPlayer = {
             const seq = Number(view.getBigUint64(2, true));
             const payload = buf.subarray(10);
             this.lastSeq = seq;
+            this._polls = (this._polls || 0) + 1;
+            if (this._polls % 200 === 1) jslog('poll nabiz seq=' + seq + ' key=' + keyframe);
+            if (keyframe && !this._keySeen) jslog('ilk keyframe geldi seq=' + seq);
             if (!this._keySeen && !keyframe) continue; // decoder ancak keyframe ile acilir
             if (keyframe) this._keySeen = true;
             this.configure(codec);
@@ -1146,8 +1168,8 @@ const VideoPlayer = {
             }
           }
         }
-      } catch (_) {
-        // protocol henuz hazir degil — kisa bekleme
+      } catch (pollErr) {
+        if (!this._pollErrLogged) { this._pollErrLogged = true; jslog('poll hata: ' + (pollErr && pollErr.message ? pollErr.message : String(pollErr))); }
         await new Promise(r => setTimeout(r, 60));
         continue;
       }
@@ -1254,17 +1276,10 @@ document.addEventListener('keydown', e => {
   document.getElementById('tb-' + name).addEventListener('click', () => sendCmd({ cmd: 'session_' + name }));
 });
 
-// demo veri — iskelet doğrulaması için (Rust bağlanınca rifloUpdate ile ezilir)
-if (!(window.ipc && window.ipc.postMessage)) {
-  state.devices = [
-    { peer_id: 'demo1abcdefgh', name: 'BATU', platform: 'windows', online: true, trusted: false },
-    { peer_id: 'demo2abcdefgh', name: 'MacBook Pro', platform: 'mac', online: true, trusted: true },
-    { peer_id: 'demo3abcdefgh', name: 'riflo-e2e-adv', platform: 'windows', online: false, trusted: true },
-    { peer_id: 'demo4abcdefgh', name: 'iPhone', platform: 'ios', online: false, trusted: true },
-  ];
-  render();
-  applyL10n();
-}
+// production init — render bos state ile, rust push'i ezar
+render();
+applyL10n();
+
 </script>
 </body>
 </html>
