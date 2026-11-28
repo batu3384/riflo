@@ -411,6 +411,66 @@ fn spawn_session(connection: riflo_net::RifloConnection, state: Arc<HostState>) 
             });
         }
 
+        // upstream ses (client mikrofonu): dispatcher + jitter playout — ffi
+        // lib.rs:1237-1277 kalıbının portu. dispatcher olmadan datagram'lar
+        // hiç okunmuyordu; uzak mic windows host'ta tamamen ölüydü.
+        {
+            let conn = session.connection().clone();
+            let (video_tx, _video_rx) = tokio::sync::mpsc::channel(64);
+            let (audio_tx, mut audio_rx) = tokio::sync::mpsc::channel(64);
+            // host'ta video datagram anlamsız — rx düşürülür, dropped sayacı zararsız
+            drop(_video_rx);
+            let _dispatcher = std::sync::Arc::new(riflo_net::DatagramDispatcher::start(conn, video_tx, audio_tx));
+            tokio::spawn(async move {
+                // dispatcher'ı task'le aynı ömre bağla — oturum kapanınca ikisi de ölür
+                let _dispatcher = _dispatcher;
+                let Ok(mut player) = riflo_net::AudioPlayer::new(3) else {
+                    return;
+                };
+                struct SendRender(riflo_host_win::WasapiRender);
+                unsafe impl Send for SendRender {}
+                let mut render = riflo_host_win::WasapiRender::new().ok().map(SendRender);
+                if render.is_none() {
+                    crate::shared::uilog("host: uzak mic render acilmadi (WASAPI)");
+                }
+                let started = std::time::Instant::now();
+                let mut playout = tokio::time::interval(std::time::Duration::from_millis(20));
+                let mut heard = false;
+                let mut last_packet = started;
+                loop {
+                    tokio::select! {
+                        datagram = audio_rx.recv() => {
+                            let Some(datagram) = datagram else { break };
+                            if !heard {
+                                crate::shared::uilog("host: uzak mic akisi basladi");
+                            }
+                            heard = true;
+                            last_packet = std::time::Instant::now();
+                            let now_us = started.elapsed().as_micros() as i64;
+                            let _ = player.insert_datagram(&datagram, now_us);
+                        }
+                        _ = playout.tick() => {
+                            if !heard || last_packet.elapsed() > std::time::Duration::from_secs(1) {
+                                continue;
+                            }
+                            let pcm = player.pop_playout();
+                            if pcm.is_empty() {
+                                continue;
+                            }
+                            if let Some(render) = render.as_mut() {
+                                if let Err(err) = render.0.write_pcm(pcm) {
+                                    static ERR_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                                    if ERR_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+                                        crate::shared::uilog(&format!("host: uzak mic write hatasi: {err}"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
         // paylaşılan pipeline'a kaydet — capture loop yayına kendiliğinden başlar
         if let Ok(mut guard) = state.media_sessions.lock() {
             guard.push(Arc::downgrade(&session));

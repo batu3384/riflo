@@ -375,6 +375,25 @@ func connectMain() {
             try? session.sendChat("pc-host-chat-e2e merhaba")
             print("e2e-connect: chat gonderildi")
             fflush(stdout)
+            // upstream mic e2e: 440Hz sine 20ms stereo 48kHz pcm — pc host
+            // hoparlorunde calmali; wire kaniti pc logunda "uzak mic akisi basladi"
+            Thread.detachNewThread {
+                var phase = 0.0
+                let frameLen = 1920 // 20ms * 48000 * 2ch
+                while !session.isClosed {
+                    var samples = [Int16](repeating: 0, count: frameLen)
+                    for i in 0..<(frameLen / 2) {
+                        let v = Int16(sin(phase) * 8000)
+                        phase += 2.0 * .pi * 440.0 / 48000.0
+                        samples[i * 2] = v
+                        samples[i * 2 + 1] = v
+                    }
+                    try? session.sendAudioPcm(samples)
+                    Thread.sleep(forTimeInterval: 0.02)
+                }
+            }
+            print("e2e-connect: upstream mic testi basladi")
+            fflush(stdout)
             // pc->mac reply e2e: webui'den gelen cevap dosyaya yazilir
             session.setChatHandler { (text: String) in
                 if let d = (text + "\n").data(using: .utf8) {
