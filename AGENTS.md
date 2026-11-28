@@ -347,6 +347,22 @@ in git history; deliberately not implemented without PC access.
 - Windows PC %125 DPI scaling kullanıyor — egui logical≠physical piksel.
 - allocate_exact_size, ui.set_max_width cap'ini AŞABİLİR; sağ marj için available_width'ten aritmetik düş.
 
+## Latency ölçüm metodolojisi (2026-12, commit 8c558c5)
+
+- WIRE_TAP artık capture_ts_ns taşır; ring slot + video batch header'a pts_ns eklendi
+  (header 22 byte: [codec][key][seq u64][pts u64][len u32]). JS decode chunk timestamp'i
+  wire pts'ye bağlı — output frame.timestamp aynı clock domain'inde.
+- **Backlog ≠ end-to-end latency**: latestWirePts - decodedPts yalnızca pipeline derinliğini
+  ölçer. Decoder wire'a yetişiyorsa 0 çıkar (kanıt: 56.5fps sustained, backlog 0ms).
+  Gerçek capture→display latency Mac clock (pts) ile PC clock (display anı) farkı ister —
+  clock skew kompanzasyonu olmadan ölçülemez.
+- Sonraki adım seçenekleri: (a) input-reactive harness pattern (luma row encoding harness'a
+  eklendi ama scaling kırılgan — harness 640x480, upscale'de bit pattern bozuluyor),
+  (b) clock sync: host session stats'a host timestamp ekle, PC fetch roundtrip ile skew tahmini.
+- cdp-latency.js: peer dinamik (online+trusted), connect kart click, awaitPromise şart.
+  PC'de exe home dizininde (C:\Users\batuhan\riflo.exe), C:\riflo-e2e YOK.
+  CDP port 9222. scp C:/riflo-e2e'ye yazamaz — home'a yaz, winrun.ps1 basar.
+
 ## riflo-winapp video teşhis durumu (2026-11-27, commit b9f990b)
 
 DÜZELTİLDİ ve doğrulandı:
