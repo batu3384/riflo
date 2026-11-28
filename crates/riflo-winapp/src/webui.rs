@@ -801,8 +801,9 @@ pub fn run() -> ! {
         };
         if let (Some(wv), Some(payload)) = (&webview, push) {
             let json = serde_json::to_string(&payload).unwrap_or_default();
-            let escaped = json.replace('\\', "\\\\").replace('\'', "\\'");
-            let script = format!("if(window.rifloUpdate) rifloUpdate('{escaped}')");
+            // json object literal olarak gonderilir (string wrap yok) — elle escape
+            // injection yuzeyiydi: uzaktan gelen cihaz adi/chat bu kanala akiyor
+            let script = format!("if(window.rifloUpdate) rifloUpdate({json})");
             let _ = wv.evaluate_script(&script);
         }
     });

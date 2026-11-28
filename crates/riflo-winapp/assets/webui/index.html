@@ -1056,8 +1056,8 @@ document.addEventListener('click', e => {
   if (e.target.closest('#remote-entry')) { openSheet('connect-sheet'); sendCmd({ cmd: 'open_connect_sheet' }); return; }
 });
 // Rust tarafı çağırır
-function rifloUpdate(json) {
-  const data = JSON.parse(json);
+function rifloUpdate(payload) {
+  const data = typeof payload === 'string' ? JSON.parse(payload) : payload;
   if (data.devices) state.devices = data.devices;
   if (data.peer_id) {
     document.getElementById('local-peerid').textContent = data.peer_id;
