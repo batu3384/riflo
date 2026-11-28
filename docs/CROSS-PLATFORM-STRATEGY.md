@@ -5,7 +5,13 @@ PC'de (BATU, yavas disk+internet): Flutter 3.50.1 + cargo 1.100.1 + VS2022 Build
 Bu, iroh+QUIC Rust core'un Windows'ta Flutter'a linklendiğinin kanıtı. macOS'ta zaten kanıtlıydı
 (endpoint bind, mDNS stream, pair+connect, 43fps HEVC frame akışı Dart'a).
 
-**Pivot kararı için tüm teknik sorular cevaplandı.** Kalan Faz 2 işi: video decode/render
+**Pivot TAMAMEN DE-RISKED (2026-11-28, commit d10cbb4).** Video decode+texture spike kanıtlı:
+VT native decode %100 efficiency (wire=1042 decoded=1042 drops:0). Tüm sorular cevaplandı:
+iroh async ✓ discovery stream ✓ pair/connect ✓ frame stream ✓ native decode ✓ Windows build ✓
+
+Kritik spike bulguları: wire format length-prefixed (hvcc), annexb DEĞİL. Texture registration
+engine run sonrası olmalı. FlutterEngine texture registry (view controller değil).
+macOS flutter app direct binary launch pencere açmıyor — flutter run veya open kullan. Kalan Faz 2 işi: video decode/render
 (native VideoToolbox/MFT + Flutter texture), input injection, clipboard, audio, session lifecycle.
 
 ### Faz 2 video render tasarımı (implementasyon planı)
