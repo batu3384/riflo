@@ -54,7 +54,7 @@ kamu dokümanları + riflo repo envanteri. Durumlar: ✅ uçtan uca kanıtlı,
 | Özellik | Muadil | Bizde |
 |---|---|---|
 | Sohbet | TeamViewer/RustDesk | ✅ çift yön echo kanıtlı |
-| Çoklu eşzamanlı oturum | TeamViewer | 🟡 ağ katmanı doğrulandı, fan-out uygulama katmanı eksik (P4-22) |
+| Çoklu eşzamanlı oturum | TeamViewer | ✅ tek capture+encoder → N session fan-out (Mac HostController + Windows paylaşılan pipeline), ağ testi yeşil |
 | Wake-on-LAN | TeamViewer/RustDesk | ✅ üç platform: Apple UI tam (wake+alert), Windows webui offline kartta Uyandır butonu — PC testi `wol sonuc true` |
 | Unattended access / servis | Hepsi | 🟡 Windows servisi ilk dilim PC'de kanıtlı (kurulum+agent+crash recovery); UAC/kilit input için kod imzalama gerekir |
 | Installer + kod imzalama | Hepsi | ❌ Windows: SmartScreen uyarısı çıkıyor, installer yok (P3-16 kısmi) |
