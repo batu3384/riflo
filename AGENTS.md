@@ -1,3 +1,16 @@
+## Windows video decode — cozuldu (383e883)
+
+HEVC hardware decode PC'de 56fps sustained calisiyor. Kesin kok zinciri:
+- Windows MF HEVC decoder annexb stream'i yutuyor — W3C hevc registration spec:
+  description'li decode'da chunk length-prefixed canonical OLMALI
+- hvcC builder rust'ta (riflo-host-win/src/wire.rs, birim testli): emulation
+  prevention strip + SPS ptl parse sart, js denemesi corrupt record uretiyordu
+- codec string hvcc'den dinamik (VideoToolbox level 93, hardcoded L150 mismatch)
+- connect'te keyframe istegi: ring cap 48 < keyframe interval ~112 — decoder
+  acilamama durumu vardi
+- tuzak: h264 25fps/hevc 1.5fps ayirt edici testi hevc-specific gosterdi;
+  input 235fps output 1-2fps + queue bos + CPU dusuk = decoder yutuyor demek
+
 ## Oturum kazanımları (2026-11-28 sabah, push d11f7d7) — EN GÜNCEL
 
 - **Internet mode relay path kanıtlı**: tüm transport testleri LanOnly'ymış — relay/discovery zinciri ilk kez testli (26/26 yeşil). Kritik timing: remote connect ancak `host.online()` sonrası güvenilir (iroh discovery publish gecikmesi). `RifloEndpoint.online()` expose edildi — production'da "uzaktan erişilebilir" durumu bununla işaretlenmeli.
