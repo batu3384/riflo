@@ -23,6 +23,9 @@ public struct SessionScreen: View {
     @State private var browsing = false
     @State private var typing = false
     @State private var zoomReset = 0
+    // GestureState self-resets on end/cancel — a menu opening mid-touch cannot
+    // wedge this true and disable auto-hide for good
+    @GestureState private var panelTouching = false
     @Bindable private var preferences = Preferences.shared
     @State private var hint: String?
 
@@ -82,7 +85,7 @@ public struct SessionScreen: View {
         .sheet(isPresented: $chatOpen) {
             NavigationStack {
                 ChatPanel(messages: session.chatMessages.map { ChatMessageItem(id: $0.id, text: $0.text, fromMe: $0.fromMe) }, onSend: { session.sendChat($0) }, onAppearAction: { session.markChatRead() })
-                    .navigationTitle("Sohbet")
+                    .navigationTitle(L10n.s("Sohbet"))
                     #if os(iOS)
                     .navigationBarTitleDisplayMode(.inline)
                     #endif
@@ -162,10 +165,10 @@ public struct SessionScreen: View {
                         round("folder", label: L10n.s("Dosyalar"), hint: L10n.s("Uzak klasörlere bakın, indirin veya seçilen klasöre yükleyin")) { browsing = true }
                         round("arrow.up.doc", label: L10n.s("Dosya gönder"), hint: L10n.s("Bu cihazdan uzak bilgisayara dosya aktarır")) { importing = true }
                             .accessibilityIdentifier("riflo-send-file-button")
-                        round("bubble.left.and.bubble.right", label: "Sohbet") { chatOpen = true }
+                        round("bubble.left.and.bubble.right", label: L10n.s("Sohbet")) { chatOpen = true }
                             .overlay(alignment: .topTrailing) { ChatBadge(count: session.unreadChat).offset(x: 6, y: -6) }
                             .accessibilityIdentifier("riflo-chat-button")
-                        ShortcutsMenu(session: session) { typing = true }
+                        ShortcutsMenu(session: session, onTypeText: { typing = true }, onInteract: noteActivity)
                             .font(.body)
                             .frame(width: 44, height: 44)
                             .glassEffect(.regular.interactive(), in: .circle)
@@ -178,7 +181,7 @@ public struct SessionScreen: View {
                             hint = preferences.directTouch ? L10n.s("Dokunmatik: dokunduğunuz yere tıklanır") : L10n.s("Trackpad: parmağınızla imleci kaydırın")
                         }
                         .accessibilityIdentifier("riflo-pointer-mode")
-                        SessionOptionsMenu(session: session)
+                        SessionOptionsMenu(session: session, onInteract: noteActivity)
                             .font(.body)
                             .frame(width: 44, height: 44)
                             .glassEffect(.regular.interactive(), in: .circle)
@@ -186,8 +189,15 @@ public struct SessionScreen: View {
                             .accessibilityIdentifier("riflo-disconnect-button")
                     }
                     .frame(width: 220)
-                    .simultaneousGesture(TapGesture().onEnded { noteActivity() })
                 }
+                // every touch inside the panel counts as activity — menu-opening
+                // taps included — and an ongoing touch holds the panel open, so the
+                // idle collapse cannot fire mid-interaction and swallow touches
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 0)
+                        .updating($panelTouching) { _, state, _ in state = true }
+                        .onChanged { _ in noteActivity() }
+                )
                 .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .topTrailing)))
             } else {
                 round("ellipsis", label: L10n.s("Kontrolleri göster")) { controlsOpen = true }
@@ -196,7 +206,7 @@ public struct SessionScreen: View {
         }
     }
 
-    private var controlsHold: Bool { keyboard || chatOpen || typing || importing || browsing }
+    private var controlsHold: Bool { keyboard || chatOpen || typing || importing || browsing || panelTouching }
 
     /// Klavye çerçevesi ekran koordinatında. Aktif pencereyle kesişimi, Stage Manager'da UIScreen.main'den doğru.
     private func keyboardOverlap(_ frame: CGRect) -> CGFloat {
@@ -248,7 +258,7 @@ private struct KeyBar: View {
     ]
     private let keys: [(String, String, UInt32)] = [
         ("esc", "Escape", 0x29), ("tab", "Tab", 0x2B), ("←", L10n.s("Sol ok"), 0x50), ("↑", L10n.s("Yukarı ok"), 0x52),
-        ("↓", L10n.s("Aşağı ok"), 0x51), ("→", L10n.s("Sağ ok"), 0x4F), ("⌦", "Enter", 0x4C)
+        ("↓", L10n.s("Aşağı ok"), 0x51), ("→", L10n.s("Sağ ok"), 0x4F), ("⏎", "Enter", 0x28)
     ]
 
     var body: some View {
@@ -295,8 +305,9 @@ private struct KeyBar: View {
     }
 
     private func tap(_ usage: UInt32) {
+        // modifiers stay held across taps: they are sticky toggles released
+        // only by tapping them again (or on disappear/background)
         session.send([.key(usageId: usage, down: true), .key(usageId: usage, down: false)])
-        releaseHeld()
     }
 
     private func releaseHeld() {

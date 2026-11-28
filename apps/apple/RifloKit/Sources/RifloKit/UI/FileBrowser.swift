@@ -55,7 +55,7 @@ public struct FileBrowser: View {
                         if session.canLeaveRemoteFolder {
                             Button("\(L10n.s("Yukarı"))", systemImage: "chevron.up") { session.leaveRemoteFolder() }
                         }
-                        Button("Kapat") { dismiss() }
+                        Button("\(L10n.s("Kapat"))") { dismiss() }
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {

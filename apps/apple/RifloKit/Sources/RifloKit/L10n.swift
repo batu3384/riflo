@@ -183,6 +183,17 @@ public enum L10n {
         "Ses": "Audio",
         "Karşı tarafla yazışın": "Chat with the remote side",
         "Mesajlar uçtan uca şifreli gider.": "Messages travel end-to-end encrypted.",
+        "Tekrar dene": "Try again",
+        "Metin": "Text",
+        "Sonunda Enter'a bas": "Press Enter at the end",
+        "Kabul": "Accept",
+        "Yol": "Path",
+        "Ekran gecikmesi": "Screen latency",
+        "Mesaj": "Message",
+        "Sohbet": "Chat",
+        // -- iOS root tabs
+        "Cihazlar": "Devices",
+        "Ayarlar": "Settings",
         // -- PairingSheet
         "%@ ile eşleş": "Pair with %@",
         "O cihazda Riflo'da görünen 6 haneli eşleştirme kodunu girin.": "Enter the 6-digit pairing code shown in Riflo on that device.",

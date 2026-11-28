@@ -23,6 +23,9 @@ final class HostController: NSObject, @unchecked Sendable {
     private let shield = PrivacyShield()
     private var availableDisplays: [SCDisplay]?
     private var activeDisplayIndex = 0
+    /// Pipeline kurulmadan gelen monitör seçimi — reconnect restore yarışında kaybolmasın
+    /// diye saklanır; startMediaPipeline ilk hattı doğrudan bu hedefe kurar.
+    private var pendingDisplaySelection: Int?
     private var encoder: EncodeEngine?
     // dinamik cozunurluk: ABR bitrate dusukken capture scale down, yukselince geri.
     // hysteresis: dusme hizli, yukselme uzun stabilite gerektirir — flap onlemi
@@ -181,8 +184,14 @@ final class HostController: NSObject, @unchecked Sendable {
     }
 
     private func acceptLoop() {
-        guard let handle else { return }
-        while running {
+        // handle her turda yeniden çözülür — loop dışında tek kez strong tutulursa
+        // stop() sonrası handle hiç bırakılmaz ve endpoint/mDNS sızar
+        while true {
+            lock.lock()
+            let loopRunning = running
+            let handle = self.handle
+            lock.unlock()
+            guard loopRunning, let handle else { return }
             do {
                 let session = try handle.acceptSession(
                     onKeyframeRequest: { [weak self] in
@@ -212,10 +221,23 @@ final class HostController: NSObject, @unchecked Sendable {
                         self?.clipboardSync?.applyRemote(content)
                     }
                 )
+                // kullanıcı erişimi accept blokluyken kapattıysa bu oturum kurulup
+                // karşıya tam kontrol verirdi — pipeline hiç başlamadan kapat ve çık.
+                // kontrol+append tek critical section: stop() her iki yolda da oturumu
+                // yakalar (ya burada kapatılır ya stop'un liste süpürmesine yetişir).
+                // (bloktaki accept ancak yeni bir bağlantıyla döner; endpoint'in accept
+                //  katmanını durduran FFI primitive'i yok — kalıcı çözüm orada gerekli)
                 lock.lock()
-                sessions.append(session)
+                let stillRunning = running
+                if stillRunning {
+                    sessions.append(session)
+                }
                 let isFirst = sessions.count == 1
                 lock.unlock()
+                guard stillRunning else {
+                    session.close()
+                    return
+                }
                 self.startSessionWatch(session)
                 // cursor/pano host seviyesinde kaynaklar: ilk oturumda kurulur,
                 // yayın tüm oturumlara fan-out edilir
@@ -307,7 +329,10 @@ final class HostController: NSObject, @unchecked Sendable {
                 }
                 applyPrivacyShield()
             } catch {
-                if running {
+                lock.lock()
+                let errorRunning = running
+                lock.unlock()
+                if errorRunning {
                     Thread.sleep(forTimeInterval: 0.5)
                 }
             }
@@ -320,13 +345,29 @@ final class HostController: NSObject, @unchecked Sendable {
             defer { self.pipelineStarting = false }
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-                guard let display = content.displays.first else { return }
+                guard !content.displays.isEmpty else { return }
                 self.availableDisplays = content.displays
                 self.activeDisplayIndex = 0
-                if content.displays.count > 1 {
+                // reconnect restore: client pipeline kurulmadan monitör seçimini gönderdiyse
+                // ilk hat doğrudan o hedefe kurulur — span kurup yıkmak boşuna karartma olur
+                let pending = self.pendingDisplaySelection
+                self.pendingDisplaySelection = nil
+                let pendingSingle: Int? = pending.flatMap { $0 != 255 && $0 < content.displays.count ? $0 : nil }
+                if content.displays.count > 1, pendingSingle == nil {
                     try await self.startSpanPipeline(displays: Array(content.displays.prefix(2)))
                 } else {
-                    try await self.startCapturePipeline(display: display)
+                    let index = pendingSingle ?? 0
+                    self.activeDisplayIndex = index
+                    try await self.startCapturePipeline(display: content.displays[index])
+                }
+                // kurulum sürerken stashlenen geç seçim: hat artık tam kuruldu — pipelineStarting
+                // burada erken düşürülür ki switch normal yoldan uygulayabilsin (defer yine de
+                // hata yolları için durur; false yazmak idempotent). capture/encoder atandığı
+                // için teardown çift pipeline yarışı olmadan temiz söker.
+                self.pipelineStarting = false
+                if let late = self.pendingDisplaySelection {
+                    self.pendingDisplaySelection = nil
+                    self.switchDisplay(index: late)
                 }
                 if self.sharpDirty || (self.encoder?.isSharp ?? false) != self.sharpMode {
                     self.sharpDirty = false
@@ -803,9 +844,17 @@ final class HostController: NSObject, @unchecked Sendable {
 
     /// Client monitör seçtiğinde yakalama hattını yeni display'e taşır.
     private func switchDisplay(index: Int) {
+        // pipeline henüz kurulmadıysa ya da kurulumu sürüyorsa (reconnect restore
+        // yarışı) seçim düşmesin — startMediaPipeline ilk hattı doğrudan bu hedefe kurar;
+        // burada müdahale etmek kurulumdaki hatla çift pipeline yarışı yaratırdı
+        if availableDisplays == nil || pipelineStarting {
+            pendingDisplaySelection = index
+            return
+        }
         if index == 255 {
             Task { [weak self] in
-                guard let self, let displays = self.availableDisplays, displays.count > 1 else { return }
+                // span zaten aktifse yeniden kurmak boşuna karartma — no-op
+                guard let self, let displays = self.availableDisplays, displays.count > 1, !self.spanning else { return }
                 await self.stopCapturePair()
                 self.encoder?.stop()
                 self.encoder = nil
@@ -816,7 +865,11 @@ final class HostController: NSObject, @unchecked Sendable {
             return
         }
         Task { [weak self] in
-            guard let self, let displays = self.availableDisplays, index < displays.count, index != self.activeDisplayIndex else { return }
+            guard let self, let displays = self.availableDisplays, index < displays.count else { return }
+            // sentinel karşılaştırması yok: no-op yalnızca o ekran gerçekten tek başına
+            // yakalanırken — span modunda activeDisplayIndex bayattır ve host span ile
+            // açıldığı için 0'a eşit ilk seçimi (Ekran 1) sessizce yutuyordu
+            if !self.spanning, index == self.activeDisplayIndex { return }
             let display = displays[index]
             self.activeDisplayIndex = index
             await self.stopCapturePair()
@@ -865,7 +918,9 @@ final class HostController: NSObject, @unchecked Sendable {
 
 
     func stop() {
+        lock.lock()
         running = false
+        lock.unlock()
         frameWatch?.cancel()
         frameWatch = nil
         let center = DistributedNotificationCenter.default()
@@ -876,8 +931,13 @@ final class HostController: NSObject, @unchecked Sendable {
         cursorTracker = nil
         clipboardSync?.stop()
         clipboardSync = nil
-        for session in sessions { session.close() }
+        // accept döngüsü running kontrolü+append'i tek critical section'da yapar —
+        // liste süpürmesi de lock altında olmalı ki yarışta hiçbir oturum açık kalmasın
+        lock.lock()
+        let openSessions = sessions
         sessions = []
+        lock.unlock()
+        for session in openSessions { session.close() }
         let capture = self.capture
         let extra = self.extraCapture
         self.capture = nil

@@ -18,18 +18,21 @@ struct RifloIOSApp: App {
 struct RootView: View {
     let directory: DeviceDirectory
     @State private var active: RemoteSession?
+    // read in body so a language change re-renders the tab labels
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
 
     var body: some View {
+        let _ = appLanguage
         TabView {
-            Tab("Cihazlar", systemImage: "rectangle.on.rectangle") {
+            Tab(L10n.s("Cihazlar"), systemImage: "rectangle.on.rectangle") {
                 NavigationStack {
                     library
                 }
             }
-            Tab("Ayarlar", systemImage: "gearshape") {
+            Tab(L10n.s("Ayarlar"), systemImage: "gearshape") {
                 NavigationStack {
                     ClientSettingsForm(directory: directory)
-                        .navigationTitle("Ayarlar")
+                        .navigationTitle(L10n.s("Ayarlar"))
                 }
             }
         }

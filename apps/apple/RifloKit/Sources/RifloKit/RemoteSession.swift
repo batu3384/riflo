@@ -70,6 +70,11 @@ public final class RemoteSession: Identifiable {
     public private(set) var receivingAudio = false
     public private(set) var monitors: [RifloMonitorInfo] = []
     public private(set) var activeMonitor: UInt8 = 0
+    /// Kullanıcı picker'dan seçim yaptı mı — host liste kopyaları seçimi ezmesin diye.
+    private var userDidSelectMonitor = false
+    /// "Tümü" varsayılanı yalnızca ilk çok-ekranlı listeye yazılır; Windows host listeyi
+    /// art arda birkaç kez gönderir, sonraki kopyalar activeMonitor'a dokunmamalı.
+    private var monitorDefaultApplied = false
     public private(set) var cursor: CGPoint?
     public private(set) var cursorImage: CGImage?
     public private(set) var cursorHotspot = CGPoint.zero
@@ -303,7 +308,13 @@ public final class RemoteSession: Identifiable {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.monitors = list
-                if list.count > 1, self.activeMonitor == 0 { self.activeMonitor = 255 }
+                // host listeyi birden çok gönderebilir — varsayılan yalnızca ilk
+                // çok-ekranlı listeye ve yalnızca kullanıcı hiç seçim yapmadıysa yazılır;
+                // sonraki kopyalar kullanıcının monitör seçimini sessizce eziyordu
+                if list.count > 1, !self.userDidSelectMonitor, !self.monitorDefaultApplied {
+                    self.monitorDefaultApplied = true
+                    self.activeMonitor = 255
+                }
             }
         }
         session.setFileOfferHandler { offer in
@@ -328,6 +339,14 @@ public final class RemoteSession: Identifiable {
         session.setRecvProgressHandler { _, done, total, status in
             Task { @MainActor [weak self] in self?.receiveProgress(done: done, total: total, status: status) }
         }
+        // auto-reconnect sonrası host varsayılana döner (monitör span, kalite dengeli)
+        // ama picker eskiyi gösterir — kullanıcı seçimleri her bağlantıda yeniden gönderilir
+        if userDidSelectMonitor {
+            let monitor = activeMonitor
+            post { try? $0.selectMonitor(monitor) }
+        }
+        let qualityValue = quality.rawValue
+        post { try? $0.setQuality(qualityValue) }
         post { try? $0.requestKeyframe() }
         startClipboard(session)
         loops.append(Task { [weak self] in await self?.telemetryLoop() })
@@ -409,6 +428,10 @@ public final class RemoteSession: Identifiable {
         microphone = nil
         microphoneOn = false
         audio.stop()
+        // decode session invalidate edilmezse uçuşan async callback'ler unretained
+        // refcon üzerinden motora döner — use-after-free riski; reconnect'te
+        // parametreler zaten ilk keyframe ile yeniden kurulur
+        decoder.stop()
         let box = box
         Task.detached { box.close() }
     }
@@ -552,6 +575,7 @@ public final class RemoteSession: Identifiable {
 
     public func selectMonitor(_ id: UInt8) {
         activeMonitor = id
+        userDidSelectMonitor = true
         post { try? $0.selectMonitor(id) }
     }
 

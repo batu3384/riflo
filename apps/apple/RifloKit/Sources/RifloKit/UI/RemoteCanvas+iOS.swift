@@ -91,12 +91,32 @@ struct RemoteCanvas: UIViewRepresentable {
             view.zoomResetToken = zoomResetToken
             view.resetZoom()
         }
+        // Focus grabs may only fill a vacuum: this re-evaluates on every stats
+        // tick, and stealing first responder from a sheet input (chat, type-text)
+        // drops the user's keyboard mid-typing.
         if keyboardVisible {
-            view.keyboardField?.becomeFirstResponder()
+            if canGrabFocus(view) { view.keyboardField?.becomeFirstResponder() }
         } else {
             view.keyboardField?.resignFirstResponder()
-            if view.window != nil, !view.isFirstResponder { view.becomeFirstResponder() }
+            if view.window != nil, !view.isFirstResponder, canGrabFocus(view) { view.becomeFirstResponder() }
         }
+    }
+
+    /// True when nothing outside the canvas hierarchy currently holds focus.
+    private func canGrabFocus(_ view: TouchCaptureView) -> Bool {
+        guard let window = view.window else { return false }
+        guard let current = window.firstResponderView() else { return true }
+        return current === view || current === view.keyboardField
+    }
+}
+
+private extension UIView {
+    func firstResponderView() -> UIView? {
+        if isFirstResponder { return self }
+        for subview in subviews {
+            if let found = subview.firstResponderView() { return found }
+        }
+        return nil
     }
 }
 
@@ -125,6 +145,10 @@ final class TouchCaptureView: UIView {
         return .mouseMoveAbsolute(x: Int32(nx * 65535), y: Int32(ny * 65535))
     }
 
+    /// Finger travel (pt) before a touch becomes a drag. 6pt fired on resting-finger
+    /// micro-slip; 12pt matches the slop iOS itself allows before a tap is cancelled.
+    private static let dragThreshold: CGFloat = 12
+
     /// Doğrudan dokunma: dokun = o noktaya tık, sürükle = basılı sürükleme.
     /// İkinci parmak gelince iptal edilir ve jest motoru (kaydırma/sağ tık) devralır.
     private func handleDirect(_ touches: Set<UITouch>, phase: TouchSample.Phase, totalTouches: Int) {
@@ -145,17 +169,33 @@ final class TouchCaptureView: UIView {
         case .moved:
             guard let start = directStart, start.id == ObjectIdentifier(touch), let move = remotePoint(point) else { return }
             let travel = hypot(point.x - start.point.x, point.y - start.point.y)
-            if travel > 6 { longPressTimer?.invalidate() }
-            if !directDragging, travel > 6 {
+            if travel > Self.dragThreshold { longPressTimer?.invalidate() }
+            if !directDragging, travel > Self.dragThreshold {
                 directDragging = true
-                onDirect([.mouseButton(button: 0, down: true), move], false)
+                // the press must land on the FIRST touch point, not the threshold
+                // crossing point — repeat the start move before the button down
+                var batch: [InputEvent] = []
+                if let startMove = remotePoint(start.point) { batch.append(startMove) }
+                batch.append(.mouseButton(button: 0, down: true))
+                batch.append(move)
+                onDirect(batch, false)
             } else if directDragging {
                 onDirect([move], false)
             }
         case .ended:
             guard let start = directStart, start.id == ObjectIdentifier(touch) else { return }
             if directDragging {
-                onDirect([.mouseButton(button: 0, down: false)], false)
+                let elapsed = touch.timestamp - start.time
+                let displacement = hypot(point.x - start.point.x, point.y - start.point.y)
+                if elapsed < 0.4, displacement <= Self.dragThreshold + 2, let startMove = remotePoint(start.point) {
+                    // brief wobble-and-return: not a deliberate drag. Settle the
+                    // cursor back at the press point before release so down/up
+                    // read as a click there.
+                    onDirect([startMove, .mouseButton(button: 0, down: false)], true)
+                    flashClick(at: start.point)
+                } else {
+                    onDirect([.mouseButton(button: 0, down: false)], false)
+                }
             } else if let move = remotePoint(point) {
                 onDirect([move, .mouseButton(button: 0, down: true), .mouseButton(button: 0, down: false)], true)
                 flashClick(at: point)

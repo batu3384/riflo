@@ -44,7 +44,7 @@ struct SessionStatusOverlay: View {
                 Text(message).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 HStack {
                     Button("\(L10n.s("Kapat"))", action: onClose).buttonStyle(.glass)
-                    Button("Tekrar dene") { session.reconnect() }
+                    Button("\(L10n.s("Tekrar dene"))") { session.reconnect() }
                         .buttonStyle(.glassProminent)
                         .keyboardShortcut(.defaultAction)
                 }
@@ -180,16 +180,18 @@ struct ShortcutsMenu: View {
     @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     let session: RemoteSession
     let onTypeText: () -> Void
+    /// iOS panel idle timer reset — menu item taps live outside the panel hierarchy
+    var onInteract: () -> Void = {}
 
     var body: some View {
         Menu {
             Section(session.device.platform == .windows ? L10n.s("Windows kısayolları") : L10n.s("Mac kısayolları")) {
                 ForEach(session.shortcuts) { shortcut in
-                    Button(shortcut.title, systemImage: shortcut.symbol) { session.send(shortcut) }
+                    Button(shortcut.title, systemImage: shortcut.symbol) { session.send(shortcut); onInteract() }
                 }
             }
             Divider()
-            Button("\(L10n.s("Metin gönder…"))", systemImage: "text.cursor", action: onTypeText)
+            Button("\(L10n.s("Metin gönder…"))", systemImage: "text.cursor") { onTypeText(); onInteract() }
         } label: {
             Image(systemName: "command")
         }
@@ -213,7 +215,7 @@ struct TypeTextSheet: View {
             Text(L10n.s("Yazdığınız metin, imlecin bulunduğu yere tuş tuş yazılır. Parola alanlarında da çalışır."))
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            TextField("Metin", text: $text, axis: .vertical)
+            TextField(L10n.s("Metin"), text: $text, axis: .vertical)
                 .lineLimit(3...8)
                 .textFieldStyle(.roundedBorder)
                 .focused($focused)
@@ -221,7 +223,7 @@ struct TypeTextSheet: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 #endif
-            Toggle("Sonunda Enter'a bas", isOn: $pressReturn)
+            Toggle(L10n.s("Sonunda Enter'a bas"), isOn: $pressReturn)
             HStack {
                 Spacer()
                 Button("\(L10n.s("Vazgeç"))", role: .cancel) { dismiss() }.buttonStyle(.glass)
@@ -306,19 +308,21 @@ private struct QualityChrome: ViewModifier {
 struct SessionOptionsMenu: View {
     @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     @Bindable var session: RemoteSession
+    /// iOS panel idle timer reset — menu item taps live outside the panel hierarchy
+    var onInteract: () -> Void = {}
 
     var body: some View {
         Menu {
             if session.monitors.count > 1 {
-                Picker(L10n.s("Ekran"), selection: Binding(get: { session.activeMonitor }, set: { session.selectMonitor($0) })) {
+                Picker(L10n.s("Ekran"), selection: Binding(get: { session.activeMonitor }, set: { session.selectMonitor($0); onInteract() })) {
                     Text(L10n.s("Tümü")).tag(UInt8(255))
                     ForEach(session.monitors, id: \.monitor_id) { monitor in
                         Text(L10n.f("Ekran %d · %d×%d", monitor.monitor_id + 1, monitor.width, monitor.height)).tag(monitor.monitor_id)
                     }
                 }
             }
-            Toggle(L10n.s("Sesi kapat"), isOn: $session.audioMuted)
-            Toggle(L10n.s("Yalnızca izle (kontrol etme)"), isOn: $session.viewOnly)
+            Toggle(L10n.s("Sesi kapat"), isOn: Binding(get: { session.audioMuted }, set: { session.audioMuted = $0; onInteract() }))
+            Toggle(L10n.s("Yalnızca izle (kontrol etme)"), isOn: Binding(get: { session.viewOnly }, set: { session.viewOnly = $0; onInteract() }))
         } label: {
             Image(systemName: "slider.horizontal.3")
         }
@@ -340,8 +344,8 @@ extension View {
             // butonlar kararı kendisi verir; kapanış sırası kabulü reddetmesin
             set: { _ in }
         )) {
-            Button("Kabul") { session.acceptIncomingOffer() }
-            Button("Reddet", role: .cancel) { session.rejectIncomingOffer() }
+            Button("\(L10n.s("Kabul"))") { session.acceptIncomingOffer() }
+            Button("\(L10n.s("Reddet"))", role: .cancel) { session.rejectIncomingOffer() }
         } message: {
             if let offer = session.incomingOffer {
                 Text(L10n.f("%@ \"%@\" dosyasını gönderiyor (%@).", session.device.displayName, offer.name, ByteCountFormatter.string(fromByteCount: Int64(offer.size), countStyle: .file)))
@@ -362,7 +366,7 @@ struct ConnectionDetailPanel: View {
                 .font(.headline)
             Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 7) {
                 GridRow {
-                    Text("Yol").foregroundStyle(.secondary)
+                    Text(L10n.s("Yol")).foregroundStyle(.secondary)
                     Text(session.path).font(.system(.body, design: .monospaced))
                 }
                 GridRow {
@@ -388,7 +392,7 @@ struct ConnectionDetailPanel: View {
                 }
                 if let latency = stats.latencyMs {
                     GridRow {
-                        Text("Ekran gecikmesi").foregroundStyle(.secondary)
+                        Text(L10n.s("Ekran gecikmesi")).foregroundStyle(.secondary)
                         Text(String(format: "%.1f ms", latency)).font(.system(.body, design: .monospaced))
                     }
                 }
@@ -499,7 +503,7 @@ public struct ChatPanel: View {
                 }
             }
             HStack(spacing: 8) {
-                TextField("Mesaj", text: $draft, axis: .vertical)
+                TextField(L10n.s("Mesaj"), text: $draft, axis: .vertical)
                     .lineLimit(1...4)
                     .textFieldStyle(.plain)
                     .focused($focused)
