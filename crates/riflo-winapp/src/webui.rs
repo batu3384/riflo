@@ -168,6 +168,11 @@ struct WireRing {
 // cap 8 = worst-case 143ms, keyframe istegi 100ms icinde taze akis getirir
 const WIRE_RING_CAP: usize = 16;
 
+// real-time media uygulaması standardı (Discord/Teams kalıbı): pencere occluded/locked
+// olduğunda Chromium timer'ları 1Hz'e düşürür — video fetch loop'u 1fps'e iner ve
+// stall watchdog sahte reconnect loop'u üretir. kilitli konsolda ses akışı da kesilir.
+const BG_TIMER_ARGS: &str = "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows";
+
 static WIRE_STORE: std::sync::OnceLock<Arc<Mutex<WireRing>>> = std::sync::OnceLock::new();
 
 static HVCC_STORE: Mutex<Option<Vec<u8>>> = Mutex::new(None);
@@ -327,10 +332,10 @@ pub fn run() -> ! {
         if std::env::var("RIFLO_CDP").is_ok() {
             uilog("webui: CDP remote debugging acik (9222)");
             builder.with_additional_browser_args(
-                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --remote-debugging-port=9222".to_string(),
+                format!("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --remote-debugging-port=9222 {}", BG_TIMER_ARGS),
             )
         } else {
-            builder
+            builder.with_additional_browser_args(BG_TIMER_ARGS.to_string())
         }
     };
     let builder = builder

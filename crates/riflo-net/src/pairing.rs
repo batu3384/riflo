@@ -116,6 +116,13 @@ pub async fn handle_pairing_connection(
 ) -> Result<bool> {
     let (kind, mut send, mut recv) = connection.accept_bi_stream().await?;
     if kind != StreamKind::Pairing {
+        // asimetrik trust deadlock çözümü: pairing-armed host'a untrusted client
+        // session stream'i açtıysa client kendini trusted sanıyor demektir — sessiz
+        // drop yerine auth-failure close ile bilgilendir, client'ın self-heal
+        // detection'ı (closed_as_untrusted) ateşlensin. trusted client zaten bu
+        // handler'a hiç düşmez (accept loop session path'ine yollar), dolayısıyla
+        // buraya gelen non-pairing stream her zaman stale-trust senaryosudur.
+        connection.close(crate::CONNECTION_CLOSE_AUTH_FAILURE, b"untrusted peer");
         return Ok(false);
     }
     let mut scratch = Vec::new();

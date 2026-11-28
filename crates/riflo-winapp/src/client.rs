@@ -131,6 +131,9 @@ struct ClientChannels {
     // kapanır; pencere ömrünce yaşaması için kanal demetinde taşınır
     endpoint: riflo_net::RifloEndpoint,
     session: Arc<ClientSession>,
+    // post-setup untrusted-close monitor'i için (asimetrik trust self-heal race)
+    conn_probe: riflo_net::RifloConnection,
+    trusted: Arc<riflo_crypto::TrustedPeers>,
     input_tx: tokio_mpsc::UnboundedSender<InputMessage>,
     monitor_tx: tokio_mpsc::UnboundedSender<u8>,
     monitor_count: Arc<std::sync::atomic::AtomicU32>,
@@ -355,10 +358,15 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
         }
     })?);
 
-    // istemci yetenekleri: HEVC+H264 decode, 120fps tavanı
+    // istemci yetenekleri: H264 decode, 120fps tavanı.
+    // HEVC biti BİLİNÇLİ kapalı: windows webcodecs hevc hardware decode hvcc akışında
+    // bile karelerin çoğunu yutuyor (1-2fps vs h264 25fps+ — ölçümlü, bilinen issue).
+    // hevc decode edilebilir ilan edilirse host hevc gönderir ve kullanıcı donmuş
+    // video görür — doğrusu decode gerçekten düzelene dek h264 istemek.
+    // shortcut: hevc bit 0 kapalı, windows hevc decode zinciri düzelince geri aç
     let _ = session
         .send_control(riflo_protocol::ControlMessage::Capabilities {
-            capabilities: (1 << 0) | (1 << 4) | (1 << 7) | (1 << 8) | (1 << 10) | (1 << 11),
+            capabilities: (1 << 4) | (1 << 7) | (1 << 8) | (1 << 10) | (1 << 11),
             max_fps: 120,
             max_width: 3840,
             max_height: 2160,
@@ -450,6 +458,8 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
     Ok(ClientChannels {
         endpoint,
         session,
+        conn_probe,
+        trusted,
         input_tx,
         monitor_tx,
         monitor_count,
@@ -878,6 +888,30 @@ pub fn connect_shared(peer: PeerId, tx: std_mpsc::Sender<crate::shared::UiEvent>
         match runtime.block_on(setup(Some(peer))) {
             Ok(channels) => {
                 crate::shared::uilog("video: setup tamam — egui paylasimli mod");
+                // asimetrik trust self-heal (post-setup race): host pairing-armed iken
+                // untrusted close, session setup tamamlandıktan SONRA gelebilir — setup
+                // error path'i bunu yakalayamaz. close'u poll'le; untrusted ise stale
+                // trust'ı revoke edip typed SessionFailed düşür (webui re-pair açar).
+                {
+                    let conn_probe = channels.conn_probe.clone();
+                    let trusted = channels.trusted.clone();
+                    let tx_monitor = tx.clone();
+                    let peer_monitor = peer_str.clone();
+                    std::thread::spawn(move || {
+                        while !conn_probe.is_closed() {
+                            std::thread::sleep(std::time::Duration::from_millis(100));
+                        }
+                        if conn_probe.closed_as_untrusted() {
+                            if let Ok(key) = riflo_crypto::DevicePublicKey::from_bytes(conn_probe.remote_peer().as_bytes()) {
+                                let _ = trusted.revoke(&key);
+                            }
+                            let _ = tx_monitor.send(crate::shared::UiEvent::SessionFailed {
+                                peer: peer_monitor,
+                                error: "UNTRUSTED: host bu cihazı tanımıyor — yeniden eşleştirme gerekli (host yeniden kurulmuş veya trust kayıtları silinmiş olabilir)".to_string(),
+                            });
+                        }
+                    });
+                }
                 let session = Arc::clone(&channels.session);
                 let frame_slot = crate::frameslot::new_shared_frame();
                 let input_tx = channels.input_tx.clone();

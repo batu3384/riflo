@@ -1522,7 +1522,17 @@ unsafe fn connect_impl(
         )
         .await
         {
-            Ok(session) => session,
+            Ok(session) => {
+                // post-setup race: pairing-armed host'un untrusted close'u session
+                // kurulumu tamamlandıktan hemen sonra da gelebilir — kurulum birkaç
+                // roundtrip sürdüğünden close çoğunlukla çoktan inmiş olur; zero-cost
+                // kontrol. in-flight race'inde kaçar — kabul edilebilir residual risk.
+                if conn_probe.closed_as_untrusted() {
+                    untrusted_probe.store(true, std::sync::atomic::Ordering::Relaxed);
+                    return None;
+                }
+                session
+            }
             Err(err) => {
                 // asimetrik trust self-heal: host bizi untrusted close'uyla reddettiyse
                 // generic hata yerine ayırt edilebilir sinyal — client stale trust'ını

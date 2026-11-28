@@ -1152,15 +1152,11 @@ function rifloUpdate(payload) {
         }
       }
     } else if (data.session.state === 'failed' || data.session.state === 'closed') {
-      // yaris korumasi: yeni connect hemen once basladiysa bayat closed/failed dusur
-      if (window._sessionOpenedAt && Date.now() - window._sessionOpenedAt < 1500) {
-        jslog('bayat session-state dusuruldu: ' + data.session.state);
-      } else if (window._userClosed) {
-        closeSession();
-      } else if (data.session.untrusted) {
-        // self-heal: host bizi untrusted reddetti — rust tarafi stale trust kaydini
-        // zaten düşürdü. reconnect loop'una girmek host'un reddini sonsuza dek
-        // tekrarlar; onun yerine re-pair sheet'i hedef cihaz için doğrudan aç
+      // yaris korumasi: yeni connect hemen once basladiysa bayat closed/failed dusur.
+      // ISTISNA: untrusted rejection asla bayat degildir — LAN'da rejection milisaniyeler
+      // icinde doner ve her zaman 1.5sn penceresine denk gelir; self-heal sinyali
+      // yutulursa re-pair sheet'i hic acilmaz (deadlock geri doner)
+      if (data.session.untrusted) {
         closeSession();
         const peer = data.session.peer || window._sessionPeer;
         window._pairPeer = peer || '';
@@ -1173,6 +1169,10 @@ function rifloUpdate(payload) {
           : 'The other device no longer recognizes this device — re-pairing required';
         err.classList.add('visible');
         openSheet('pair-sheet');
+      } else if (window._sessionOpenedAt && Date.now() - window._sessionOpenedAt < 1500) {
+        jslog('bayat session-state dusuruldu: ' + data.session.state);
+      } else if (window._userClosed) {
+        closeSession();
       } else {
         // kullanici kapatmadi — ag kopmasi: macos RemoteSession.scheduleReconnect
         // pattern'i (1/2/4/8sn backoff, 4 deneme, sonra kullaniciya birak)
@@ -1508,6 +1508,10 @@ const VideoPlayer = {
     // 3-5sn'de tespit eder — bizim client-side esdegeri bu)
     this._watchdog = setInterval(() => {
       if (!this.running || window._userClosed) return;
+      // sayfa hidden iken timer'lar throttle edilir — frame gelmemesi ag kopmasi
+      // degil arka plan artefaktidir; sahte reconnect uretme (throttling args'i
+      // devre disi kalirsa bile dogru davran)
+      if (document.hidden) return;
       if (Date.now() - this._lastFrameAt > 5000) {
         jslog('video stall 5sn — reconnect tetikleniyor');
         clearInterval(this._watchdog);
