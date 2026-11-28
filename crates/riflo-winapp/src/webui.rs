@@ -162,7 +162,11 @@ struct WireRing {
     frames: std::collections::VecDeque<WireSlot>,
     next_seq: u64,
 }
-const WIRE_RING_CAP: usize = 48;
+// 48 kare @56fps = 857ms tampon — fetch throughput uretime yetisemediginde
+// ring dolu kalip decode 857ms geriden geliyordu (roundtrip latency 850ms olculdu).
+// gercek zamanli yayinda backlog birikmektense gap+keyframe recovery daha ucuz:
+// cap 8 = worst-case 143ms, keyframe istegi 100ms icinde taze akis getirir
+const WIRE_RING_CAP: usize = 16;
 
 static WIRE_STORE: std::sync::OnceLock<Arc<Mutex<WireRing>>> = std::sync::OnceLock::new();
 

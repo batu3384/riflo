@@ -1641,6 +1641,13 @@ const VideoPlayer = {
                 jslog('video seq gap ' + this.lastSeq + '->' + seq + ' — keyframe istendi');
                 sendCmd({ cmd: 'keyframe' });
               }
+              // kiriz zinciri kirikken delta basmak decoder'i error loop'a sokuyor
+              // (output 7.7fps'e dusuyordu): decoder'i kapat, keyframe gelene kadar
+              // delta'lari hic basma — keyframe'de fresh configure ile full-rate toparlanir
+              if (this.decoder) { try { this.decoder.close(); } catch (_) {} }
+              this.decoder = null;
+              this.codec = 0;
+              this._keySeen = false;
             }
             this.lastSeq = seq;
             this.bytes += payload.length;

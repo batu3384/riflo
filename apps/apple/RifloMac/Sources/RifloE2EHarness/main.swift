@@ -5,6 +5,8 @@ import RifloMedia
 
 // Soak enstrümantasyonu — her iki encode akışından (loopback/advertise) erişilebilir.
 nonisolated(unsafe) var gEncodeAttempts = 0
+nonisolated(unsafe) var gEncodeDepthNsTotal: UInt64 = 0
+nonisolated(unsafe) var gEncodeDepthSamples = 0
 nonisolated(unsafe) var gSendVideoOk = 0
 /// İstemci anahtar kare istediğinde (decoder ilk kareyi kaçırdıysa) gerçek host gibi yanıt verilir.
 nonisolated(unsafe) var gKeyframeRequested = false
@@ -487,6 +489,16 @@ func streamSyntheticVideo(session: RifloSession) {
         return
     }
     sink.onAccessUnit = { accessUnit in
+        // encode pipeline depth: input pts (capture aninda UPTIME_RAW) korunuyor —
+        // sendVideo ani - pts = encode queue+pipeline gecikmesi. input roundtrip
+        // latency decomposition'inin host-side baskin bileseni suphelisi
+        let sendNow = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        if accessUnit.presentationTimeNs > 0 && sendNow > accessUnit.presentationTimeNs {
+            gInstrLock.lock()
+            gEncodeDepthNsTotal += sendNow - accessUnit.presentationTimeNs
+            gEncodeDepthSamples += 1
+            gInstrLock.unlock()
+        }
         let wire = HevcWireFormat.embedParameterSets(accessUnit: accessUnit)
         wire.withUnsafeBytes { buffer in
             guard let base = buffer.baseAddress else { return }
@@ -555,7 +567,8 @@ func streamSyntheticVideo(session: RifloSession) {
             let sent = gSendVideoOk
             gInstrLock.unlock()
             let n = max(index, 1)
-            print("video-stats: attempts=\(attempts) sent=\(sent) genOrt=\(genNsTotal / UInt64(n) / 1000)us encOrt=\(encNsTotal / UInt64(n) / 1000)us")
+            let depthOrt = gEncodeDepthSamples > 0 ? gEncodeDepthNsTotal / UInt64(gEncodeDepthSamples) / 1000 : 0
+            print("video-stats: attempts=\(attempts) sent=\(sent) genOrt=\(genNsTotal / UInt64(n) / 1000)us encOrt=\(encNsTotal / UInt64(n) / 1000)us encDepthOrt=\(depthOrt)us")
             fflush(stdout)
             statsLast = t2
         }

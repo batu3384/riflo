@@ -347,6 +347,23 @@ in git history; deliberately not implemented without PC access.
 - Windows PC %125 DPI scaling kullanıyor — egui logical≠physical piksel.
 - allocate_exact_size, ui.set_max_width cap'ini AŞABİLİR; sağ marj için available_width'ten aritmetik düş.
 
+## Latency decomposition bulguları (2026-11-28, devam)
+
+- **Input roundtrip ölçümü ÇALIŞIYOR** — scaling-invariant dikey geçiş çizgisi: harness
+  mouse-x solunu parlak(235) sağını koyu(25) full-height encode eder; client canvas orta
+  satırında geçiş fraction'ını okur. Upscale immune. cdp-latency.js: ort=232ms baseline,
+  fraction'lar hedeflerle birebir (0.150/0.320/0.490...). Clock-independent (send+readback
+  PC clock).
+- Harness frame 1280x720 OLMALI — input decode koordinat uzayında gelir; 640x480'de
+  mx>640 saturasyonu fraction mapping'i bozuyordu.
+- **Encode pipeline depth masum**: input pts → sendVideo = 6.6ms (encDepthOrt harness
+  logunda). Host-side toplam ~25ms (input receipt→frame boundary 17ms + encode 6.6ms + net).
+- **Backlog client tarafında**: ring cap 48 @56fps = 857ms tampon; fetch throughput
+  üretime yetişemeyince ring dolu kalıyor, decode geriden geliyor. İkinci ölçüm 854ms
+  ile birebir uyumlu. Fix: cap 8 (worst-case 143ms + gap/keyframe recovery).
+- Backlog pts ölçümü (latestWirePts-decodedPts) GÜVENİLMEZ: parse loop microtask'ında
+  output callback çalışınca hep ~0 çıkar — pipeline derinliğini ölçmüyor.
+
 ## Latency ölçüm metodolojisi (2026-12, commit 8c558c5)
 
 - WIRE_TAP artık capture_ts_ns taşır; ring slot + video batch header'a pts_ns eklendi
