@@ -363,6 +363,14 @@ in git history; deliberately not implemented without PC access.
   ile birebir uyumlu. Fix: cap 8 (worst-case 143ms + gap/keyframe recovery).
 - Backlog pts ölçümü (latestWirePts-decodedPts) GÜVENİLMEZ: parse loop microtask'ında
   output callback çalışınca hep ~0 çıkar — pipeline derinliğini ölçmüyor.
+- **DEPLOY TUZAĞI**: scp exe çalışırken sessizce başarısız (Windows file lock) —
+  timestamp doğrulaması şart: kill → scp → LastWriteTime kontrol → start.
+- Ring residence 2-5ms (fetch masum), ringlen=16 sürekli dolu — burst write pattern:
+  wire read batching veya input delivery path kalan şüpheli. inpCapOrt 8.6ms +
+  encDepthOrt 5.4ms = host input→wire 14ms, tamamen masum.
+- Roundtrip run-to-run değişkenlik vahşi (227/513/807ms aynı kodda) — PC-side
+  contention veya measurement artifact (getImageData GPU sync 4ms poll) elenmedi.
+
 
 ## Latency ölçüm metodolojisi (2026-12, commit 8c558c5)
 
