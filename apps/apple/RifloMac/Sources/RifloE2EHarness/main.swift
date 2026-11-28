@@ -551,8 +551,15 @@ func advertiseOnlyMain() {
                     let testFile = "/tmp/riflo-xfer-test.txt"
                     try? "riflo cross-device file transfer testi — bütünlük doğrulaması".write(
                         toFile: testFile, atomically: true, encoding: .utf8)
-                    try? session.sendFile(path: testFile) { _, _ in } done: { status in
-                        print("advertise-only: dosya transferi tamamlandı status=\(status)")
+                    do {
+                        try session.sendFile(path: testFile) { _, _ in } done: { status in
+                            print("advertise-only: dosya transferi tamamlandı status=\(status)")
+                            fflush(stdout)
+                        }
+                        print("advertise-only: sendFile cagrildi")
+                        fflush(stdout)
+                    } catch {
+                        print("advertise-only: sendFile HATA: \(error.localizedDescription)")
                         fflush(stdout)
                     }
                 }
