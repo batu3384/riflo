@@ -26,6 +26,7 @@ struct UiState {
     session_state: Option<serde_json::Value>,
     chat_pending: Vec<(bool, String)>,
     last_cursor_push: u32,
+    last_shape_generation: u64,
     monitor_count: u8,
     files_state: Option<serde_json::Value>,
     pair_code: Option<String>,
@@ -918,6 +919,14 @@ pub fn run() -> ! {
                 guard.last_cursor_push = cursor_packed;
                 guard.dirty = true;
             }
+            // cursor shape: bitmap/ref degisiminde generation artar — push tetikle
+            let shape_generation = crate::client::CURSOR_SHAPES.lock()
+                .map(|c| c.generation)
+                .unwrap_or(0);
+            if shape_generation != guard.last_shape_generation {
+                guard.last_shape_generation = shape_generation;
+                guard.dirty = true;
+            }
             // host sohbet mesajlari dirty disinda birikir — chat callback'i webui
             // state'ine erisemedigi icin dirty set edemiyor; push loop zorlar
             let host_chat_waiting = crate::shared::HOST_CHAT.lock()
@@ -959,6 +968,21 @@ pub fn run() -> ! {
                         "x": (cursor_packed >> 16) & 0xffff,
                         "y": cursor_packed & 0xffff,
                     });
+                }
+                // aktif cursor shape — rgba base64; js canvas'ta ImageData'ya cevirir
+                if let Ok(cache) = crate::client::CURSOR_SHAPES.lock() {
+                    if let Some(active) = cache.active {
+                        if let Some(shape) = cache.bitmaps.get(&active) {
+                            payload["cursor_shape"] = serde_json::json!({
+                                "hash": active,
+                                "hotspot_x": shape.hotspot_x,
+                                "hotspot_y": shape.hotspot_y,
+                                "width": shape.width,
+                                "height": shape.height,
+                                "rgba_b64": crate::client::base64_encode(&shape.rgba),
+                            });
+                        }
+                    }
                 }
                 if let Some(ss) = &guard.session_state {
                     payload["session"] = ss.clone();

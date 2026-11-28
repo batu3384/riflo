@@ -339,7 +339,19 @@ func connectMain() {
                     validatorDecoder.decode(accessUnit: data, presentationTimeNs: pts)
                 }
             },
-            onCursor: { _ in },
+            onCursor: { event in
+                // cursor shape e2e: type 7 = bitmap/shaperef — wire kaniti
+                if case .cursorShape(let hash) = event {
+                    if let d = ("cursor-shape: hash=\(hash)\n").data(using: .utf8) {
+                        if FileManager.default.fileExists(atPath: "/tmp/riflo-host-input.log"),
+                           let h = try? FileHandle(forWritingTo: URL(fileURLWithPath: "/tmp/riflo-host-input.log")) {
+                            h.seekToEndOfFile(); try? h.write(contentsOf: d); try? h.close()
+                        } else {
+                            try? d.write(to: URL(fileURLWithPath: "/tmp/riflo-host-input.log"))
+                        }
+                    }
+                }
+            },
             onClipboard: { _ in },
             onAudio: { samples in
                 frames.lock.lock()

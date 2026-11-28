@@ -212,12 +212,38 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
         // yazımları aynı task'te seri await edilir (task patlaması yok)
         tokio::spawn(async move {
             let mut tracker = riflo_host_win::CursorTracker::new();
+            let mut shape_capture = riflo_host_win::CursorShapeCapture::new();
             while !cursor_stop.load(Ordering::Relaxed) {
+                let targets: Vec<Arc<HostSession>> = match media.lock() {
+                    Ok(guard) => guard.iter().filter_map(std::sync::Weak::upgrade).collect(),
+                    Err(_) => Vec::new(),
+                };
+                // shape degisimi: once bitmap sonra ref — client cache miss yasamaz.
+                // windows'ta GDI cagrilari yalnizca interactive winstation'da anlamli;
+                // ssh session'inda GetCursorInfo fail eder, zararsiz None doner.
+                // targets bosken POLL ETME: extract connect'ten once last_cursor'u
+                // guncellerse client hic shape alamaz (degisim-tetikli gonderim)
+                if !targets.is_empty()
+                    && let Some(shape) = shape_capture.poll()
+                {
+                    let hash = shape.hash;
+                    for target in &targets {
+                        let _bitmap_result = target
+                            .send_cursor_update(riflo_protocol::InputMessage::CursorBitmap {
+                                hash,
+                                hotspot_x: shape.hotspot_x,
+                                hotspot_y: shape.hotspot_y,
+                                width: shape.width,
+                                height: shape.height,
+                                rgba: shape.rgba.clone(),
+                            })
+                            .await;
+                        let _ref_result = target
+                            .send_cursor_update(riflo_protocol::InputMessage::CursorShapeRef { hash })
+                            .await;
+                    }
+                }
                 if let Some((x, y)) = tracker.poll_normalized() {
-                    let targets: Vec<Arc<HostSession>> = match media.lock() {
-                        Ok(guard) => guard.iter().filter_map(std::sync::Weak::upgrade).collect(),
-                        Err(_) => Vec::new(),
-                    };
                     for target in &targets {
                         let _ = target
                             .send_cursor_update(riflo_protocol::InputMessage::CursorPosition { x, y })

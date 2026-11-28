@@ -1130,6 +1130,38 @@ function rifloUpdate(payload) {
     if (lt) lt.classList.toggle('on', !!s.lan_only);
     if (rt) rt.classList.toggle('on', !!s.remote_access);
   }
+  if (data.cursor_shape) {
+    // uzak imlec sekli: rgba base64 -> canvas ImageData -> dataURL img.
+    // hotspot offset'i cursor pozisyonundan dusulur — native cursor parity
+    const cs = data.cursor_shape;
+    try {
+      const bin = atob(cs.rgba_b64);
+      const bytes = new Uint8ClampedArray(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const cnv = document.createElement('canvas');
+      cnv.width = cs.width;
+      cnv.height = cs.height;
+      const ctx = cnv.getContext('2d');
+      ctx.putImageData(new ImageData(bytes, cs.width, cs.height), 0, 0);
+      const cur = document.getElementById('remote-cursor');
+      if (cur) {
+        // svg fallback'i koru — bitmap render edilemezse ok kalir
+        let img = cur.querySelector('img');
+        if (!img) {
+          img = document.createElement('img');
+          cur.innerHTML = '';
+          cur.appendChild(img);
+        }
+        img.src = cnv.toDataURL();
+        img.style.width = '100%';
+        img.style.height = '100%';
+        cur.style.width = cs.width + 'px';
+        cur.style.height = cs.height + 'px';
+        cur.style.margin = (-cs.hotspot_y) + 'px 0 0 ' + (-cs.hotspot_x) + 'px';
+        cur.dataset.shapeHash = cs.hash;
+      }
+    } catch (e) { /* bozuk bitmap — svg fallback kalir */ }
+  }
   if (data.cursor) {
     // uzak imlec — normalize 0-65535'ten canvas olcegine. video object-fit
     // contain oldugunda gercek goruntu alani hesaplanmali; simfit eksiksiz
@@ -1939,7 +1971,14 @@ function closeSession() {
   window._reconnectAttempt = 0;
   window._reconnectInFlight = false;
   const rc = document.getElementById('remote-cursor');
-  if (rc) rc.style.display = 'none';
+  if (rc) {
+    rc.style.display = 'none';
+    // shape reset — sonraki oturumda default oktan baslar, margin hotspot kalmasin
+    rc.style.width = '14px';
+    rc.style.height = '14px';
+    rc.style.margin = '-2px 0 0 -2px';
+    rc.innerHTML = '<svg viewBox="0 0 16 16" width="14" height="14"><path d="M2 1 L2 12 L5 9.5 L7 14 L8.6 13.2 L6.8 8.8 L11 8.5 Z" fill="#fff" stroke="#000" stroke-width="1"/></svg>';
+  }
   document.getElementById('session-view').classList.remove('open');
   sendCmd({ cmd: 'disconnect' });
   InputFwd.active = false;

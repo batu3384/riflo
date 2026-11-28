@@ -321,8 +321,41 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
                 // uzak imlec konumu — paketlenmis atomik slota (x<<16|y); webui state
                 // push'unda okunup canvas overlay'e yansir. yuksek frekansli cursor
                 // eventlerini ui event kanalina tasimak flood yaratirdi — son konum yeterli
-                if let riflo_protocol::InputMessage::CursorPosition { x, y } = msg {
-                    CURSOR_POS.store(((x as u32) << 16) | y as u32, std::sync::atomic::Ordering::Relaxed);
+                use riflo_protocol::InputMessage as IM;
+                match msg {
+                    IM::CursorPosition { x, y } => {
+                        CURSOR_POS.store(((x as u32) << 16) | y as u32, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    IM::CursorBitmap { hash, hotspot_x, hotspot_y, width, height, rgba } => {
+                        // bitmap cache'e yaz + aktif shape yap — host ref'ten once
+                        // bitmap gonderir, client boylece hic cache miss yasamaz
+                        if let Ok(mut guard) = CURSOR_SHAPES.lock() {
+                            guard.bitmaps.insert(hash, CursorShapeData {
+                                hotspot_x, hotspot_y, width, height, rgba,
+                            });
+                            // sinirsiz buyume olmasin — cursor cesidi pratikte <30
+                            while guard.bitmaps.len() > 64 {
+                                if let Some(oldest) = guard.bitmaps.keys().next().copied() {
+                                    guard.bitmaps.remove(&oldest);
+                                } else {
+                                    break;
+                                }
+                            }
+                            guard.active = Some(hash);
+                            guard.generation = guard.generation.wrapping_add(1);
+                        }
+                    }
+                    IM::CursorShapeRef { hash } => {
+                        if let Ok(mut guard) = CURSOR_SHAPES.lock() {
+                            if guard.bitmaps.contains_key(&hash) {
+                                guard.active = Some(hash);
+                                guard.generation = guard.generation.wrapping_add(1);
+                            }
+                            // cache miss: bitmap yeniden istenemez (protokolde istek yok) —
+                            // host zaten her degisimde gonderiyor, bir sonrakinde duzelir
+                        }
+                    }
+                    _ => {}
                 }
             }),
             clipboard_callback: clipboard_cb,
@@ -1017,6 +1050,46 @@ pub fn connect_shared(peer: PeerId, tx: std_mpsc::Sender<crate::shared::UiEvent>
 
 /// WebUI video yolu icin wire-bitstream tap'i: (codec_wire, keyframe, annexb_bytes).
 /// yalnizca webui modu kurar; egui'de hic set edilmez, maliyeti yoktur.
+/// uzak imlec shape cache — hash -> bitmap+hotspot. aktif shape hash'i
+/// `active`; webui push loop generation degisimini dirty'e cevirir.
+pub struct CursorShapeData {
+    pub hotspot_x: i16,
+    pub hotspot_y: i16,
+    pub width: u16,
+    pub height: u16,
+    pub rgba: Vec<u8>,
+}
+
+pub struct CursorShapeCache {
+    pub bitmaps: std::collections::HashMap<u64, CursorShapeData>,
+    pub active: Option<u64>,
+    pub generation: u64,
+}
+
+pub static CURSOR_SHAPES: std::sync::LazyLock<std::sync::Mutex<CursorShapeCache>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(CursorShapeCache {
+        bitmaps: std::collections::HashMap::new(),
+        active: None,
+        generation: 0,
+    }));
+
+/// mini base64 — bagimlilik eklememek icin (yalnizca cursor rgba tasimada kullanilir)
+pub fn base64_encode(data: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
+}
+
 pub static AUDIO_MUTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// uzak imlec son konumu — x<<16|y paketlenmis (wire normalize 0-65535)
 pub static CURSOR_POS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);

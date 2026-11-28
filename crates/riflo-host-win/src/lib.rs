@@ -38,7 +38,7 @@ pub use inject::InputInjector;
 #[cfg(windows)]
 pub use clipboard::{ClipboardContent, ClipboardSync};
 #[cfg(windows)]
-pub use cursor::CursorTracker;
+pub use cursor::{CursorShapeCapture, CursorTracker};
 #[cfg(all(windows, feature = "net-session"))]
 pub use session::{
     CaptureLoopConfig, InjectionBridge, MftEncoderControl, clipboard_apply_callback,
