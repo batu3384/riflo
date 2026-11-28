@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'src/rust/api.dart';
 import 'src/rust/frb_generated.dart';
 
@@ -31,6 +32,9 @@ class SpikeHome extends StatefulWidget {
 
 class _SpikeHomeState extends State<SpikeHome> {
   String _endpointResult = 'init…';
+  static const _videoChannel = MethodChannel('riflo/video');
+  int? _videoTextureId;
+  bool _videoInit = false;
   final Map<String, DeviceDto> _devices = {};
   final Map<String, String> _pairResults = {};
   final Map<String, String> _connectResults = {};
@@ -50,7 +54,11 @@ class _SpikeHomeState extends State<SpikeHome> {
     } catch (e) {
       setState(() => _endpointResult = 'HATA: $e');
     }
+    // ignore: avoid_print
+    print('spike-boot: endpoint=$_endpointResult autopair=${Platform.environment['RIFLO_SPIKE_AUTOPAIR']} pinfile=${File('/tmp/riflo-test-pin').existsSync()}');
     watchDevicesRegistered().listen((device) {
+      // ignore: avoid_print
+      print('spike-discovery: ${device.name} ${device.peerIdHex.substring(0, 8)}');
       setState(() => _devices[device.peerIdHex] = device);
     });
     // spike test hook: harness kesfedilince otomatik pair dener — e2e kanit
@@ -60,18 +68,31 @@ class _SpikeHomeState extends State<SpikeHome> {
       final pin = pinFile.readAsStringSync().trim();
       for (var i = 0; i < 30; i++) {
         await Future.delayed(const Duration(seconds: 1));
-        final harness = _devices.values.where((d) => d.name.contains('riflo-e2e')).firstOrNull;
+        // zombi peer'lar discovery'de TTL kadar kalir — kesin eslesme peer id ile
+        final peerFile = File('/tmp/riflo-test-peer');
+        final wantPeer = peerFile.existsSync() ? peerFile.readAsStringSync().trim() : '';
+        final harness = _devices.values.where((d) =>
+          wantPeer.isNotEmpty ? d.peerIdHex == wantPeer : d.name.contains('riflo-e2e')).firstOrNull;
+        // ignore: avoid_print
+        print('spike-autopair-scan: i=$i bulundu=${harness != null} cihaz=${_devices.length}');
         if (harness != null) {
           setState(() => _pairResults[harness.peerIdHex] = 'autopair deneniyor…');
           try {
-            final res = await pairDevice(peerHex: harness.peerIdHex, pin: pin);
+            // trusted peer'da pairing arm olmayabilir — timeout sonrasi connect dene
+            final res = await pairDevice(peerHex: harness.peerIdHex, pin: pin)
+              .timeout(const Duration(seconds: 12), onTimeout: () => 'timeout');
+            // ignore: avoid_print
+            print('spike-pair: $res');
             setState(() => _pairResults[harness.peerIdHex] = res);
-            if (res.startsWith('accepted')) {
+            if (res.startsWith('accepted') || res == 'timeout') {
               await Future.delayed(const Duration(seconds: 1));
               unawaited(_connect(harness));
             }
           } catch (e) {
+            // ignore: avoid_print
+            print('spike-pair-hata: $e — connect yine de deneniyor');
             setState(() => _pairResults[harness.peerIdHex] = 'HATA: $e');
+            unawaited(_connect(harness));
           }
           return;
         }
@@ -111,20 +132,43 @@ class _SpikeHomeState extends State<SpikeHome> {
   }
 
   Future<void> _connect(DeviceDto d) async {
+    if (!_videoInit) {
+      try {
+        final r = await _videoChannel.invokeMethod('init');
+        if (r is Map) _videoTextureId = r['textureId'] as int?;
+      } catch (_) {}
+      _videoInit = true;
+    }
     setState(() => _connectResults[d.peerIdHex] = 'baglaniyor…');
     try {
+      var count = 0;
       connectDevice(peerHex: d.peerIdHex).listen((frame) {
-        // frame akisi canli — sayac pollaniyor
+        count++;
+        // native decode — annexb frame'i VT'ye forward et
+        if (frame.keyframe && count < 3) {
+          // ignore: avoid_print
+          print('spike-hex: ${frame.data.take(40).map((b) => b.toRadixString(16).padLeft(2, '0')).join(' ')}');
+        }
+        _videoChannel.invokeMethod('frame', {
+          'data': frame.data,
+          'keyframe': frame.keyframe,
+        });
       }, onError: (_) {});
       setState(() {
         _connectResults[d.peerIdHex] = 'stream acik';
         _activeSession = d.peerIdHex;
       });
-      // frame sayacini poll et — akis kaniti
+      // frame sayacini poll et — akis kaniti + native decode kaniti
       while (_activeSession == d.peerIdHex && mounted) {
         await Future.delayed(const Duration(seconds: 1));
         final count = await videoFrameCount();
         setState(() => _frameCount = count);
+        try {
+          final decoded = await _videoChannel.invokeMethod('decodedCount');
+          // headless kanit — flutter run stdout'una duser
+          // ignore: avoid_print
+          print('spike-video: wire=$count native=$decoded');
+        } catch (_) {}
       }
     } catch (e) {
       setState(() => _connectResults[d.peerIdHex] = 'HATA: $e');
@@ -145,6 +189,14 @@ class _SpikeHomeState extends State<SpikeHome> {
             const SizedBox(height: 8),
             if (_frameCount > 0)
               Text('video frame: $_frameCount', style: const TextStyle(color: Colors.greenAccent)),
+            if (_videoTextureId != null && _activeSession != null)
+              SizedBox(
+                height: 220,
+                child: AspectRatio(
+                  aspectRatio: 16 / 10,
+                  child: Texture(textureId: _videoTextureId!),
+                ),
+              ),
             Text('cihazlar: ${_devices.length}'),
             Expanded(
               child: ListView(
