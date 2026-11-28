@@ -17,6 +17,11 @@ abstract interface class RifloBackend {
   Future<void> endPairing();
   Future<String> pairingStatus();
   Future<String> pairingQrPayload();
+
+  // FAZ4-d: Wake-on-LAN. canWake cache'e baglidir; wake yalnizca paketin
+  // gonderildigini bildirir (SECURITY.md §12 — cihazin uyandigi garanti edilemez).
+  Future<bool> canWakeDevice(String peerId);
+  Future<void> wakeDevice(String peerId);
 }
 
 class FrbRifloBackend implements RifloBackend {
@@ -115,6 +120,13 @@ class FrbRifloBackend implements RifloBackend {
 
   @override
   Future<String> pairingQrPayload() => frb.pairingQrPayload();
+
+  @override
+  Future<bool> canWakeDevice(String peerId) =>
+      frb.canWakeDevice(peerHex: peerId);
+
+  @override
+  Future<void> wakeDevice(String peerId) => frb.wakeDevice(peerHex: peerId);
 
   LocalDeviceInfo _local(frb.LocalDeviceDto dto) => LocalDeviceInfo(
     peerId: dto.peerIdHex,

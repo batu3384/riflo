@@ -325,6 +325,11 @@ pub fn watch_device_events(sink: StreamSink<DeviceEventDto>) {
             let dto = match event {
                 riflo_net::BrowseEvent::Found(peer) => {
                     let hex = peer_debug_hex(&peer.peer_id);
+                    let addrs: Vec<String> = peer.direct_addrs.iter().map(|a| a.to_string()).collect();
+                    let mac_hex: String = peer.mac.map(|mac| mac.iter().map(|b| format!("{b:02x}")).collect()).unwrap_or_default();
+                    if !mac_hex.is_empty() {
+                        remember_wol_candidate(&hex, &mac_hex, &addrs);
+                    }
                     if let Some(state) = spike_state().lock().expect("state").as_ref() {
                         state.discovered.lock().expect("disc").insert(hex.clone(), peer.clone());
                         if let Some(service) = &peer.service_name {
@@ -337,8 +342,8 @@ pub fn watch_device_events(sink: StreamSink<DeviceEventDto>) {
                         peer_id_hex: hex,
                         name: peer.device_name.clone().unwrap_or_default(),
                         platform: peer.platform.clone().unwrap_or_default(),
-                        addrs: peer.direct_addrs.iter().map(|a| a.to_string()).collect(),
-                        mac_hex: peer.mac.map(|mac| mac.iter().map(|b| format!("{b:02x}")).collect()).unwrap_or_default(),
+                        addrs,
+                        mac_hex,
                     }
                 }
                 riflo_net::BrowseEvent::Lost(fullname) => {
@@ -430,6 +435,15 @@ pub fn video_frame_count() -> u32 {
 /// Her frame ham HEVC bitstream (annexb) — decode dart tarafinda degil
 /// ileride native texture ile yapilacak; bu spike'ta akis kaniti.
 pub async fn connect_device(peer_hex: String, sink: StreamSink<FrameDto>) -> anyhow::Result<String> {
+    *connect_error_slot().lock().expect("connect-error") = None;
+    let result = connect_device_inner(peer_hex, sink).await;
+    if let Err(error) = &result {
+        *connect_error_slot().lock().expect("connect-error") = Some(format!("{error}"));
+    }
+    result
+}
+
+async fn connect_device_inner(peer_hex: String, sink: StreamSink<FrameDto>) -> anyhow::Result<String> {
     let state = spike_state().lock().expect("state").clone()
         .ok_or_else(|| anyhow::anyhow!("init_spike once cagirilmali"))?;
     let peer = state.discovered.lock().expect("disc").get(&peer_hex).cloned()
@@ -481,7 +495,21 @@ pub async fn connect_device(peer_hex: String, sink: StreamSink<FrameDto>) -> any
             video_rx,
             audio_rx,
             frame_callback: frame_cb,
-            cursor_callback: Box::new(|_| {}),
+            cursor_callback: Box::new(|message| {
+                use riflo_protocol::InputMessage;
+                match message {
+                    InputMessage::CursorPosition { x, y } => {
+                        emit_session_event(SessionEventDto::cursor_position(x, y));
+                    }
+                    InputMessage::CursorShapeRef { hash } => {
+                        emit_session_event(SessionEventDto::cursor_shape(hash));
+                    }
+                    InputMessage::CursorBitmap { hash, hotspot_x, hotspot_y, width, height, rgba } => {
+                        emit_session_event(SessionEventDto::cursor_bitmap(hash, hotspot_x, hotspot_y, width, height, rgba));
+                    }
+                    _ => {}
+                }
+            }),
             clipboard_callback: clipboard_cb,
             audio_pcm_callback: Box::new(|_| {}),
             monitor_list_callback: monitor_cb,
@@ -495,6 +523,7 @@ pub async fn connect_device(peer_hex: String, sink: StreamSink<FrameDto>) -> any
         let _ = state.trusted.touch(&key);
     }
     let session = Arc::new(session);
+    setup_file_receiver(session.connection());
     // SLICE-B: chat host->client; input sirali kanal drain'i bu oturuma baglanir
     session.set_chat_callback(Box::new(move |text| {
         emit_session_event(SessionEventDto::chat(text));
@@ -517,6 +546,7 @@ pub async fn disconnect_device() -> anyhow::Result<()> {
     // input gitmemeli; yeni connect'te yenileri kurulur
     *input_tx_slot().lock().expect("input-tx") = None;
     *dispatcher_slot().lock().expect("disp") = None;
+    pending_file_offers().lock().expect("file-offers").clear();
     Ok(())
 }
 
@@ -744,32 +774,124 @@ pub struct SessionEventDto {
     pub text: String,
     pub monitors: Vec<MonitorDto>,
     pub png: Vec<u8>,
+    // FAZ4-d: dosya aktarimi alanlari (file_* kind'lari)
+    pub transfer_id: u32,
+    pub name: String,
+    pub size: u64,
+    pub done: u64,
+    pub total: u64,
+    pub status: i32,
+    // FAZ4-d: uzak imlec alanlari (cursor_* kind'lari)
+    pub x: i32,
+    pub y: i32,
+    pub hash: u64,
+    pub hotspot_x: i32,
+    pub hotspot_y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
 }
 
 impl SessionEventDto {
-    fn monitors(list: Vec<riflo_protocol::MonitorInfo>) -> Self {
+    fn blank(kind: &str) -> Self {
         Self {
-            kind: "monitors".to_string(),
+            kind: kind.to_string(),
             text: String::new(),
-            monitors: list.into_iter().map(MonitorDto::from).collect(),
+            monitors: Vec::new(),
             png: Vec::new(),
+            transfer_id: 0,
+            name: String::new(),
+            size: 0,
+            done: 0,
+            total: 0,
+            status: 0,
+            x: 0,
+            y: 0,
+            hash: 0,
+            hotspot_x: 0,
+            hotspot_y: 0,
+            width: 0,
+            height: 0,
+            rgba: Vec::new(),
         }
     }
+    fn monitors(list: Vec<riflo_protocol::MonitorInfo>) -> Self {
+        let mut event = Self::blank("monitors");
+        event.monitors = list.into_iter().map(MonitorDto::from).collect();
+        event
+    }
     fn chat(text: String) -> Self {
-        Self { kind: "chat".to_string(), text, monitors: Vec::new(), png: Vec::new() }
+        let mut event = Self::blank("chat");
+        event.text = text;
+        event
     }
     fn clipboard_text(text: String) -> Self {
-        Self { kind: "clipboard_text".to_string(), text, monitors: Vec::new(), png: Vec::new() }
+        let mut event = Self::blank("clipboard_text");
+        event.text = text;
+        event
     }
     fn clipboard_png(png: Vec<u8>) -> Self {
-        Self { kind: "clipboard_png".to_string(), text: String::new(), monitors: Vec::new(), png }
+        let mut event = Self::blank("clipboard_png");
+        event.png = png;
+        event
+    }
+    fn file_offer(transfer_id: u32, name: String, size: u64) -> Self {
+        let mut event = Self::blank("file_offer");
+        event.transfer_id = transfer_id;
+        event.name = name;
+        event.size = size;
+        event
+    }
+    fn file_recv_progress(transfer_id: u32, done: u64, total: u64, status: i32) -> Self {
+        let mut event = Self::blank("file_recv_progress");
+        event.transfer_id = transfer_id;
+        event.done = done;
+        event.total = total;
+        event.status = status;
+        event
+    }
+    fn file_send_progress(transfer_id: u32, done: u64, total: u64) -> Self {
+        let mut event = Self::blank("file_send_progress");
+        event.transfer_id = transfer_id;
+        event.done = done;
+        event.total = total;
+        event
+    }
+    fn file_send_done(transfer_id: u32, total: u64, status: i32) -> Self {
+        let mut event = Self::blank("file_send_done");
+        event.transfer_id = transfer_id;
+        event.done = total;
+        event.total = total;
+        event.status = status;
+        event
+    }
+    fn cursor_position(x: i32, y: i32) -> Self {
+        let mut event = Self::blank("cursor_position");
+        event.x = x;
+        event.y = y;
+        event
+    }
+    fn cursor_shape(hash: u64) -> Self {
+        let mut event = Self::blank("cursor_shape");
+        event.hash = hash;
+        event
+    }
+    fn cursor_bitmap(hash: u64, hotspot_x: i16, hotspot_y: i16, width: u16, height: u16, rgba: Vec<u8>) -> Self {
+        let mut event = Self::blank("cursor_bitmap");
+        event.hash = hash;
+        event.hotspot_x = i32::from(hotspot_x);
+        event.hotspot_y = i32::from(hotspot_y);
+        event.width = u32::from(width);
+        event.height = u32::from(height);
+        event.rgba = rgba;
+        event
     }
 }
 
 fn session_event_bus() -> &'static tokio::sync::broadcast::Sender<SessionEventDto> {
     use std::sync::OnceLock;
     static BUS: OnceLock<tokio::sync::broadcast::Sender<SessionEventDto>> = OnceLock::new();
-    BUS.get_or_init(|| tokio::sync::broadcast::channel(64).0)
+    BUS.get_or_init(|| tokio::sync::broadcast::channel(256).0)
 }
 
 fn emit_session_event(event: SessionEventDto) {
@@ -1178,4 +1300,380 @@ pub fn pairing_qr_payload() -> anyhow::Result<String> {
         peer_debug_hex(&state.endpoint.local_peer()),
         pin
     ))
+}
+
+// ============================================================================
+// FAZ 4-d — file transfer / reconnect observability / WoL (additive)
+// crates/riflo-net degistirilmedi; kopruye ozgu eksikler burada ayrilmistir.
+// ============================================================================
+
+fn connect_error_slot() -> &'static StdMutex<Option<String>> {
+    use std::sync::OnceLock;
+    static SLOT: OnceLock<StdMutex<Option<String>>> = OnceLock::new();
+    SLOT.get_or_init(|| StdMutex::new(None))
+}
+
+/// Son connect_device bootstrap hatasi — FRB stream API'si async setup hatasini
+/// Dart stream error'i olarak tasimadigi icin reconnect siniflandirmasi bunu pollar.
+pub fn session_connect_error() -> String {
+    connect_error_slot().lock().expect("connect-error").clone().unwrap_or_default()
+}
+
+/// Aktif session ack'i alinmis ve connection acik mi.
+pub fn session_is_active() -> bool {
+    session_slot().lock().expect("l").as_ref()
+        .is_some_and(|session| !session.connection().is_closed())
+}
+
+/// Aktif session slot'u varsa QUIC close durumu; slot yoksa true.
+pub fn session_is_closed() -> bool {
+    session_slot().lock().expect("l").as_ref()
+        .is_none_or(|session| session.connection().is_closed())
+}
+
+fn pending_file_offers() -> &'static StdMutex<HashMap<u32, riflo_net::IncomingOffer>> {
+    use std::sync::OnceLock;
+    static OFFERS: OnceLock<StdMutex<HashMap<u32, riflo_net::IncomingOffer>>> = OnceLock::new();
+    OFFERS.get_or_init(|| StdMutex::new(HashMap::new()))
+}
+
+/// Gelen FileTransfer stream'lerini session connection'inda kabul eder.
+/// Pending teklifler transfer id bazli map'te tutulur — apple UI'indaki tek-slot
+/// teklif ezme bug'i burada yapisal olarak yok.
+fn setup_file_receiver(connection: &riflo_net::RifloConnection) {
+    pending_file_offers().lock().expect("file-offers").clear();
+    let offer_callback: riflo_net::OfferCallback = Arc::new(move |offer| {
+        let transfer_id = offer.transfer_id;
+        let name = offer.name.clone();
+        let size = offer.size;
+        pending_file_offers().lock().expect("file-offers").insert(transfer_id, offer);
+        emit_session_event(SessionEventDto::file_offer(transfer_id, name, size));
+    });
+    let progress_callback: riflo_net::RecvProgressCallback = Arc::new(
+        move |transfer_id, done, total, status| {
+            emit_session_event(SessionEventDto::file_recv_progress(
+                transfer_id, done, total, status,
+            ));
+        },
+    );
+    let connection = connection.clone();
+    spike_runtime().spawn(async move {
+        riflo_net::file_accept_loop(connection, offer_callback, progress_callback).await;
+    });
+}
+
+/// Gelen teklifi kullanicinin sectigi hedefe kabul eder.
+pub async fn session_file_accept(transfer_id: u32, dest_path: String) -> anyhow::Result<()> {
+    let offer = pending_file_offers().lock().expect("file-offers").remove(&transfer_id)
+        .ok_or_else(|| anyhow::anyhow!("bekleyen dosya teklifi yok: {transfer_id}"))?;
+    if offer.accept(PathBuf::from(dest_path)).await {
+        Ok(())
+    } else {
+        Err(anyhow::anyhow!("dosya teklifi artik gecerli degil"))
+    }
+}
+
+/// Gelen teklifi reddeder — Reject wire mesaji gonderene geri yayilir.
+pub async fn session_file_reject(transfer_id: u32) -> anyhow::Result<()> {
+    let offer = pending_file_offers().lock().expect("file-offers").remove(&transfer_id)
+        .ok_or_else(|| anyhow::anyhow!("bekleyen dosya teklifi yok: {transfer_id}"))?;
+    if offer.reject().await {
+        Ok(())
+    } else {
+        Err(anyhow::anyhow!("dosya teklifi artik gecerli degil"))
+    }
+}
+
+enum BridgeSendFailure {
+    Rejected,
+    Failed(anyhow::Error),
+}
+
+type BridgeSendResult<T> = std::result::Result<T, BridgeSendFailure>;
+
+impl From<riflo_net::NetError> for BridgeSendFailure {
+    fn from(error: riflo_net::NetError) -> Self { Self::Failed(anyhow::anyhow!(error)) }
+}
+impl From<riflo_protocol::ProtocolError> for BridgeSendFailure {
+    fn from(error: riflo_protocol::ProtocolError) -> Self { Self::Failed(anyhow::anyhow!(error)) }
+}
+impl From<std::io::Error> for BridgeSendFailure {
+    fn from(error: std::io::Error) -> Self { Self::Failed(anyhow::anyhow!(error)) }
+}
+
+fn encode_bridge_file_message(
+    message: &riflo_protocol::file_transfer::FileTransferMessage,
+) -> BridgeSendResult<Vec<u8>> {
+    let mut payload = bytes::BytesMut::new();
+    riflo_protocol::file_transfer::encode_file_message(message, &mut payload)?;
+    Ok(payload.to_vec())
+}
+
+async fn write_bridge_file_message(
+    send: &mut iroh::endpoint::SendStream,
+    message: &riflo_protocol::file_transfer::FileTransferMessage,
+) -> BridgeSendResult<()> {
+    let payload = encode_bridge_file_message(message)?;
+    riflo_net::write_frame(send, message.message_type(), 0, &payload).await?;
+    Ok(())
+}
+
+async fn read_bridge_file_message(
+    recv: &mut iroh::endpoint::RecvStream,
+) -> BridgeSendResult<riflo_protocol::file_transfer::FileTransferMessage> {
+    let mut scratch = Vec::new();
+    let header = riflo_net::read_frame_into(recv, &mut scratch).await?;
+    Ok(riflo_protocol::file_transfer::decode_file_message(
+        header.message_type,
+        &scratch[..header.payload_len],
+    )?)
+}
+
+/// riflo_net::send_file'in typed-reject donemeyen API'sini degistirmeden kopru
+/// tarafinda protocol-semantik gonderici. Reject response'u network failure'dan
+/// ayirir; chunk offset/hash/resume davranisi core implementasyonla birebir.
+async fn bridge_send_file(
+    connection: &riflo_net::RifloConnection,
+    path: &std::path::Path,
+    directory: Option<&str>,
+    transfer_id: u32,
+    rate_limit_bytes_per_sec: u64,
+) -> BridgeSendResult<u64> {
+    use riflo_protocol::file_transfer::FileTransferMessage;
+    use sha2::Digest;
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+    const CHUNK: usize = 128 * 1024;
+    let metadata = tokio::fs::metadata(path).await?;
+    let size = metadata.len();
+    let name = path.file_name().and_then(|item| item.to_str())
+        .ok_or_else(|| BridgeSendFailure::Failed(anyhow::anyhow!("invalid file name")))?
+        .to_string();
+    let (mut send, mut recv) = connection.open_bi_stream(riflo_protocol::StreamKind::FileTransfer).await?;
+    let opening = if let Some(directory) = directory {
+        FileTransferMessage::Place { transfer_id, directory: directory.to_string(), name, size }
+    } else {
+        FileTransferMessage::Offer { transfer_id, name, size }
+    };
+    write_bridge_file_message(&mut send, &opening).await?;
+    let response = tokio::time::timeout(std::time::Duration::from_secs(130), read_bridge_file_message(&mut recv))
+        .await
+        .map_err(|_| BridgeSendFailure::Failed(anyhow::anyhow!("file transfer response timeout")))??;
+    let resume_offset = match response {
+        FileTransferMessage::Accept { transfer_id: id, resume_offset } if id == transfer_id => resume_offset,
+        FileTransferMessage::Reject { .. } => return Err(BridgeSendFailure::Rejected),
+        _ => return Err(BridgeSendFailure::Failed(anyhow::anyhow!("unexpected file transfer response"))),
+    };
+
+    let mut file = tokio::fs::File::open(path).await?;
+    if resume_offset > 0 {
+        file.seek(std::io::SeekFrom::Start(resume_offset)).await?;
+    }
+    let mut hasher = sha2::Sha256::new();
+    if resume_offset > 0 {
+        let mut skip_file = tokio::fs::File::open(path).await?;
+        let mut remaining = resume_offset;
+        let mut buf = vec![0_u8; CHUNK];
+        while remaining > 0 {
+            let take = remaining.min(CHUNK as u64) as usize;
+            let read = skip_file.read(&mut buf[..take]).await?;
+            if read == 0 { break; }
+            hasher.update(&buf[..read]);
+            remaining -= read as u64;
+        }
+    }
+
+    let started = tokio::time::Instant::now();
+    let mut offset = resume_offset;
+    let mut buf = vec![0_u8; CHUNK];
+    loop {
+        let read = file.read(&mut buf).await?;
+        if read == 0 { break; }
+        hasher.update(&buf[..read]);
+        write_bridge_file_message(&mut send, &FileTransferMessage::Chunk {
+            transfer_id,
+            offset,
+            data: buf[..read].to_vec(),
+        }).await?;
+        offset += read as u64;
+        emit_session_event(SessionEventDto::file_send_progress(transfer_id, offset, size));
+        let elapsed = started.elapsed().as_secs_f64();
+        if elapsed > 0.0 && rate_limit_bytes_per_sec > 0 {
+            let expected = (offset - resume_offset) as f64 / rate_limit_bytes_per_sec as f64;
+            if expected > elapsed {
+                let deficit = expected - elapsed;
+                if deficit > 0.005 {
+                    tokio::time::sleep(std::time::Duration::from_secs_f64(deficit.min(0.25))).await;
+                }
+            }
+        }
+    }
+    let digest: [u8; 32] = hasher.finalize().into();
+    write_bridge_file_message(&mut send, &FileTransferMessage::Done {
+        transfer_id,
+        sha256: digest,
+    }).await?;
+    let _ = send.finish();
+    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+    Ok(offset - resume_offset)
+}
+
+fn spawn_bridge_file_send(path: String, directory: Option<String>) -> anyhow::Result<u32> {
+    let session = require_session()?;
+    let pathbuf = PathBuf::from(&path);
+    let total = std::fs::metadata(&pathbuf)
+        .map_err(|error| anyhow::anyhow!("dosya okunamadi: {error}"))?
+        .len();
+    static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+    let transfer_id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let connection = session.connection().clone();
+    spike_runtime().spawn(async move {
+        let result = bridge_send_file(
+            &connection,
+            &pathbuf,
+            directory.as_deref(),
+            transfer_id,
+            riflo_net::DEFAULT_RATE_LIMIT_BYTES_PER_SEC,
+        ).await;
+        let status = match &result {
+            Ok(_) => 0,
+            Err(BridgeSendFailure::Rejected) => -4,
+            Err(BridgeSendFailure::Failed(error)) => {
+                dbglog(&format!("file send {transfer_id} hata: {error}"));
+                -3
+            }
+        };
+        emit_session_event(SessionEventDto::file_send_done(transfer_id, total, status));
+    });
+    Ok(transfer_id)
+}
+
+/// Dosya gonder — alicidan acik accept/reject ister. transfer id hemen doner;
+/// progress/completion file_send_* event'leriyle akar.
+pub fn session_send_file(path: String) -> anyhow::Result<u32> {
+    spawn_bridge_file_send(path, None)
+}
+
+/// Dosyayi uzak browser'daki secili klasore yukler (Place; alici onay sormaz).
+pub fn session_send_file_into(path: String, directory: String) -> anyhow::Result<u32> {
+    spawn_bridge_file_send(path, Some(directory))
+}
+
+pub struct DirEntryDto {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+pub struct DirectoryListingDto {
+    pub path: String,
+    pub entries: Vec<DirEntryDto>,
+}
+
+/// Uzak klasoru listeler — FileBrowser navigation stack'inin tek veri kaynagi.
+pub async fn session_list_directory(path: String) -> anyhow::Result<DirectoryListingDto> {
+    let session = require_session()?;
+    let (path, entries) = riflo_net::request_directory(session.connection(), &path).await
+        .map_err(|error| anyhow::anyhow!("klasor acilamadi: {error}"))?;
+    Ok(DirectoryListingDto {
+        path,
+        entries: entries.into_iter().map(|entry| DirEntryDto {
+            name: entry.name,
+            is_dir: entry.is_dir,
+            size: entry.size,
+        }).collect(),
+    })
+}
+
+/// Uzak dosyayi indirme talebi — host dosyayi ayri bir offer olarak geri gonderir.
+pub async fn session_pull_file(path: String) -> anyhow::Result<()> {
+    let session = require_session()?;
+    riflo_net::request_pull(session.connection(), &path).await
+        .map_err(|error| anyhow::anyhow!("dosya cekilemedi: {error}"))
+}
+
+// --- WoL cache + gonderim ---
+
+fn wol_cache_path() -> PathBuf {
+    app_data_dir().join("wol-cache.txt")
+}
+
+fn read_wol_cache() -> HashMap<String, (String, String)> {
+    let mut result = HashMap::new();
+    let Ok(text) = std::fs::read_to_string(wol_cache_path()) else { return result };
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        if let (Some(peer), Some(mac), Some(ip)) = (parts.next(), parts.next(), parts.next()) {
+            result.insert(peer.to_string(), (mac.to_string(), ip.to_string()));
+        }
+    }
+    result
+}
+
+fn write_wol_cache(cache: &HashMap<String, (String, String)>) {
+    if let Some(parent) = wol_cache_path().parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut rows = cache.iter().collect::<Vec<_>>();
+    rows.sort_by_key(|(peer, _)| (*peer).clone());
+    let text = rows.into_iter()
+        .map(|(peer, (mac, ip))| format!("{peer} {mac} {ip}\n"))
+        .collect::<String>();
+    let _ = std::fs::write(wol_cache_path(), text);
+}
+
+fn first_ipv4(addrs: &[String]) -> Option<String> {
+    addrs.iter().find_map(|addr| {
+        let host = addr.rsplit_once(':').map(|(host, _)| host).unwrap_or(addr.as_str());
+        (!host.contains(']') && host.parse::<std::net::Ipv4Addr>().is_ok()).then(|| host.to_string())
+    })
+}
+
+fn remember_wol_candidate(peer_hex: &str, mac_hex: &str, addrs: &[String]) {
+    if mac_hex.len() != 12 { return; }
+    let Some(ip) = first_ipv4(addrs) else { return; };
+    let mut cache = read_wol_cache();
+    cache.insert(peer_hex.to_string(), (mac_hex.to_string(), ip));
+    write_wol_cache(&cache);
+}
+
+fn parse_mac_hex(mac_hex: &str) -> anyhow::Result<[u8; 6]> {
+    let compact: String = mac_hex.chars().filter(|c| *c != ':' && *c != '-').collect();
+    if compact.len() != 12 {
+        return Err(anyhow::anyhow!("gecersiz MAC adresi"));
+    }
+    let mut mac = [0_u8; 6];
+    for (index, byte) in mac.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&compact[index * 2..index * 2 + 2], 16)
+            .map_err(|_| anyhow::anyhow!("gecersiz MAC adresi"))?;
+    }
+    Ok(mac)
+}
+
+/// SECURITY.md §12: yalnizca LAN subnet directed broadcast. MAC/ip cifti cihaz
+/// cevrimiciyken cache'lenir; offline trusted kart restart sonrasi da uyandirilabilir.
+/// shortcut: son octet .255 (/24 varsayimi), netmask iface API'si eklenince upgrade.
+pub async fn wake_device(peer_hex: String) -> anyhow::Result<()> {
+    let cache = read_wol_cache();
+    let (mac_hex, ip_text) = cache.get(&peer_hex)
+        .ok_or_else(|| anyhow::anyhow!("bu cihaz icin WoL MAC kaydi yok"))?;
+    let mac = parse_mac_hex(mac_hex)?;
+    let ip: std::net::Ipv4Addr = ip_text.parse()
+        .map_err(|_| anyhow::anyhow!("gecersiz LAN adresi"))?;
+    if !ip.is_private() {
+        return Err(anyhow::anyhow!("WoL yalnizca ozel LAN adresleri icin kullanilabilir"));
+    }
+    let mut octets = ip.octets();
+    octets[3] = 255;
+    let broadcast = std::net::SocketAddr::new(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::from(octets)),
+        riflo_net::WOL_DEFAULT_PORT,
+    );
+    riflo_net::send_wake_on_lan(&mac, broadcast).await
+        .map_err(|error| anyhow::anyhow!("wol gonderilemedi: {error}"))
+}
+
+/// Offline kartta Wake butonu gorunurlugu icin cache sorgusu.
+pub fn can_wake_device(peer_hex: String) -> bool {
+    read_wol_cache().contains_key(&peer_hex)
 }

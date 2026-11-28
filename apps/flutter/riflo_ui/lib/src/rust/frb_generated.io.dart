@@ -58,6 +58,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DeviceEventDto dco_decode_device_event_dto(dynamic raw);
 
   @protected
+  DirEntryDto dco_decode_dir_entry_dto(dynamic raw);
+
+  @protected
+  DirectoryListingDto dco_decode_directory_listing_dto(dynamic raw);
+
+  @protected
   double dco_decode_f_64(dynamic raw);
 
   @protected
@@ -77,6 +83,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> dco_decode_list_String(dynamic raw);
+
+  @protected
+  List<DirEntryDto> dco_decode_list_dir_entry_dto(dynamic raw);
 
   @protected
   List<InputEventDto> dco_decode_list_input_event_dto(dynamic raw);
@@ -104,6 +113,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int dco_decode_u_32(dynamic raw);
+
+  @protected
+  BigInt dco_decode_u_64(dynamic raw);
 
   @protected
   int dco_decode_u_8(dynamic raw);
@@ -152,6 +164,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   DeviceEventDto sse_decode_device_event_dto(SseDeserializer deserializer);
 
   @protected
+  DirEntryDto sse_decode_dir_entry_dto(SseDeserializer deserializer);
+
+  @protected
+  DirectoryListingDto sse_decode_directory_listing_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   double sse_decode_f_64(SseDeserializer deserializer);
 
   @protected
@@ -171,6 +191,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<DirEntryDto> sse_decode_list_dir_entry_dto(SseDeserializer deserializer);
 
   @protected
   List<InputEventDto> sse_decode_list_input_event_dto(
@@ -202,6 +225,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int sse_decode_u_32(SseDeserializer deserializer);
+
+  @protected
+  BigInt sse_decode_u_64(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_8(SseDeserializer deserializer);
@@ -261,6 +287,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_dir_entry_dto(DirEntryDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_directory_listing_dto(
+    DirectoryListingDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_f_64(double self, SseSerializer serializer);
 
   @protected
@@ -280,6 +315,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_dir_entry_dto(
+    List<DirEntryDto> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_input_event_dto(
@@ -328,6 +369,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_u_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_u_64(BigInt self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_8(int self, SseSerializer serializer);

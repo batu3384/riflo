@@ -28,6 +28,15 @@ abstract interface class RifloSessionBridge {
 
   /// Ag gecikmesi ms — olculemezse negatif.
   Future<double> measureRttMs();
+
+  // FAZ4-d: dosya aktarimi. send* transfer id'yi hemen doner; ilerleme ve
+  // bitis [FileProgressEvent] event'leriyle akar (tek slot degil, id bazli).
+  Future<int> sendFile(String path);
+  Future<int> sendFileInto(String path, String directory);
+  Future<void> acceptFile(int transferId, String destPath);
+  Future<void> rejectFile(int transferId);
+  Future<RemoteDirectoryListing> listDirectory(String path);
+  Future<void> pullFile(String path);
 }
 
 // --- input olay modeli ---
@@ -140,6 +149,82 @@ final class ClipboardPngEvent extends SessionEvent {
   final int byteLength;
 }
 
+/// Alici tarafinda karar bekleyen dosya teklifi. Accept/reject transfer id ile
+/// geri gonderilir; eszamanli teklifler birbirini ezmez.
+final class FileOfferEvent extends SessionEvent {
+  const FileOfferEvent(this.transferId, this.name, this.size);
+  final int transferId;
+  final String name;
+  final int size;
+}
+
+/// Dosya aktarim ilerleme/bitis olayi.
+/// direction: 0=receive, 1=send. status receive icin core semantigi
+/// (0=devam,1=tamam,-1=hata,-2=iptal); send-done icin 0=tamam,-3=hata,-4=reject.
+final class FileProgressEvent extends SessionEvent {
+  const FileProgressEvent({
+    required this.transferId,
+    required this.done,
+    required this.total,
+    required this.status,
+    required this.isSend,
+    required this.terminal,
+  });
+  final int transferId;
+  final int done;
+  final int total;
+  final int status;
+  final bool isSend;
+  final bool terminal;
+}
+
+final class CursorPositionEvent extends SessionEvent {
+  const CursorPositionEvent(this.x, this.y);
+  final int x;
+  final int y;
+}
+
+final class CursorShapeEvent extends SessionEvent {
+  const CursorShapeEvent(this.hash);
+  final int hash;
+}
+
+final class CursorBitmapEvent extends SessionEvent {
+  const CursorBitmapEvent({
+    required this.hash,
+    required this.hotspotX,
+    required this.hotspotY,
+    required this.width,
+    required this.height,
+    required this.rgba,
+  });
+  final int hash;
+  final int hotspotX;
+  final int hotspotY;
+  final int width;
+  final int height;
+  final List<int> rgba;
+}
+
+final class RemoteFileEntry {
+  const RemoteFileEntry({
+    required this.name,
+    required this.path,
+    required this.isDirectory,
+    required this.size,
+  });
+  final String name;
+  final String path;
+  final bool isDirectory;
+  final int size;
+}
+
+final class RemoteDirectoryListing {
+  const RemoteDirectoryListing({required this.path, required this.entries});
+  final String path;
+  final List<RemoteFileEntry> entries;
+}
+
 // --- FRB implementasyonu ---
 
 class FrbSessionBridge implements RifloSessionBridge {
@@ -166,6 +251,48 @@ class FrbSessionBridge implements RifloSessionBridge {
         return ChatReceivedEvent(dto.text);
       case 'clipboard_text':
         return ClipboardTextEvent(dto.text);
+      case 'file_offer':
+        return FileOfferEvent(dto.transferId, dto.name, dto.size.toInt());
+      case 'file_recv_progress':
+        return FileProgressEvent(
+          transferId: dto.transferId,
+          done: dto.done.toInt(),
+          total: dto.total.toInt(),
+          status: dto.status,
+          isSend: false,
+          terminal: dto.status != 0,
+        );
+      case 'file_send_progress':
+        return FileProgressEvent(
+          transferId: dto.transferId,
+          done: dto.done.toInt(),
+          total: dto.total.toInt(),
+          status: 0,
+          isSend: true,
+          terminal: false,
+        );
+      case 'file_send_done':
+        return FileProgressEvent(
+          transferId: dto.transferId,
+          done: dto.done.toInt(),
+          total: dto.total.toInt(),
+          status: dto.status,
+          isSend: true,
+          terminal: true,
+        );
+      case 'cursor_position':
+        return CursorPositionEvent(dto.x, dto.y);
+      case 'cursor_shape':
+        return CursorShapeEvent(dto.hash.toInt());
+      case 'cursor_bitmap':
+        return CursorBitmapEvent(
+          hash: dto.hash.toInt(),
+          hotspotX: dto.hotspotX,
+          hotspotY: dto.hotspotY,
+          width: dto.width,
+          height: dto.height,
+          rgba: dto.rgba,
+        );
       default:
         return ClipboardPngEvent(dto.png.length);
     }
@@ -230,4 +357,49 @@ class FrbSessionBridge implements RifloSessionBridge {
 
   @override
   Future<double> measureRttMs() => frb.sessionMeasureRttMs();
+
+  @override
+  Future<int> sendFile(String path) => frb.sessionSendFile(path: path);
+
+  @override
+  Future<int> sendFileInto(String path, String directory) =>
+      frb.sessionSendFileInto(path: path, directory: directory);
+
+  @override
+  Future<void> acceptFile(int transferId, String destPath) =>
+      frb.sessionFileAccept(transferId: transferId, destPath: destPath);
+
+  @override
+  Future<void> rejectFile(int transferId) =>
+      frb.sessionFileReject(transferId: transferId);
+
+  @override
+  Future<RemoteDirectoryListing> listDirectory(String path) async {
+    final listing = await frb.sessionListDirectory(path: path);
+    return RemoteDirectoryListing(
+      path: listing.path,
+      entries: [
+        for (final entry in listing.entries)
+          RemoteFileEntry(
+            name: entry.name,
+            path: joinRemotePath(listing.path, entry.name),
+            isDirectory: entry.isDir,
+            size: entry.size.toInt(),
+          ),
+      ],
+    );
+  }
+
+  @override
+  Future<void> pullFile(String path) => frb.sessionPullFile(path: path);
+}
+
+/// Platformlar arasi remote path birlestirme — host tarafi canonical path'i
+/// kendi separatoruyle doner; hem POSIX hem Windows kokleri icin son segmente
+/// guvenli sekilde ekler.
+String joinRemotePath(String base, String name) {
+  if (base.isEmpty) return name;
+  final separator = base.contains('\\') ? '\\' : '/';
+  if (base.endsWith('/') || base.endsWith('\\')) return '$base$name';
+  return '$base$separator$name';
 }

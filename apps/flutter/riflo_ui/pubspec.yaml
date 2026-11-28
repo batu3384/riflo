@@ -40,6 +40,7 @@ dependencies:
   qr_flutter: ^4.1.0
   rust_lib_riflo_ui:
     path: rust_builder
+  file_selector: ^1.1.0
 
 dev_dependencies:
   flutter_test:
@@ -64,6 +65,9 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+
+  assets:
+    - assets/brand/riflo-mark.png
 
   # Inter — macOS uygulamasinin system font'una (SF Pro) en yakin cross-platform
   # esdeger; crates/riflo-winapp/assets ile birebir ayni dosyalar (sha256 esit).

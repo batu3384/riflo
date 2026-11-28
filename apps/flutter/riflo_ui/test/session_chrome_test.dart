@@ -42,6 +42,25 @@ class FakeSessionBridge implements RifloSessionBridge {
 
   @override
   Future<double> measureRttMs() async => rtt;
+
+  @override
+  Future<int> sendFile(String path) async => 1;
+
+  @override
+  Future<int> sendFileInto(String path, String directory) async => 1;
+
+  @override
+  Future<void> acceptFile(int transferId, String destPath) async {}
+
+  @override
+  Future<void> rejectFile(int transferId) async {}
+
+  @override
+  Future<RemoteDirectoryListing> listDirectory(String path) async =>
+      const RemoteDirectoryListing(path: '/', entries: []);
+
+  @override
+  Future<void> pullFile(String path) async {}
 }
 
 MonitorInfoData monitor(int id) => MonitorInfoData(
@@ -87,36 +106,42 @@ void main() {
       controller.dispose();
     });
 
-    test('setQuality wire a gider ve reconnect restore icin saklanir', () async {
-      final bridge = FakeSessionBridge();
-      final controller = SessionController(
-        bridge: bridge,
-        hostIsWindows: true,
-        clipboardRead: () async => null,
-        clipboardWrite: (_) async {},
-      );
-      controller.setQuality(2);
-      await Future<void>.delayed(Duration.zero);
-      expect(bridge.qualities, [2]);
-      await controller.resendSessionState();
-      expect(bridge.qualities, [2, 2]);
-      controller.dispose();
-    });
+    test(
+      'setQuality wire a gider ve reconnect restore icin saklanir',
+      () async {
+        final bridge = FakeSessionBridge();
+        final controller = SessionController(
+          bridge: bridge,
+          hostIsWindows: true,
+          clipboardRead: () async => null,
+          clipboardWrite: (_) async {},
+        );
+        controller.setQuality(2);
+        await Future<void>.delayed(Duration.zero);
+        expect(bridge.qualities, [2]);
+        await controller.resendSessionState();
+        expect(bridge.qualities, [2, 2]);
+        controller.dispose();
+      },
+    );
 
-    test('resendSessionState kullanici monitor secimini de yeniden gonderir', () async {
-      final bridge = FakeSessionBridge();
-      final controller = SessionController(
-        bridge: bridge,
-        hostIsWindows: true,
-        clipboardRead: () async => null,
-        clipboardWrite: (_) async {},
-      );
-      await controller.monitors.select(1);
-      bridge.monitorSelections.clear();
-      await controller.resendSessionState();
-      expect(bridge.monitorSelections, [1]);
-      controller.dispose();
-    });
+    test(
+      'resendSessionState kullanici monitor secimini de yeniden gonderir',
+      () async {
+        final bridge = FakeSessionBridge();
+        final controller = SessionController(
+          bridge: bridge,
+          hostIsWindows: true,
+          clipboardRead: () async => null,
+          clipboardWrite: (_) async {},
+        );
+        await controller.monitors.select(1);
+        bridge.monitorSelections.clear();
+        await controller.resendSessionState();
+        expect(bridge.monitorSelections, [1]);
+        controller.dispose();
+      },
+    );
   });
 
   group('SessionChrome widget', () {

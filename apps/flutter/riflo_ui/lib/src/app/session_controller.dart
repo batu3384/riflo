@@ -8,8 +8,10 @@ import 'package:flutter/foundation.dart';
 import '../data/session_bridge.dart';
 import 'chat_panel.dart';
 import 'clipboard_sync.dart';
+import 'cursor/remote_cursor.dart';
 import 'monitor_picker.dart';
 import 'session_input.dart';
+import 'transfers/file_transfer_controller.dart';
 
 /// Oturumun baglanti fazinin UI aynasi — apple RemoteSession state parity'si.
 enum SessionPhase { connecting, connected, reconnecting, failed }
@@ -40,6 +42,8 @@ class SessionController extends ChangeNotifier {
          send: bridge.selectMonitor,
        ),
        chat = ChatController(send: bridge.sendChat),
+       transfers = FileTransferController(bridge: bridge),
+       cursor = RemoteCursorController(),
        clipboard = ClipboardSyncController(
          send: bridge.sendClipboardText,
          readLocal: clipboardRead,
@@ -57,6 +61,8 @@ class SessionController extends ChangeNotifier {
   final SessionInputController input;
   final MonitorSelection monitors;
   final ChatController chat;
+  final FileTransferController transfers;
+  final RemoteCursorController cursor;
   final ClipboardSyncController clipboard;
 
   StreamSubscription<SessionEvent>? _events;
@@ -125,6 +131,10 @@ class SessionController extends ChangeNotifier {
       case ClipboardPngEvent():
         // v1 kapsam disi — bilgi amacli
         break;
+      case FileOfferEvent() || FileProgressEvent():
+        transfers.handleEvent(event);
+      case CursorPositionEvent() || CursorShapeEvent() || CursorBitmapEvent():
+        cursor.handle(event);
     }
   }
 
@@ -170,6 +180,8 @@ class SessionController extends ChangeNotifier {
     _events?.cancel();
     _statsTimer?.cancel();
     clipboard.stop();
+    transfers.dispose();
+    cursor.dispose();
     monitors.dispose();
     chat.dispose();
     super.dispose();

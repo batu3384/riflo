@@ -7,9 +7,9 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `active_host_session_count`, `app_data_dir`, `chat`, `clipboard_png`, `clipboard_text`, `dbglog`, `dispatcher_slot`, `emit_host_event`, `emit_session_event`, `ensure_host_accept_loop`, `ensure_spike_state`, `host_accept_loop`, `identity_path`, `input_tx_slot`, `monitors`, `pair_peer`, `peer_debug_hex`, `pin_status_text`, `require_session`, `require_state`, `sanitized_device_name`, `session_event_bus`, `session_slot`, `spawn_inbound_host_session`, `spawn_input_drain`, `spike_runtime`, `spike_state`, `to_wire`, `trust_path`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `HostEvent`, `SpikeState`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `from`
+// These functions are ignored because they are not marked as `pub`: `active_host_session_count`, `app_data_dir`, `blank`, `bridge_send_file`, `chat`, `clipboard_png`, `clipboard_text`, `connect_device_inner`, `connect_error_slot`, `cursor_bitmap`, `cursor_position`, `cursor_shape`, `dbglog`, `dispatcher_slot`, `emit_host_event`, `emit_session_event`, `encode_bridge_file_message`, `ensure_host_accept_loop`, `ensure_spike_state`, `file_offer`, `file_recv_progress`, `file_send_done`, `file_send_progress`, `first_ipv4`, `host_accept_loop`, `identity_path`, `input_tx_slot`, `monitors`, `pair_peer`, `parse_mac_hex`, `peer_debug_hex`, `pending_file_offers`, `pin_status_text`, `read_bridge_file_message`, `read_wol_cache`, `remember_wol_candidate`, `require_session`, `require_state`, `sanitized_device_name`, `session_event_bus`, `session_slot`, `setup_file_receiver`, `spawn_bridge_file_send`, `spawn_inbound_host_session`, `spawn_input_drain`, `spike_runtime`, `spike_state`, `to_wire`, `trust_path`, `wol_cache_path`, `write_bridge_file_message`, `write_wol_cache`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BridgeSendFailure`, `HostEvent`, `SpikeState`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `from`, `from`, `from`, `from`
 
 /// Spike dilim 1: crypto katmani — sync, tokio gerektirmez.
 Future<String> generatePeerIdHex() =>
@@ -149,6 +149,64 @@ Future<String> pairingStatus() => RustLib.instance.api.crateApiPairingStatus();
 Future<String> pairingQrPayload() =>
     RustLib.instance.api.crateApiPairingQrPayload();
 
+/// Son connect_device bootstrap hatasi — FRB stream API'si async setup hatasini
+/// Dart stream error'i olarak tasimadigi icin reconnect siniflandirmasi bunu pollar.
+Future<String> sessionConnectError() =>
+    RustLib.instance.api.crateApiSessionConnectError();
+
+/// Aktif session ack'i alinmis ve connection acik mi.
+Future<bool> sessionIsActive() =>
+    RustLib.instance.api.crateApiSessionIsActive();
+
+/// Aktif session slot'u varsa QUIC close durumu; slot yoksa true.
+Future<bool> sessionIsClosed() =>
+    RustLib.instance.api.crateApiSessionIsClosed();
+
+/// Gelen teklifi kullanicinin sectigi hedefe kabul eder.
+Future<void> sessionFileAccept({
+  required int transferId,
+  required String destPath,
+}) => RustLib.instance.api.crateApiSessionFileAccept(
+  transferId: transferId,
+  destPath: destPath,
+);
+
+/// Gelen teklifi reddeder — Reject wire mesaji gonderene geri yayilir.
+Future<void> sessionFileReject({required int transferId}) =>
+    RustLib.instance.api.crateApiSessionFileReject(transferId: transferId);
+
+/// Dosya gonder — alicidan acik accept/reject ister. transfer id hemen doner;
+/// progress/completion file_send_* event'leriyle akar.
+Future<int> sessionSendFile({required String path}) =>
+    RustLib.instance.api.crateApiSessionSendFile(path: path);
+
+/// Dosyayi uzak browser'daki secili klasore yukler (Place; alici onay sormaz).
+Future<int> sessionSendFileInto({
+  required String path,
+  required String directory,
+}) => RustLib.instance.api.crateApiSessionSendFileInto(
+  path: path,
+  directory: directory,
+);
+
+/// Uzak klasoru listeler — FileBrowser navigation stack'inin tek veri kaynagi.
+Future<DirectoryListingDto> sessionListDirectory({required String path}) =>
+    RustLib.instance.api.crateApiSessionListDirectory(path: path);
+
+/// Uzak dosyayi indirme talebi — host dosyayi ayri bir offer olarak geri gonderir.
+Future<void> sessionPullFile({required String path}) =>
+    RustLib.instance.api.crateApiSessionPullFile(path: path);
+
+/// SECURITY.md §12: yalnizca LAN subnet directed broadcast. MAC/ip cifti cihaz
+/// cevrimiciyken cache'lenir; offline trusted kart restart sonrasi da uyandirilabilir.
+/// shortcut: son octet .255 (/24 varsayimi), netmask iface API'si eklenince upgrade.
+Future<void> wakeDevice({required String peerHex}) =>
+    RustLib.instance.api.crateApiWakeDevice(peerHex: peerHex);
+
+/// Offline kartta Wake butonu gorunurlugu icin cache sorgusu.
+Future<bool> canWakeDevice({required String peerHex}) =>
+    RustLib.instance.api.crateApiCanWakeDevice(peerHex: peerHex);
+
 /// Dart tarafina giden cihaz dto'su — frb struct olarak serilestirilir.
 class DeviceDto {
   final String peerIdHex;
@@ -216,6 +274,48 @@ class DeviceEventDto {
           platform == other.platform &&
           addrs == other.addrs &&
           macHex == other.macHex;
+}
+
+class DirEntryDto {
+  final String name;
+  final bool isDir;
+  final BigInt size;
+
+  const DirEntryDto({
+    required this.name,
+    required this.isDir,
+    required this.size,
+  });
+
+  @override
+  int get hashCode => name.hashCode ^ isDir.hashCode ^ size.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DirEntryDto &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          isDir == other.isDir &&
+          size == other.size;
+}
+
+class DirectoryListingDto {
+  final String path;
+  final List<DirEntryDto> entries;
+
+  const DirectoryListingDto({required this.path, required this.entries});
+
+  @override
+  int get hashCode => path.hashCode ^ entries.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DirectoryListingDto &&
+          runtimeType == other.runtimeType &&
+          path == other.path &&
+          entries == other.entries;
 }
 
 class FrameDto {
@@ -420,17 +520,62 @@ class SessionEventDto {
   final String text;
   final List<MonitorDto> monitors;
   final Uint8List png;
+  final int transferId;
+  final String name;
+  final BigInt size;
+  final BigInt done;
+  final BigInt total;
+  final int status;
+  final int x;
+  final int y;
+  final BigInt hash;
+  final int hotspotX;
+  final int hotspotY;
+  final int width;
+  final int height;
+  final Uint8List rgba;
 
   const SessionEventDto({
     required this.kind,
     required this.text,
     required this.monitors,
     required this.png,
+    required this.transferId,
+    required this.name,
+    required this.size,
+    required this.done,
+    required this.total,
+    required this.status,
+    required this.x,
+    required this.y,
+    required this.hash,
+    required this.hotspotX,
+    required this.hotspotY,
+    required this.width,
+    required this.height,
+    required this.rgba,
   });
 
   @override
   int get hashCode =>
-      kind.hashCode ^ text.hashCode ^ monitors.hashCode ^ png.hashCode;
+      kind.hashCode ^
+      text.hashCode ^
+      monitors.hashCode ^
+      png.hashCode ^
+      transferId.hashCode ^
+      name.hashCode ^
+      size.hashCode ^
+      done.hashCode ^
+      total.hashCode ^
+      status.hashCode ^
+      x.hashCode ^
+      y.hashCode ^
+      hash.hashCode ^
+      hotspotX.hashCode ^
+      hotspotY.hashCode ^
+      width.hashCode ^
+      height.hashCode ^
+      rgba.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -440,7 +585,21 @@ class SessionEventDto {
           kind == other.kind &&
           text == other.text &&
           monitors == other.monitors &&
-          png == other.png;
+          png == other.png &&
+          transferId == other.transferId &&
+          name == other.name &&
+          size == other.size &&
+          done == other.done &&
+          total == other.total &&
+          status == other.status &&
+          x == other.x &&
+          y == other.y &&
+          hash == other.hash &&
+          hotspotX == other.hotspotX &&
+          hotspotY == other.hotspotY &&
+          width == other.width &&
+          height == other.height &&
+          rgba == other.rgba;
 }
 
 /// Kalici trust kaydi — Settings ve "Bu Mac" listeleri bununla birleşir.

@@ -33,6 +33,19 @@ class _LibraryPageState extends State<LibraryPage> {
     widget.onOpenDevice(device);
   }
 
+  Future<void> _wake(RifloDevice device) async {
+    try {
+      await widget.directory.wake(device);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Wake packet sent')));
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Wake unavailable: $error')));
+    }
+  }
+
   Future<void> _confirmForget(RifloDevice device) async {
     final yes = await showDialog<bool>(
       context: context,
@@ -186,6 +199,7 @@ class _LibraryPageState extends State<LibraryPage> {
                             compact: compact,
                             devices: paired,
                             onOpen: _open,
+                            onWake: _wake,
                             onForget: _confirmForget,
                           ),
                         ],
@@ -238,11 +252,13 @@ class _DeviceGrid extends StatelessWidget {
     required this.devices,
     required this.compact,
     required this.onOpen,
+    required this.onWake,
     required this.onForget,
   });
   final List<RifloDevice> devices;
   final bool compact;
   final ValueChanged<RifloDevice> onOpen;
+  final ValueChanged<RifloDevice> onWake;
   final ValueChanged<RifloDevice> onForget;
 
   @override
@@ -261,6 +277,9 @@ class _DeviceGrid extends StatelessWidget {
                   device: device,
                   compact: true,
                   onPressed: () => onOpen(device),
+                  onWake: !device.isOnline && device.canWake
+                      ? () => onWake(device)
+                      : null,
                   onForget: device.isPaired ? () => onForget(device) : null,
                 ),
               ),

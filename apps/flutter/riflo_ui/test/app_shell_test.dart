@@ -85,6 +85,12 @@ class FakeBackend implements RifloBackend {
   @override
   Future<String> pairingQrPayload() async =>
       'riflo://pair?v=1&id=${local.peerId}&pin=654321';
+
+  @override
+  Future<bool> canWakeDevice(String peerId) async => false;
+
+  @override
+  Future<void> wakeDevice(String peerId) async {}
 }
 
 String id64(String ch) => List<String>.filled(64, ch).join();
@@ -155,11 +161,13 @@ void main() {
     final id = id64('c');
     backend.discovery.add(found(id, 'Studio Mac'));
     await tester.pump();
-    unawaited(showPairingSheet(
-      tester.element(find.byType(Scaffold).first),
-      directory,
-      directory.devices.first,
-    ));
+    unawaited(
+      showPairingSheet(
+        tester.element(find.byType(Scaffold).first),
+        directory,
+        directory.devices.first,
+      ),
+    );
     await tester.pump(const Duration(milliseconds: 100));
     final field = find.byType(TextField).first;
     await tester.showKeyboard(field);
@@ -177,11 +185,13 @@ void main() {
     final id = id64('d');
     backend.discovery.add(found(id, 'Denied Mac'));
     await tester.pump();
-    unawaited(showPairingSheet(
-      tester.element(find.byType(Scaffold).first),
-      directory,
-      directory.devices.first,
-    ));
+    unawaited(
+      showPairingSheet(
+        tester.element(find.byType(Scaffold).first),
+        directory,
+        directory.devices.first,
+      ),
+    );
     await tester.pump(const Duration(milliseconds: 100));
     await tester.showKeyboard(find.byType(TextField).first);
     tester.testTextInput.enterText('000000');

@@ -4244,11 +4244,14 @@ name = "rust_lib_riflo_ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytes",
  "flutter_rust_bridge",
+ "iroh",
  "riflo-core",
  "riflo-crypto",
  "riflo-net",
  "riflo-protocol",
+ "sha2 0.10.9",
  "tokio",
 ]
 

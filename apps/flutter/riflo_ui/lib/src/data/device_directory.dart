@@ -89,9 +89,24 @@ class RifloDirectory extends ChangeNotifier {
             .where((peer) => !peer.revoked)
             .map((peer) => MapEntry(peer.id, peer)),
       );
+    // Offline trusted cihazlar icin Wake gorunurlugu kalici rust cache'inden
+    // gelir. Paralel sorgu: discovery olmadan restart sonrasi da dogru durum.
+    await Future.wait([
+      for (final peer in peers.where((peer) => !peer.revoked))
+        backend
+            .canWakeDevice(peer.id)
+            .then((value) {
+              if (value) _wakeCache[peer.id] = true;
+            })
+            .catchError((_) {}),
+    ]);
     _rebuild();
     if (notify) notifyListeners();
   }
+
+  /// Wake-on-LAN paketi gonderir. Basari yalnizca "paket gonderildi" demektir;
+  /// cihazin uyandigi sonraki discovery ile dogrulanir.
+  Future<void> wake(RifloDevice device) => backend.wakeDevice(device.id);
 
   Future<void> refreshLocalInfo() async {
     localInfo = await backend.localInfo();

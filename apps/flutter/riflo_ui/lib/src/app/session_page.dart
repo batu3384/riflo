@@ -7,10 +7,13 @@ import '../data/device_model.dart';
 import '../data/session_bridge.dart';
 import '../rust/api.dart';
 import '../theme/riflo_theme.dart';
+import 'cursor/remote_cursor.dart';
+import 'reconnect_controller.dart';
 import 'riflo_strings.dart';
 import 'riflo_widgets.dart';
 import 'session_chrome.dart';
 import 'session_controller.dart';
+import 'transfers/transfers_ui.dart';
 import 'video/decoder_controller.dart';
 import 'video/video_geometry.dart';
 import 'video/video_stats.dart';
@@ -66,6 +69,13 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   /// uzak host'a gider (yazdirilabilirler unicode, kisayollar HID).
   final FocusNode _keyFocus = FocusNode(debugLabel: 'riflo-session-input');
 
+  /// FAZ4-d reconnect state machine — timing/classification testlerde saf
+  /// birim olarak dogrulanir; bu sayfa decoder reset + frame resubscribe
+  /// tarafini besler.
+  late final ReconnectController _reconnect;
+  DateTime _connectStartedAt = DateTime.now();
+  DateTime _lastWireAt = DateTime.fromMillisecondsSinceEpoch(0);
+
   StreamSubscription<FrameDto>? _frames;
   Timer? _statsTimer;
   int? _textureId;
@@ -98,10 +108,40 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   @override
   void initState() {
     super.initState();
+    _reconnect = ReconnectController(
+      attemptConnect: _attemptReconnect,
+      onAttempt: (attempt) {
+        _session.markReconnecting(attempt);
+        if (mounted) setState(() => _status = S.reconnecting);
+      },
+      onConnected: () {
+        _session.start();
+        unawaited(_session.resendSessionState());
+        if (mounted) {
+          setState(() {
+            _failed = false;
+            _status = S.waitingForVideo;
+          });
+        }
+      },
+      onFailed: (kind) {
+        _session.markFailed();
+        if (mounted) {
+          setState(() {
+            _failed = true;
+            _status = kind == ReconnectFailureKind.untrusted
+                ? '${S.connectionFailed}: host bu cihaza güvenmiyor — yeniden eşleştirin'
+                : S.connectionFailed;
+          });
+        }
+      },
+    );
     unawaited(_connect());
   }
 
   Future<void> _connect() async {
+    _connectStartedAt = DateTime.now();
+    _lastWireAt = DateTime.fromMillisecondsSinceEpoch(0);
     setState(() => _status = '${S.connectingTo} ${widget.device.displayName}…');
     _controller.reset();
     _sampler.reset();
@@ -153,6 +193,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   void _onWireFrame(FrameDto frame) {
     if (_closing) return;
     _wireCount++;
+    _lastWireAt = DateTime.now();
     _session.noteWireFrame(frame.data.length);
     if (_lastSeq >= 0 && frame.seq > _lastSeq + 1) {
       _seqGaps += frame.seq - _lastSeq - 1;
@@ -197,8 +238,58 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     }
   }
 
+  /// Reconnect denemesi — decoder/keyframe gate/frame subscription tamamen
+  /// tazelenir. FRB connect stream'i bootstrap hatasini dondurmedigi icin
+  /// kisa ack penceresi sonrasi rust slotundaki active/error durumu pollanir.
+  Future<bool> _attemptReconnect() async {
+    await _frames?.cancel();
+    _frames = null;
+    try {
+      await disconnectDevice();
+    } catch (_) {}
+    _controller.reset();
+    _sampler.reset();
+    _wireCount = 0;
+    _lastSeq = -1;
+    _seqGaps = 0;
+    _inFlightSends = 0;
+    _connectStartedAt = DateTime.now();
+    _lastWireAt = DateTime.fromMillisecondsSinceEpoch(0);
+    try {
+      _frames = connectDevice(peerHex: widget.device.id).listen(_onWireFrame);
+      // Relay/internet path'i LAN'dan yavas olabilir; tek kisa bekleme gecerli
+      // connect'i yanlis negative sayar. 2.5sn icinde 500ms aralikla ack poll.
+      for (var poll = 0; poll < 5; poll++) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        if (await sessionIsActive()) return true;
+      }
+      _reconnect.failFastIfTerminal(await sessionConnectError());
+    } catch (_) {}
+    return false;
+  }
+
   Future<void> _pollStats() async {
     if (!mounted || _closing) return;
+    // QUIC close + 5sn video-stall watchdog. Statik ekran capture'i bile
+    // production encoderda periyodik kare akar; wire'in 5sn susmasi kopmadir.
+    if (_started && !_closing) {
+      var dropped = false;
+      try {
+        // Slot henuz kurulmamisken ilk connect'in gecikmesi kopma sayilmaz;
+        // close sinyali yalnizca daha once wire kurulmus oturumda drop kaniti.
+        dropped = _wireCount > 0 && await sessionIsClosed();
+      } catch (_) {}
+      final silentFor = DateTime.now().difference(_lastWireAt);
+      final initialTimeout =
+          _wireCount == 0 &&
+          DateTime.now().difference(_connectStartedAt) >
+              const Duration(seconds: 8);
+      if ((_wireCount > 0 && silentFor > const Duration(seconds: 5)) ||
+          initialTimeout) {
+        dropped = true;
+      }
+      if (dropped) _reconnect.connectionDropped();
+    }
     try {
       final counters = await _bridge.readCounters();
       if (counters == null) return;
@@ -243,6 +334,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   Future<void> _close() async {
     if (_closing) return;
     _closing = true;
+    _reconnect.cancel(userInitiated: true);
     // host'ta basili tus/dugme kalmamali — kapanis once release gonderir
     _session.releaseAllInputs();
     await _frames?.cancel();
@@ -330,7 +422,17 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                           child: SizedBox(
                             width: _fitted.width,
                             height: _fitted.height,
-                            child: Texture(textureId: _textureId!),
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                Texture(textureId: _textureId!),
+                                RemoteCursorOverlay(
+                                  controller: _session.cursor,
+                                  width: _fitted.width,
+                                  height: _fitted.height,
+                                ),
+                              ],
+                            ),
                           ),
                         );
                       },
@@ -370,6 +472,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                             label: S.tryAgain,
                             prominent: true,
                             onPressed: () {
+                              _reconnect.reset();
                               setState(() {
                                 _failed = false;
                               });
@@ -448,6 +551,51 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                     )
                   : const SizedBox.shrink(),
             ),
+            // FAZ4-d transfer toast + remote browser/upload actionlari.
+            if (_started) ...[
+              Positioned(
+                left: 12,
+                bottom: 10,
+                child: TransferToast(controller: _session.transfers),
+              ),
+              Positioned(
+                right: 12,
+                top: RifloSpacing.toolbarTopOffset + 48,
+                child: Column(
+                  children: [
+                    Pressable(
+                      onPressed: () async {
+                        final paths = await pickLocalFiles();
+                        if (paths.isNotEmpty) {
+                          unawaited(_session.transfers.sendFiles(paths));
+                        }
+                      },
+                      child: const GlassCircle(
+                        size: 36,
+                        child: Icon(Icons.upload_file, size: 17),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Pressable(
+                      onPressed: () {
+                        unawaited(
+                          showDialog<void>(
+                            context: context,
+                            builder: (_) => RemoteFileBrowser(
+                              controller: _session.transfers,
+                            ),
+                          ),
+                        );
+                      },
+                      child: const GlassCircle(
+                        size: 36,
+                        child: Icon(Icons.folder_open, size: 17),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             // Decode saglik overlay'i — fps / latency / queue depth native
             // sayaclardan; wire tarafi dart sayaclarindan.
             if (hasVideo)
