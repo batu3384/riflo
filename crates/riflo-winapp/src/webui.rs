@@ -26,6 +26,7 @@ struct UiState {
     monitor_count: u8,
     files_state: Option<serde_json::Value>,
     pair_code: Option<String>,
+    notice: Option<String>,
     dirty: bool,
 }
 
@@ -45,6 +46,8 @@ enum Cmd {
     MonitorSet(u8),
     FilesList(String),
     FilesPull(String),
+    FileSend,
+    FileDrop(Vec<std::path::PathBuf>),
     WindowDrag,
     WindowMinimize,
     WindowMaximize,
@@ -80,6 +83,15 @@ fn parse_cmd(body: &str) -> Option<Cmd> {
         "chat_send" => Some(Cmd::ChatSend(v.get("text")?.as_str()?.to_string())),
         "files_list" => Some(Cmd::FilesList(v.get("path")?.as_str()?.to_string())),
         "files_pull" => Some(Cmd::FilesPull(v.get("path")?.as_str()?.to_string())),
+        "file_send" => Some(Cmd::FileSend),
+        "file_drop" => Some(Cmd::FileDrop(
+            v.get("paths")?
+                .as_array()?
+                .iter()
+                .filter_map(|x| x.as_str())
+                .map(std::path::PathBuf::from)
+                .collect(),
+        )),
         "window_drag" => Some(Cmd::WindowDrag),
         "window_minimize" => Some(Cmd::WindowMinimize),
         "window_maximize" => Some(Cmd::WindowMaximize),
@@ -251,6 +263,7 @@ pub fn run() -> ! {
     uilog(&format!("webui: html {} bytes", html.len()));
 
     let cmd_tx_ipc = cmd_tx.clone();
+    let cmd_tx_drop = cmd_tx.clone();
     let wire_store_proto = Arc::clone(&wire_store);
     let html_bytes = html.clone().into_bytes();
     let builder = WebViewBuilder::new();
@@ -326,6 +339,17 @@ pub fn run() -> ! {
                 .unwrap()
         })
         .with_url("https://riflo.localhost/index.html")
+        .with_drag_drop_handler(move |event| {
+            if let wry::DragDropEvent::Drop { paths, .. } = event {
+                if !paths.is_empty() {
+                    let _ = cmd_tx_drop.send(Cmd::FileDrop(paths));
+                }
+                true
+            } else {
+                // enter/over/leave — webview navigate etmesin diye tumunu tiket
+                true
+            }
+        })
         .with_ipc_handler(move |req| {
             let body = req.body();
             if let Some(cmd) = parse_cmd(body) {
@@ -464,6 +488,32 @@ pub fn run() -> ! {
                                 Err(e) => uilog(&format!("webui: pull hata {e}")),
                             }
                         });
+                    }
+                }
+                Cmd::FileSend => {
+                    uilog("webui: file_send cmd alindi");
+                    if active_session.is_some() {
+                        // modal dialog event loop'u bloklamasin — ayri thread,
+                        // secim FileDrop olarak geri doner
+                        let tx = cmd_tx.clone();
+                        std::thread::spawn(move || {
+                            let picked = pick_file_dialog();
+                            uilog(&format!("webui: file_send secim={:?}", picked));
+                            if let Some(path) = picked {
+                                let _ = tx.send(Cmd::FileDrop(vec![path]));
+                            }
+                        });
+                    } else {
+                        uilog("webui: file_send — oturum yok");
+                    }
+                }
+                Cmd::FileDrop(paths) => {
+                    if let Some(session) = &active_session {
+                        let conn = session.connection().clone();
+                        uilog(&format!("webui: drop {} dosya", paths.len()));
+                        send_files(conn, paths, &rt_handle, &state);
+                    } else {
+                        uilog("webui: drop — oturum yok");
                     }
                 }
                 Cmd::WindowDrag => {
@@ -641,6 +691,9 @@ pub fn run() -> ! {
                         .collect();
                     payload["chat"] = serde_json::json!(msgs);
                 }
+                if let Some(notice) = guard.notice.take() {
+                    payload["notice"] = serde_json::Value::String(notice);
+                }
                 if let Some(ss) = &guard.session_state {
                     payload["session"] = ss.clone();
                     // session durumu tek seferlik — tekrar gonderme
@@ -700,4 +753,79 @@ fn apply_peer_found(state: &Arc<Mutex<UiState>>, peer: &DiscoveredPeer) {
     // direct addr varsa LAN'da online; trusted kayitlar direct tasimaz
     entry.online = direct || entry.online;
     guard.dirty = true;
+}
+
+/// Yerel dosyayi karsi tarafa gonder — rate limit spec'teki kota ile.
+fn send_files(
+    conn: riflo_net::RifloConnection,
+    paths: Vec<std::path::PathBuf>,
+    rt: &tokio::runtime::Handle,
+    state: &Arc<Mutex<UiState>>,
+) {
+    for path in paths {
+        let conn = conn.clone();
+        let state = Arc::clone(state);
+        rt.spawn(async move {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("dosya")
+                .to_string();
+            {
+                let mut guard = state.lock().unwrap();
+                guard.notice = Some(format!("Gönderiliyor: {name}"));
+                guard.dirty = true;
+            }
+            uilog(&format!("webui: gonderiliyor {name}"));
+            let id = (std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(1)) ;
+            let result = riflo_net::send_file(&conn, &path, id, 4 * 1024 * 1024, None).await;
+            let msg = match &result {
+                Ok(outcome) => format!("Gönderildi: {} ({} bayt)", name, outcome.bytes_sent),
+                Err(e) => format!("Gönderim hatası: {name}"),
+            };
+            uilog(&format!("webui: {msg}"));
+            if let Err(e) = &result {
+                uilog(&format!("webui: detay {e}"));
+            }
+            let mut guard = state.lock().unwrap();
+            guard.notice = Some(msg);
+            guard.dirty = true;
+        });
+    }
+}
+
+#[cfg(windows)]
+fn pick_file_dialog() -> Option<std::path::PathBuf> {
+    use windows::core::PWSTR;
+    use windows::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OPENFILENAMEW, OPEN_FILENAME_FLAGS};
+    let mut buf = vec![0u16; 1024];
+    let mut title: Vec<u16> = "Dosya gönder".encode_utf16().collect();
+    title.push(0);
+    let mut ofn = OPENFILENAMEW::default();
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.lpstrFile = PWSTR(buf.as_mut_ptr());
+    ofn.nMaxFile = buf.len() as u32;
+    ofn.lpstrTitle = windows::core::PCWSTR(title.as_ptr());
+    ofn.Flags = OPEN_FILENAME_FLAGS(0x00080000 | 0x00001000); // OFN_EXPLORER | FILEMUSTEXIST
+    unsafe {
+        if GetOpenFileNameW(&mut ofn).as_bool() {
+            let end = buf.iter().position(|&c| c == 0).unwrap_or(0);
+            let s = String::from_utf16_lossy(&buf[..end]);
+            if s.is_empty() {
+                None
+            } else {
+                Some(std::path::PathBuf::from(s))
+            }
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn pick_file_dialog() -> Option<std::path::PathBuf> {
+    None
 }

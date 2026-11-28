@@ -14,6 +14,15 @@ UIA: ssh interactive desktop'u goremez — scheduled task (uia-run.ps1); aria-la
 
 tb-settings artik gercek: Metin gonder (unicode injection, inline modal — prompt() kullanma) + baglantiyi kes.
 
+Dosya gonderme (client->host): tb-send butonu + surukle-birak. GetOpenFileNameW modal dialog
+event loop'u BLOKLIYOR — ayri thread'de aciliyor, secim Cmd::FileDrop olarak geri donuyor.
+send_files() toast bildirimi basar (state.notice). windows crate feature: Win32_UI_Controls_Dialogs.
+
+Pixel parity kaynak degerleri (macos Theme.swift): accent rgb(46,168,255), cyan rgb(64,219,242),
+hue bandi 0.50-0.82 (sum%1000/1000*0.32 — tam wheel DEGIL), mesh bg white 0.05-0.07 + rgb(10,25,51)
+lacivert (mor/magenta YOK). kart glyph: %40 width, stroke 1.1, url(#gg) beyaz-gri gradient,
+zemin golgesi elipsi %60 y, aspect 16/10, radius 22.
+
 ## WebUI milestone durumu (2026-11-28, commit 7d3f3ed+) — EN GUNCEL, once bunu oku
 
 TAMAMEN KANITLI (uçtan uca, harness ile):

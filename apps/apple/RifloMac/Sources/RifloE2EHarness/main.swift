@@ -302,6 +302,27 @@ func advertiseOnlyMain() {
                 fflush(stdout)
                 // chat echo testi: gelen mesaj loglanir ve geri yankilanir —
                 // boylece client→host ve host→client yonleri tek testte dogrulanir
+                // gelen dosya push testi: otomatik kabul — /tmp/riflo-recv altina
+                try? FileManager.default.createDirectory(atPath: "/tmp/riflo-recv", withIntermediateDirectories: true)
+                session.setFileOfferHandler { offer in
+                    let line = "fileoffer:\(offer.name) size=\(offer.size)\n"
+                    if let handle = FileHandle(forWritingAtPath: "/tmp/riflo-host-input.log") {
+                        handle.seekToEndOfFile()
+                        handle.write(Data(line.utf8))
+                        try? handle.close()
+                    }
+                    try? session.acceptFile(transferId: offer.transferId, destPath: "/tmp/riflo-recv/\(offer.name)")
+                }
+                session.setRecvProgressHandler { tid, done, total, status in
+                    if status != 0 {
+                        let line = "filerecv:\(tid) status=\(status) done=\(done)\n"
+                        if let handle = FileHandle(forWritingAtPath: "/tmp/riflo-host-input.log") {
+                            handle.seekToEndOfFile()
+                            handle.write(Data(line.utf8))
+                            try? handle.close()
+                        }
+                    }
+                }
                 session.setChatHandler { text in
                     let line = "chat:\(text)\n"
                     if let handle = FileHandle(forWritingAtPath: "/tmp/riflo-host-input.log") {

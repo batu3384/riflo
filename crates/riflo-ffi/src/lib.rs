@@ -398,7 +398,7 @@ fn endpoint_with_identity(role: TrustRole) -> Option<(
         relay_url: std::env::var("RIFLO_RELAY_URL").ok().filter(|v| !v.is_empty()),
         ..config
     };
-    let endpoint = match runtime().block_on(RifloEndpoint::bind(config)) {
+    let endpoint = match block_on_anywhere(RifloEndpoint::bind(config)) {
         Ok(ep) => ep,
         Err(err) => {
             eprintln!("riflo-ffi: endpoint bind failed: {err}");
@@ -1088,7 +1088,7 @@ pub unsafe extern "C" fn riflo_client_pair(
         };
         discovered
     };
-    let accepted = runtime().block_on(async {
+    let accepted = block_on_anywhere(async {
         let client_ref = unsafe { &*client };
         client_ref.pairing.set_open(true);
         let connection = client_ref.endpoint.connect(&discovered).await.ok();
@@ -1171,7 +1171,7 @@ pub unsafe extern "C" fn riflo_host_accept(
             }
         }) as Box<dyn FnMut(u8) + Send>
     };
-    let result = runtime().block_on(async {
+    let result = block_on_anywhere(async {
         let host_ref = unsafe { &*host };
         let mut guard = host_ref.session_conn_rx.lock().await;
         // zehirli/bayat conn'leri atla — trusted client'ın re-pair veya kesilmiş bağlantıları
@@ -1438,7 +1438,7 @@ unsafe fn connect_impl(
         })
     };
 
-    let result = runtime().block_on(async {
+    let result = block_on_anywhere(async {
         let connection = unsafe { (*client).endpoint.connect(&discovered) }
             .await
             .ok()?;
@@ -1786,7 +1786,7 @@ pub unsafe extern "C" fn riflo_session_measure_rtt_us(
         return -1;
     }
     let dispatcher = Arc::clone(&unsafe { &(*session) }.dispatcher);
-    let result = runtime().block_on(dispatcher.measure_rtt(std::time::Duration::from_millis(800)));
+    let result = block_on_anywhere(dispatcher.measure_rtt(std::time::Duration::from_millis(800)));
     match result {
         Ok(rtt) => {
             unsafe { *out_rtt_us = rtt.as_micros() as u32 };
@@ -2000,8 +2000,8 @@ pub unsafe extern "C" fn riflo_session_send_clipboard_text(
         Err(_) => return -2,
     };
     let result = match guard.as_ref() {
-        Some(SessionKind::Host(host)) => runtime().block_on(host.send_clipboard(&message)),
-        Some(SessionKind::Client(client)) => runtime().block_on(client.send_clipboard(&message)),
+        Some(SessionKind::Host(host)) => block_on_anywhere(host.send_clipboard(&message)),
+        Some(SessionKind::Client(client)) => block_on_anywhere(client.send_clipboard(&message)),
         None => return -4,
     };
     match result {
@@ -2033,8 +2033,8 @@ pub unsafe extern "C" fn riflo_session_send_clipboard_png(
         Err(_) => return -2,
     };
     let result = match guard.as_ref() {
-        Some(SessionKind::Host(host)) => runtime().block_on(host.send_clipboard(&message)),
-        Some(SessionKind::Client(client)) => runtime().block_on(client.send_clipboard(&message)),
+        Some(SessionKind::Host(host)) => block_on_anywhere(host.send_clipboard(&message)),
+        Some(SessionKind::Client(client)) => block_on_anywhere(client.send_clipboard(&message)),
         None => return -4,
     };
     match result {
@@ -2129,8 +2129,8 @@ pub unsafe extern "C" fn riflo_session_announce_capabilities(
         max_height,
     };
     let result = match guard.as_ref() {
-        Some(SessionKind::Host(host)) => runtime().block_on(host.send_control(message)),
-        Some(SessionKind::Client(client)) => runtime().block_on(client.send_control(message)),
+        Some(SessionKind::Host(host)) => block_on_anywhere(host.send_control(message)),
+        Some(SessionKind::Client(client)) => block_on_anywhere(client.send_control(message)),
         None => return -4,
     };
     match result {
@@ -2262,7 +2262,7 @@ pub unsafe extern "C" fn riflo_discovery_start(
         return -1;
     }
     let user_data = UserData(user_data);
-    let started = runtime().block_on(async {
+    let started = block_on_anywhere(async {
         let browser = std::sync::Arc::new(MdnsBrowser::start().ok()?);
         let task = tokio::spawn(async move {
             // fullname → peer: Lost olayı yalnızca servis adını taşır
@@ -2454,7 +2454,7 @@ pub unsafe extern "C" fn riflo_session_file_accept(
     let Some(offer) = offer else {
         return -4;
     };
-    let accepted = runtime().block_on(offer.accept(std::path::PathBuf::from(path_text)));
+    let accepted = block_on_anywhere(offer.accept(std::path::PathBuf::from(path_text)));
     if accepted { 0 } else { -3 }
 }
 
@@ -2477,7 +2477,7 @@ pub unsafe extern "C" fn riflo_session_file_reject(
     let Some(offer) = offer else {
         return -4;
     };
-    let rejected = runtime().block_on(offer.reject());
+    let rejected = block_on_anywhere(offer.reject());
     if rejected { 0 } else { -3 }
 }
 
@@ -2837,7 +2837,7 @@ pub unsafe extern "C" fn riflo_wol_send(mac_hex: *const c_char, broadcast_ipv4: 
         return -6;
     }
     let addr = std::net::SocketAddr::new(std::net::IpAddr::V4(ip), riflo_net::WOL_DEFAULT_PORT);
-    match runtime().block_on(riflo_net::send_wake_on_lan(&mac, addr)) {
+    match block_on_anywhere(riflo_net::send_wake_on_lan(&mac, addr)) {
         Ok(()) => 0,
         Err(_) => -3,
     }
