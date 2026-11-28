@@ -140,8 +140,8 @@ pub fn run() -> ! {
                 slot.codec = codec;
                 slot.keyframe = keyframe;
                 slot.data = annexb;
-                if slot.seq == 1 || slot.seq % 90 == 0 || keyframe {
-                    uilog(&format!("wiretap: seq={} key={} codec={} len={}", slot.seq, keyframe as u8, codec, slot.data.len()));
+                if slot.seq == 1 {
+                    uilog(&format!("wiretap: ilk kare codec={} len={}", codec, slot.data.len()));
                 }
             }
         }));

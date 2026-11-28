@@ -1113,12 +1113,13 @@ const VideoPlayer = {
           this.videoW = frame.displayWidth;
           this.videoH = frame.displayHeight;
         }
+        const dw = frame.displayWidth, dh = frame.displayHeight;
         this.ctx.drawImage(frame, 0, 0);
         frame.close();
         this.frames++;
         if (this.frames === 1) {
           document.getElementById('session-status').style.display = 'none';
-          jslog('video ilk kare render edildi ' + frame.displayWidth + 'x' + frame.displayHeight);
+          jslog('video ilk kare render edildi ' + dw + 'x' + dh);
         }
       },
       error: e => console.error('decoder', e && e.message ? e.message : e),
@@ -1146,9 +1147,6 @@ const VideoPlayer = {
             const seq = Number(view.getBigUint64(2, true));
             const payload = buf.subarray(10);
             this.lastSeq = seq;
-            this._polls = (this._polls || 0) + 1;
-            if (this._polls % 200 === 1) jslog('poll nabiz seq=' + seq + ' key=' + keyframe);
-            if (keyframe && !this._keySeen) jslog('ilk keyframe geldi seq=' + seq);
             if (!this._keySeen && !keyframe) continue; // decoder ancak keyframe ile acilir
             if (keyframe) this._keySeen = true;
             this.configure(codec);
