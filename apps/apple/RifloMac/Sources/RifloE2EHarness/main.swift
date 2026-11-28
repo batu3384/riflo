@@ -278,6 +278,8 @@ func connectMain() {
     // red edilirse hata ile düşer
     final class FrameCount: @unchecked Sendable {
         var n = 0
+        var lastW = 0
+        var lastH = 0
         let lock = NSLock()
     }
     let frames = FrameCount()

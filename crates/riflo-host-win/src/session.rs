@@ -180,6 +180,19 @@ pub fn run_capture_loop(
 
     let mut applied_bitrate = config.initial_bitrate;
     let mut last_session_count = 0usize;
+    // dinamik cozunurluk: ABR bitrate dusukken capture output'u kuculur — NV12
+    // converter'in D3D11 scaler'i ucretsiz uygular, encoder yeni boyutta restart edilir.
+    // macOS host ile ayni esikler: <2.5Mbps 3sn -> %66 -> %50; >6Mbps 20sn -> geri.
+    // RIFLO_FORCE_SCALE=66|50 test hook'u: LAN'da ABR dusmedigi icin e2e dogrulamada
+    // scale'i zorlar (harness client frame boyut degisimini gozler).
+    let scale_steps: [u32; 3] = [100, 66, 50];
+    let forced_scale = std::env::var("RIFLO_FORCE_SCALE").ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|v| scale_steps.contains(v));
+    let mut scale_idx = forced_scale.map(|v| scale_steps.iter().position(|x| *x == v).unwrap()).unwrap_or(0);
+    let mut applied_scale = 100u32;
+    let mut low_bitrate_since: Option<std::time::Instant> = None;
+    let mut high_bitrate_since: Option<std::time::Instant> = None;
 
     while !stop.load(Ordering::Relaxed) {
         // oturum yoksa yakalama yapma — DXGI acquire/encode GPU ve CPU yakmasın;
@@ -227,6 +240,56 @@ pub fn run_capture_loop(
             } else {
                 encoder = MftEncoder::new(control.current_config(width, height), Some(capture.device()))?;
                 applied_bitrate = target_bitrate;
+            }
+        }
+        // dinamik cozunurluk karari — forced modda ABR bypass, yoksa hysteresis'li esikler
+        if let Some(forced) = forced_scale {
+            scale_idx = scale_steps.iter().position(|x| *x == forced).unwrap();
+        } else {
+            let now = std::time::Instant::now();
+            if target_bitrate < 2_500_000 {
+                high_bitrate_since = None;
+                let since = low_bitrate_since.get_or_insert(now);
+                if now.duration_since(*since).as_secs() >= 3 && scale_idx + 1 < scale_steps.len() {
+                    scale_idx += 1;
+                    low_bitrate_since = Some(now);
+                }
+            } else if target_bitrate > 6_000_000 {
+                low_bitrate_since = None;
+                if scale_idx > 0 {
+                    let since = high_bitrate_since.get_or_insert(now);
+                    if now.duration_since(*since).as_secs() >= 20 {
+                        scale_idx -= 1;
+                        high_bitrate_since = Some(now);
+                    }
+                }
+            } else {
+                low_bitrate_since = None;
+                high_bitrate_since = None;
+            }
+        }
+        let wanted_scale = scale_steps[scale_idx];
+        if wanted_scale != applied_scale {
+            let sw = ((u64::from(width) * u64::from(wanted_scale)) / 100) as u32 & !1;
+            let sh = ((u64::from(height) * u64::from(wanted_scale)) / 100) as u32 & !1;
+            if sw >= 2 && sh >= 2 {
+                match crate::Nv12Converter::scaled(capture.device(), capture.context(), width, height, sw, sh)
+                    .and_then(|conv| {
+                        encoder = MftEncoder::new(control.current_config(sw, sh), Some(capture.device()))?;
+                        converter = conv;
+                        Ok(())
+                    }) {
+                    Ok(()) => {
+                        applied_scale = wanted_scale;
+                        let _ = encoder.force_keyframe();
+                        hostlog(&format!("host: scale %{wanted_scale} — {sw}x{sh}"));
+                    }
+                    Err(err) => {
+                        hostlog(&format!("host: scale hatasi {err} — tam boyutta kaliniyor"));
+                        scale_idx = 0;
+                        applied_scale = 100;
+                    }
+                }
             }
         }
         // keyframe: önce kesintisiz yol (ICodecAPI), yoksa yeniden kurulum

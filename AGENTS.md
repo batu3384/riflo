@@ -347,6 +347,21 @@ in git history; deliberately not implemented without PC access.
 - Windows PC %125 DPI scaling kullanıyor — egui logical≠physical piksel.
 - allocate_exact_size, ui.set_max_width cap'ini AŞABİLİR; sağ marj için available_width'ten aritmetik düş.
 
+## Windows host dinamik çözünürlük — E2E KANITLI (2026-11-28)
+
+macOS ile aynı esiklerle implemente edildi ve PC'de dogrulandi:
+- Nv12Converter.scaled(): input native kalir, output texture kucuk — D3D11 video
+  processor donanimsal scaler conversion sirasinda ucretsiz uygular
+- Capture loop scale karari: <2.5Mbps 3sn -> %66 -> %50; >6Mbps 20sn -> geri
+  (hysteresis). Scale degisiminde converter+encoder yeni boyutta restart + keyframe
+- RIFLO_FORCE_SCALE=100|66|50 test hook'u (LAN'da ABR dusmedigi icin zorlama)
+- **Kanıt**: RIFLO_FORCE_SCALE=50 ile `host: scale %50 — 960x540` (1920x1080'den),
+  harness client oturumu kesintisiz devam etti (decoder yeni parametre setleriyle
+  boyut degisimini kaldirdi) — frame akisi 25/83/141 devam etti
+- Iki platformda da dinamik cozunurluk tamam: muadil parity gap'i kapali
+- ssh+powershell tuzagi: remote komutta $env cift tirnak icinde yenir — single-quote
+  kullan ya da dosyayi scp ile gonder (riflo-launch.ps1 ornegi)
+
 ## P1-4 KAPANDI — Windows host e2e KANITLI (2026-11-28)
 
 Harness --connect client-mode ile PC host'a (BATU/afe70ae7) gercek oturum:

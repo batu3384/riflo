@@ -32,6 +32,13 @@ pub struct Nv12Converter {
 
 impl Nv12Converter {
     pub fn new(device: &ID3D11Device, context: &ID3D11DeviceContext, width: u32, height: u32) -> Result<Self> {
+        Self::scaled(device, context, width, height, width, height)
+    }
+
+    /// Dinamik cozunurluk: input native boyutta kalir, output hedef boyuta olceklenir —
+    /// D3D11 video processor donanimsal scaler'i conversion sirasinda ucretsiz uygular.
+    /// ABR dusuk bant genisligi algiladiginda encode input'u boyutlandirmanin tek yolu.
+    pub fn scaled(device: &ID3D11Device, context: &ID3D11DeviceContext, width: u32, height: u32, out_width: u32, out_height: u32) -> Result<Self> {
         unsafe {
             let video_device: ID3D11VideoDevice = device
                 .cast()
@@ -46,8 +53,8 @@ impl Nv12Converter {
                 InputWidth: width,
                 InputHeight: height,
                 OutputFrameRate: rate,
-                OutputWidth: width,
-                OutputHeight: height,
+                OutputWidth: out_width,
+                OutputHeight: out_height,
                 Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
             };
             let enumerator = video_device
@@ -57,8 +64,8 @@ impl Nv12Converter {
                 .CreateVideoProcessor(&enumerator, 0)
                 .map_err(|err| HostError::DeviceCreation(format!("vp create hr=0x{:08x}", err.code().0 as u32)))?;
             let tex_desc = D3D11_TEXTURE2D_DESC {
-                Width: width,
-                Height: height,
+                Width: out_width,
+                Height: out_height,
                 MipLevels: 1,
                 ArraySize: 1,
                 Format: DXGI_FORMAT_NV12,
@@ -100,8 +107,8 @@ impl Nv12Converter {
                 outputs,
                 output_views,
                 next: 0,
-                width,
-                height,
+                width: out_width,
+                height: out_height,
             })
         }
     }
