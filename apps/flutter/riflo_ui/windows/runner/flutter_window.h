@@ -3,9 +3,12 @@
 
 #include <flutter/dart_project.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter/method_channel.h>
+#include <flutter/plugin_registrar.h>
 
 #include <memory>
 
+#include "video_session_controller.h"
 #include "win32_window.h"
 
 // A window that does nothing but host a Flutter view.
@@ -28,6 +31,13 @@ class FlutterWindow : public Win32Window {
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+
+  // riflo/video kanal zinciri — engine'den once yikilmali (OnDestroy sirasi).
+  // registrar wrapper engine'in registrar ref'ini sarar; sahiplik bizde.
+  std::unique_ptr<flutter::PluginRegistrar> video_registrar_;
+  std::unique_ptr<VideoSessionController> video_controller_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      video_channel_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

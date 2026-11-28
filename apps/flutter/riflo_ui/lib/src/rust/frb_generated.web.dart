@@ -43,6 +43,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<SessionEventDto> dco_decode_StreamSink_session_event_dto_Sse(
+    dynamic raw,
+  );
+
+  @protected
   String dco_decode_String(dynamic raw);
 
   @protected
@@ -53,6 +58,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DeviceEventDto dco_decode_device_event_dto(dynamic raw);
+
+  @protected
+  double dco_decode_f_64(dynamic raw);
 
   @protected
   FrameDto dco_decode_frame_dto(dynamic raw);
@@ -67,7 +75,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 dco_decode_i_64(dynamic raw);
 
   @protected
+  InputEventDto dco_decode_input_event_dto(dynamic raw);
+
+  @protected
   List<String> dco_decode_list_String(dynamic raw);
+
+  @protected
+  List<InputEventDto> dco_decode_list_input_event_dto(dynamic raw);
+
+  @protected
+  List<MonitorDto> dco_decode_list_monitor_dto(dynamic raw);
 
   @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
@@ -77,6 +94,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LocalDeviceDto dco_decode_local_device_dto(dynamic raw);
+
+  @protected
+  MonitorDto dco_decode_monitor_dto(dynamic raw);
+
+  @protected
+  SessionEventDto dco_decode_session_event_dto(dynamic raw);
 
   @protected
   TrustedPeerDto dco_decode_trusted_peer_dto(dynamic raw);
@@ -114,6 +137,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RustStreamSink<SessionEventDto> sse_decode_StreamSink_session_event_dto_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
@@ -124,6 +152,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   DeviceEventDto sse_decode_device_event_dto(SseDeserializer deserializer);
+
+  @protected
+  double sse_decode_f_64(SseDeserializer deserializer);
 
   @protected
   FrameDto sse_decode_frame_dto(SseDeserializer deserializer);
@@ -138,7 +169,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
 
   @protected
+  InputEventDto sse_decode_input_event_dto(SseDeserializer deserializer);
+
+  @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<InputEventDto> sse_decode_list_input_event_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<MonitorDto> sse_decode_list_monitor_dto(SseDeserializer deserializer);
 
   @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
@@ -150,6 +192,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LocalDeviceDto sse_decode_local_device_dto(SseDeserializer deserializer);
+
+  @protected
+  MonitorDto sse_decode_monitor_dto(SseDeserializer deserializer);
+
+  @protected
+  SessionEventDto sse_decode_session_event_dto(SseDeserializer deserializer);
 
   @protected
   TrustedPeerDto sse_decode_trusted_peer_dto(SseDeserializer deserializer);
@@ -194,6 +242,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_StreamSink_session_event_dto_Sse(
+    RustStreamSink<SessionEventDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
@@ -209,6 +263,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_f_64(double self, SseSerializer serializer);
+
+  @protected
   void sse_encode_frame_dto(FrameDto self, SseSerializer serializer);
 
   @protected
@@ -221,7 +278,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer);
 
   @protected
+  void sse_encode_input_event_dto(InputEventDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_input_event_dto(
+    List<InputEventDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_monitor_dto(
+    List<MonitorDto> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_prim_u_8_strict(
@@ -238,6 +310,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_local_device_dto(
     LocalDeviceDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_monitor_dto(MonitorDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_session_event_dto(
+    SessionEventDto self,
     SseSerializer serializer,
   );
 

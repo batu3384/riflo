@@ -143,4 +143,37 @@ abstract final class S {
   static const waitingForVideo = 'Waiting for video…';
   static const connectionFailed = 'Connection failed';
   static const tryAgain = 'Try again';
+
+  // --- Faz 3 slice B: session chrome / monitor / chat ---
+  static const disconnect = 'Disconnect';
+  static const reconnecting = 'Reconnecting…';
+  static String reconnectAttempt(int attempt) =>
+      'Attempt $attempt/4 · a network change or brief interruption is possible';
+  static const connectionLost = 'Connection lost.';
+  static const monitorAll = 'All';
+  static const monitorScreen = 'Display';
+  static const quality = 'Quality';
+  static const qualitySmooth = 'Smooth';
+  static const qualityBalanced = 'Balanced';
+  static const qualitySharp = 'Sharp';
+  static const qualitySmoothHint = 'Up to 8 Mb/s';
+  static const qualityBalancedHint = 'Up to 20 Mb/s · 60 fps';
+  static const qualitySharpHint = 'Unlimited bitrate · 30 fps';
+  static const chat = 'Chat';
+  static const chatEmptyTitle = 'Chat with the remote side';
+  static const chatEmptyDetail = 'Messages travel end-to-end encrypted.';
+  static const chatMessagePlaceholder = 'Message';
+  static const chatSend = 'Send';
+  static const chatSendFailed = 'Could not send';
+  static const connectionDetails = 'Connection details';
+  static const connection = 'Connection';
+  static const pathLabel = 'Path';
+  static const frameRate = 'Frame rate';
+  static const resolution = 'Resolution';
+  static const networkLatency = 'Network latency';
+  static const audioOn = 'On';
+  static const audio = 'Audio';
+  static const bitrate = 'Bitrate';
+  static const localNetworkPath = 'Local network';
+  static const internetPath = 'Internet';
 }

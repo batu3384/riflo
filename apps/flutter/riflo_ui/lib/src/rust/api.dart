@@ -7,9 +7,9 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `active_host_session_count`, `app_data_dir`, `dbglog`, `emit_host_event`, `ensure_host_accept_loop`, `ensure_spike_state`, `host_accept_loop`, `identity_path`, `pair_peer`, `peer_debug_hex`, `pin_status_text`, `require_state`, `sanitized_device_name`, `session_slot`, `spawn_inbound_host_session`, `spike_runtime`, `spike_state`, `trust_path`
+// These functions are ignored because they are not marked as `pub`: `active_host_session_count`, `app_data_dir`, `chat`, `clipboard_png`, `clipboard_text`, `dbglog`, `dispatcher_slot`, `emit_host_event`, `emit_session_event`, `ensure_host_accept_loop`, `ensure_spike_state`, `host_accept_loop`, `identity_path`, `input_tx_slot`, `monitors`, `pair_peer`, `peer_debug_hex`, `pin_status_text`, `require_session`, `require_state`, `sanitized_device_name`, `session_event_bus`, `session_slot`, `spawn_inbound_host_session`, `spawn_input_drain`, `spike_runtime`, `spike_state`, `to_wire`, `trust_path`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `HostEvent`, `SpikeState`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `from`
 
 /// Spike dilim 1: crypto katmani — sync, tokio gerektirmez.
 Future<String> generatePeerIdHex() =>
@@ -61,6 +61,14 @@ Stream<FrameDto> connectDevice({required String peerHex}) =>
 Future<void> disconnectDevice() =>
     RustLib.instance.api.crateApiDisconnectDevice();
 
+/// Host'tan acil keyframe ister — CONTROL_REQUEST_KEYFRAME control mesaji.
+/// Decoder sikismasi (backpressure) ya da decode hatasi sonrasi recovery icin:
+/// dart tarafi recovery moduna girip ilk keyframe'e kadar frame dusururken
+/// bu cagri host'un keyframe'i hemen uretmesini saglar — periyodik keyframe
+/// interval'i 2sn'ye cikabildiginden recovery latency'sini bu istek belirler.
+Future<void> requestKeyframe() =>
+    RustLib.instance.api.crateApiRequestKeyframe();
+
 /// Aktif oturuma input gonder — koordinatlar host video piksel uzayinda.
 /// action: 0=press, 1=release, 2=move (mouse button icin press/release)
 Future<void> sendMouseInput({
@@ -71,6 +79,43 @@ Future<void> sendMouseInput({
 
 Future<void> sendScrollInput({required int dx, required int dy}) =>
     RustLib.instance.api.crateApiSendScrollInput(dx: dx, dy: dy);
+
+/// Input olaylarini sirali kanala basar — aninda doner, ag backpressure'u
+/// dart'i bloklamaz. Webui'nin 200ms batching bug'inin karsiti: hic bekleme yok;
+/// tek hareket birlestirme drain tarafinda ve YALNIZCA backpressure birikmis
+/// hareketler arasinda yapilir (bayat hareket atmak gecikmeyi AZALTIR).
+Future<void> sendInputEvents({required List<InputEventDto> events}) =>
+    RustLib.instance.api.crateApiSendInputEvents(events: events);
+
+/// Session ici event stream'i — dart tarafi oturum sayfasi acilirken subscribe olur.
+/// Broadcast: baglanmadan once emit edilenler duser (monitor listesi host'ta
+/// tekrarli gonderildigi icin pratik kayip yok).
+Stream<SessionEventDto> watchSessionEvents() =>
+    RustLib.instance.api.crateApiWatchSessionEvents();
+
+/// Ag gecikmesi (RTT) milisaniye — olculemezse/session yoksa -1.
+/// Dispatcher ping altyapisini paylasir (telemetry reporter zaten 150ms'de bir
+/// ping atar); saniyede bir ekstra olcum cagrisi ihmal edilebilir yuk.
+Future<double> sessionMeasureRttMs() =>
+    RustLib.instance.api.crateApiSessionMeasureRttMs();
+
+/// Monitor secimi — monitor_id protokol u8'i; 255 span ("Tumu") YALNIZ macOS
+/// hostlarda anlamli (Windows host span desteklemez — dart tarafi gizler).
+Future<void> sessionSelectMonitor({required int monitorId}) =>
+    RustLib.instance.api.crateApiSessionSelectMonitor(monitorId: monitorId);
+
+/// Kalite profili: 0=Fluent(Akici) 1=Balanced(Dengeli) 2=Sharp(Keskin).
+Future<void> sessionSetQuality({required int profile}) =>
+    RustLib.instance.api.crateApiSessionSetQuality(profile: profile);
+
+/// Sohbet gonder — hata donerse dart tarafi mesaji failed olarak isaretler
+/// (apple client'in try? ile yuttugu hata sinifi; slice B yuzeyler).
+Future<void> sessionSendChat({required String text}) =>
+    RustLib.instance.api.crateApiSessionSendChat(text: text);
+
+/// Metin panosu client -> host. Imaj (PNG) v1 kapsam disi — protokol hazir.
+Future<void> sessionSendClipboardText({required String text}) =>
+    RustLib.instance.api.crateApiSessionSendClipboardText(text: text);
 
 /// Yerel cihaz ve host durumu — ThisDevice ekrani bunu poll/stream ile tazeler.
 Future<LocalDeviceDto> localDeviceInfo() =>
@@ -222,6 +267,55 @@ class HostEventDto {
           name == other.name;
 }
 
+/// Dart'dan gelen tek input olayı. `kind` alanina gore diger alanlar yorumlanir:
+/// - "move":   x/y normalize 0..=65535 (video icerik rect'i icinde, letterbox-aware —
+///             normalizasyon dart tarafinda yapilir; rust yalnizca iletir)
+/// - "button": button 0=sol 1=sag 2=orta 3=X1 4=X2 (protokol sirasi), down basili mi
+/// - "scroll": x=dx y=dy — protokol birimi satirin 1/10'u
+/// - "key":    usage_id HID kullanimi ya da UNICODE_KEY_FLAG|codepoint, down basili mi
+///
+/// Tek duz struct secimi bilincli: olaylar sirasiyla TEK kanaldan akar; ayri
+/// cagri/struct tipleri olsaydi turler arasi siralama kaybolurdu (tik once mi
+/// hareket once mi — apple client'in inputQueue ile cozdugu bug sinifi).
+class InputEventDto {
+  final String kind;
+  final int x;
+  final int y;
+  final int button;
+  final bool down;
+  final int usageId;
+
+  const InputEventDto({
+    required this.kind,
+    required this.x,
+    required this.y,
+    required this.button,
+    required this.down,
+    required this.usageId,
+  });
+
+  @override
+  int get hashCode =>
+      kind.hashCode ^
+      x.hashCode ^
+      y.hashCode ^
+      button.hashCode ^
+      down.hashCode ^
+      usageId.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is InputEventDto &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          x == other.x &&
+          y == other.y &&
+          button == other.button &&
+          down == other.down &&
+          usageId == other.usageId;
+}
+
 /// Yerel cihaz/host durumu — ThisDevice ekraninin tek veri kaynagi.
 class LocalDeviceDto {
   final String peerIdHex;
@@ -266,6 +360,87 @@ class LocalDeviceDto {
           activeSessions == other.activeSessions &&
           pairingStatus == other.pairingStatus &&
           pairingPin == other.pairingPin;
+}
+
+class MonitorDto {
+  final int monitorId;
+  final int width;
+  final int height;
+  final int refreshMhz;
+  final int scaleX100;
+  final int positionX;
+  final int positionY;
+  final bool primary;
+
+  const MonitorDto({
+    required this.monitorId,
+    required this.width,
+    required this.height,
+    required this.refreshMhz,
+    required this.scaleX100,
+    required this.positionX,
+    required this.positionY,
+    required this.primary,
+  });
+
+  @override
+  int get hashCode =>
+      monitorId.hashCode ^
+      width.hashCode ^
+      height.hashCode ^
+      refreshMhz.hashCode ^
+      scaleX100.hashCode ^
+      positionX.hashCode ^
+      positionY.hashCode ^
+      primary.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MonitorDto &&
+          runtimeType == other.runtimeType &&
+          monitorId == other.monitorId &&
+          width == other.width &&
+          height == other.height &&
+          refreshMhz == other.refreshMhz &&
+          scaleX100 == other.scaleX100 &&
+          positionX == other.positionX &&
+          positionY == other.positionY &&
+          primary == other.primary;
+}
+
+/// Host'tan client'a gelen session ici olaylar. `kind`:
+/// - "monitors": monitor listesi (host birden cok kez gonderebilir — dart tarafi
+///   kullanici secimini ezmemekle sorumlu, burasi ham iletir)
+/// - "chat": text alaninda sohbet mesaji
+/// - "clipboard_text": text alaninda uzak pano metni
+/// - "clipboard_png": png alaninda uzak pano goruntusu (v1 dart tarafi metne oncelik verir)
+class SessionEventDto {
+  final String kind;
+  final String text;
+  final List<MonitorDto> monitors;
+  final Uint8List png;
+
+  const SessionEventDto({
+    required this.kind,
+    required this.text,
+    required this.monitors,
+    required this.png,
+  });
+
+  @override
+  int get hashCode =>
+      kind.hashCode ^ text.hashCode ^ monitors.hashCode ^ png.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SessionEventDto &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          text == other.text &&
+          monitors == other.monitors &&
+          png == other.png;
 }
 
 /// Kalici trust kaydi — Settings ve "Bu Mac" listeleri bununla birleşir.

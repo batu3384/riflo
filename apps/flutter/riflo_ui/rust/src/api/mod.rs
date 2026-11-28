@@ -446,6 +446,8 @@ pub async fn connect_device(peer_hex: String, sink: StreamSink<FrameDto>) -> any
         video_tx,
         audio_tx,
     ));
+    // SLICE-B: rtt olcumu icin dispatcher kopyasi slot'a alinir
+    *dispatcher_slot().lock().expect("disp") = Some(Arc::clone(&dispatcher));
 
     let frame_cb: riflo_net::FrameCallback = Box::new(move |meta, bytes| {
         FRAME_COUNT.fetch_add(1, Ordering::Relaxed);
@@ -456,6 +458,22 @@ pub async fn connect_device(peer_hex: String, sink: StreamSink<FrameDto>) -> any
         });
     });
 
+    // SLICE-B: monitor listesi + pano host->client event bus'a baglanir.
+    // cursor callback video slice'inin konusu — dokunulmadi.
+    let clipboard_cb: riflo_net::ClipboardCallback = Box::new(move |message| {
+        match message {
+            riflo_protocol::ClipboardMessage::Text(text) => {
+                emit_session_event(SessionEventDto::clipboard_text(text));
+            }
+            riflo_protocol::ClipboardMessage::ImagePng(png) => {
+                emit_session_event(SessionEventDto::clipboard_png(png));
+            }
+        }
+    });
+    let monitor_cb: riflo_net::MonitorListCallback = Box::new(move |monitors| {
+        emit_session_event(SessionEventDto::monitors(monitors));
+    });
+
     let session = riflo_net::ClientSession::new(
         connection,
         dispatcher,
@@ -464,9 +482,9 @@ pub async fn connect_device(peer_hex: String, sink: StreamSink<FrameDto>) -> any
             audio_rx,
             frame_callback: frame_cb,
             cursor_callback: Box::new(|_| {}),
-            clipboard_callback: Box::new(|_| {}),
+            clipboard_callback: clipboard_cb,
             audio_pcm_callback: Box::new(|_| {}),
-            monitor_list_callback: Box::new(|_| {}),
+            monitor_list_callback: monitor_cb,
         },
         riflo_core::ReassemblerConfig::default(),
     )
@@ -476,7 +494,17 @@ pub async fn connect_device(peer_hex: String, sink: StreamSink<FrameDto>) -> any
     if let Ok(key) = riflo_crypto::DevicePublicKey::from_bytes(session.connection().remote_peer().as_bytes()) {
         let _ = state.trusted.touch(&key);
     }
-    *session_slot().lock().expect("l") = Some(Arc::new(session));
+    let session = Arc::new(session);
+    // SLICE-B: chat host->client; input sirali kanal drain'i bu oturuma baglanir
+    session.set_chat_callback(Box::new(move |text| {
+        emit_session_event(SessionEventDto::chat(text));
+    }));
+    {
+        let (input_tx, input_rx) = tokio::sync::mpsc::unbounded_channel();
+        *input_tx_slot().lock().expect("input-tx") = Some(input_tx);
+        spawn_input_drain(Arc::clone(&session), input_rx);
+    }
+    *session_slot().lock().expect("l") = Some(session);
     Ok("session-ok".to_string())
 }
 
@@ -485,7 +513,23 @@ pub async fn disconnect_device() -> anyhow::Result<()> {
     if let Some(session) = session_slot().lock().expect("l").take() {
         session.shutdown();
     }
+    // SLICE-B: input kanali ve dispatcher slot'u da temizlenir — kapanan oturuma
+    // input gitmemeli; yeni connect'te yenileri kurulur
+    *input_tx_slot().lock().expect("input-tx") = None;
+    *dispatcher_slot().lock().expect("disp") = None;
     Ok(())
+}
+
+/// Host'tan acil keyframe ister — CONTROL_REQUEST_KEYFRAME control mesaji.
+/// Decoder sikismasi (backpressure) ya da decode hatasi sonrasi recovery icin:
+/// dart tarafi recovery moduna girip ilk keyframe'e kadar frame dusururken
+/// bu cagri host'un keyframe'i hemen uretmesini saglar — periyodik keyframe
+/// interval'i 2sn'ye cikabildiginden recovery latency'sini bu istek belirler.
+pub async fn request_keyframe() -> anyhow::Result<()> {
+    let session = session_slot().lock().expect("l").clone()
+        .ok_or_else(|| anyhow::anyhow!("aktif oturum yok"))?;
+    session.request_keyframe().await
+        .map_err(|e| anyhow::anyhow!("request_keyframe: {e}"))
 }
 
 fn session_slot() -> &'static StdMutex<Option<Arc<riflo_net::ClientSession>>> {
@@ -533,6 +577,289 @@ pub async fn send_scroll_input(dx: i32, dy: i32) -> anyhow::Result<()> {
         .send_input(riflo_protocol::InputMessage::Scroll { dx: dx as i16, dy: dy as i16 })
         .await
         .map_err(|e| anyhow::anyhow!("send_input: {e}"))
+}
+
+// ============================================================================
+// FAZ 3 SLICE B — input/chat/monitor/clipboard (SA-flutter-input-chat)
+// Bu blok slice B'ye aittir. Video stream kurulumu (connect_device'in frame
+// callback'i ve MethodChannel zinciri) başka slice'in konusu — çakışmamak için
+// connect_device içindeki slice-B eklemeleri `SLICE-B` işaretiyle ayrılmıştır.
+// ============================================================================
+
+/// Dart'dan gelen tek input olayı. `kind` alanina gore diger alanlar yorumlanir:
+/// - "move":   x/y normalize 0..=65535 (video icerik rect'i icinde, letterbox-aware —
+///             normalizasyon dart tarafinda yapilir; rust yalnizca iletir)
+/// - "button": button 0=sol 1=sag 2=orta 3=X1 4=X2 (protokol sirasi), down basili mi
+/// - "scroll": x=dx y=dy — protokol birimi satirin 1/10'u
+/// - "key":    usage_id HID kullanimi ya da UNICODE_KEY_FLAG|codepoint, down basili mi
+///
+/// Tek duz struct secimi bilincli: olaylar sirasiyla TEK kanaldan akar; ayri
+/// cagri/struct tipleri olsaydi turler arasi siralama kaybolurdu (tik once mi
+/// hareket once mi — apple client'in inputQueue ile cozdugu bug sinifi).
+pub struct InputEventDto {
+    pub kind: String,
+    pub x: i32,
+    pub y: i32,
+    pub button: u32,
+    pub down: bool,
+    pub usage_id: u32,
+}
+
+impl InputEventDto {
+    fn to_wire(&self) -> Option<riflo_protocol::InputMessage> {
+        use riflo_protocol::{InputMessage, KeyAction, MouseButton, MouseMoveMode};
+        let action = if self.down { KeyAction::Down } else { KeyAction::Up };
+        match self.kind.as_str() {
+            "move" => Some(InputMessage::MouseMove {
+                mode: MouseMoveMode::Absolute,
+                x: self.x,
+                y: self.y,
+            }),
+            "button" => {
+                let button = match self.button {
+                    0 => MouseButton::Left,
+                    1 => MouseButton::Right,
+                    2 => MouseButton::Middle,
+                    3 => MouseButton::X1,
+                    4 => MouseButton::X2,
+                    _ => return None,
+                };
+                Some(InputMessage::MouseButton { button, action })
+            }
+            "scroll" => Some(InputMessage::Scroll {
+                dx: self.x.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+                dy: self.y.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+            }),
+            "key" => Some(InputMessage::Key {
+                usage_id: self.usage_id,
+                action,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// Sirali input kanalinin gonderici ucu — connect_device her oturumda yeniler.
+/// Kanal FIFO: dart tarafi zincirleme (chained) gonderimle cagri sirasini korur,
+/// kanal icinde de batch sirasi korunur — uctan uca input ordering garantisi.
+fn input_tx_slot() -> &'static StdMutex<Option<tokio::sync::mpsc::UnboundedSender<riflo_protocol::InputMessage>>> {
+    use std::sync::OnceLock;
+    static TX: OnceLock<StdMutex<Option<tokio::sync::mpsc::UnboundedSender<riflo_protocol::InputMessage>>>> = OnceLock::new();
+    TX.get_or_init(|| StdMutex::new(None))
+}
+
+/// Input olaylarini sirali kanala basar — aninda doner, ag backpressure'u
+/// dart'i bloklamaz. Webui'nin 200ms batching bug'inin karsiti: hic bekleme yok;
+/// tek hareket birlestirme drain tarafinda ve YALNIZCA backpressure birikmis
+/// hareketler arasinda yapilir (bayat hareket atmak gecikmeyi AZALTIR).
+pub fn send_input_events(events: Vec<InputEventDto>) {
+    let tx = input_tx_slot().lock().expect("input-tx").clone();
+    let Some(tx) = tx else { return };
+    for event in events {
+        if let Some(message) = event.to_wire() {
+            // receiver dustuyse (oturum kapandi) sessizce dus — input hatasi
+            // kullaniciya yuzeylenmez, oturum zaten kopmustur
+            let _ = tx.send(message);
+        }
+    }
+}
+
+/// Tek oturumun input drain task'i. Mutlak hareket compaction'i:
+/// kanalda bekleyen yeni bir mutlak hareket varsa eskisi gonderilmez —
+/// apple client MoveMailbox parity'si. Hareket disindaki olaylar sirayla
+/// korunur; hicbir tik/tus/kaydirma compaction'a kurban gitmez.
+fn spawn_input_drain(
+    session: Arc<riflo_net::ClientSession>,
+    mut rx: tokio::sync::mpsc::UnboundedReceiver<riflo_protocol::InputMessage>,
+) {
+    use riflo_protocol::{InputMessage, MouseMoveMode};
+    spike_runtime().spawn(async move {
+        'outer: while let Some(mut msg) = rx.recv().await {
+            loop {
+                let is_move = matches!(msg, InputMessage::MouseMove { mode: MouseMoveMode::Absolute, .. });
+                if is_move {
+                    match rx.try_recv() {
+                        Ok(next @ InputMessage::MouseMove { mode: MouseMoveMode::Absolute, .. }) => {
+                            // daha guncel hareket var — bayat olani dus
+                            msg = next;
+                            continue;
+                        }
+                        Ok(next) => {
+                            if session.send_input(msg).await.is_err() { break 'outer; }
+                            msg = next;
+                            continue;
+                        }
+                        Err(_) => {
+                            if session.send_input(msg).await.is_err() { break 'outer; }
+                            break;
+                        }
+                    }
+                } else {
+                    if session.send_input(msg).await.is_err() { break 'outer; }
+                    break;
+                }
+            }
+        }
+    });
+}
+
+// --- session event broadcast: host -> dart (monitor listesi, chat, pano) ---
+
+#[derive(Clone)]
+pub struct MonitorDto {
+    pub monitor_id: u32,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_mhz: u32,
+    pub scale_x100: u32,
+    pub position_x: i32,
+    pub position_y: i32,
+    pub primary: bool,
+}
+
+impl From<riflo_protocol::MonitorInfo> for MonitorDto {
+    fn from(info: riflo_protocol::MonitorInfo) -> Self {
+        Self {
+            monitor_id: u32::from(info.monitor_id),
+            width: info.width,
+            height: info.height,
+            refresh_mhz: info.refresh_mhz,
+            scale_x100: u32::from(info.scale_x100),
+            position_x: info.position_x,
+            position_y: info.position_y,
+            primary: info.primary,
+        }
+    }
+}
+
+/// Host'tan client'a gelen session ici olaylar. `kind`:
+/// - "monitors": monitor listesi (host birden cok kez gonderebilir — dart tarafi
+///   kullanici secimini ezmemekle sorumlu, burasi ham iletir)
+/// - "chat": text alaninda sohbet mesaji
+/// - "clipboard_text": text alaninda uzak pano metni
+/// - "clipboard_png": png alaninda uzak pano goruntusu (v1 dart tarafi metne oncelik verir)
+#[derive(Clone)]
+pub struct SessionEventDto {
+    pub kind: String,
+    pub text: String,
+    pub monitors: Vec<MonitorDto>,
+    pub png: Vec<u8>,
+}
+
+impl SessionEventDto {
+    fn monitors(list: Vec<riflo_protocol::MonitorInfo>) -> Self {
+        Self {
+            kind: "monitors".to_string(),
+            text: String::new(),
+            monitors: list.into_iter().map(MonitorDto::from).collect(),
+            png: Vec::new(),
+        }
+    }
+    fn chat(text: String) -> Self {
+        Self { kind: "chat".to_string(), text, monitors: Vec::new(), png: Vec::new() }
+    }
+    fn clipboard_text(text: String) -> Self {
+        Self { kind: "clipboard_text".to_string(), text, monitors: Vec::new(), png: Vec::new() }
+    }
+    fn clipboard_png(png: Vec<u8>) -> Self {
+        Self { kind: "clipboard_png".to_string(), text: String::new(), monitors: Vec::new(), png }
+    }
+}
+
+fn session_event_bus() -> &'static tokio::sync::broadcast::Sender<SessionEventDto> {
+    use std::sync::OnceLock;
+    static BUS: OnceLock<tokio::sync::broadcast::Sender<SessionEventDto>> = OnceLock::new();
+    BUS.get_or_init(|| tokio::sync::broadcast::channel(64).0)
+}
+
+fn emit_session_event(event: SessionEventDto) {
+    // alici yoksa hata doner — oturum sayfasi acilmadan gelen eventler dusebilir;
+    // monitor listesi host tarafindan tekrarlandigi icin kayip tolere edilebilir
+    let _ = session_event_bus().send(event);
+}
+
+/// Session ici event stream'i — dart tarafi oturum sayfasi acilirken subscribe olur.
+/// Broadcast: baglanmadan once emit edilenler duser (monitor listesi host'ta
+/// tekrarli gonderildigi icin pratik kayip yok).
+pub fn watch_session_events(sink: StreamSink<SessionEventDto>) {
+    let mut rx = session_event_bus().subscribe();
+    spike_runtime().spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(event) => {
+                    if sink.add(event).is_err() {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
+// --- dispatcher slot: rtt olcumu icin ---
+
+fn dispatcher_slot() -> &'static StdMutex<Option<Arc<riflo_net::DatagramDispatcher>>> {
+    use std::sync::OnceLock;
+    static SLOT: OnceLock<StdMutex<Option<Arc<riflo_net::DatagramDispatcher>>>> = OnceLock::new();
+    SLOT.get_or_init(|| StdMutex::new(None))
+}
+
+/// Ag gecikmesi (RTT) milisaniye — olculemezse/session yoksa -1.
+/// Dispatcher ping altyapisini paylasir (telemetry reporter zaten 150ms'de bir
+/// ping atar); saniyede bir ekstra olcum cagrisi ihmal edilebilir yuk.
+pub async fn session_measure_rtt_ms() -> f64 {
+    let dispatcher = dispatcher_slot().lock().expect("disp").clone();
+    let Some(dispatcher) = dispatcher else { return -1.0 };
+    match dispatcher.measure_rtt(std::time::Duration::from_millis(800)).await {
+        Ok(rtt) => rtt.as_secs_f64() * 1000.0,
+        Err(_) => -1.0,
+    }
+}
+
+// --- control-plane API'leri: monitor secimi, kalite, chat, pano ---
+
+fn require_session() -> anyhow::Result<Arc<riflo_net::ClientSession>> {
+    session_slot().lock().expect("l").clone()
+        .ok_or_else(|| anyhow::anyhow!("aktif oturum yok"))
+}
+
+/// Monitor secimi — monitor_id protokol u8'i; 255 span ("Tumu") YALNIZ macOS
+/// hostlarda anlamli (Windows host span desteklemez — dart tarafi gizler).
+pub async fn session_select_monitor(monitor_id: u32) -> anyhow::Result<()> {
+    let session = require_session()?;
+    let id = u8::try_from(monitor_id).map_err(|_| anyhow::anyhow!("monitor id aralik disi: {monitor_id}"))?;
+    session.select_monitor(id).await
+        .map_err(|e| anyhow::anyhow!("select_monitor: {e}"))
+}
+
+/// Kalite profili: 0=Fluent(Akici) 1=Balanced(Dengeli) 2=Sharp(Keskin).
+pub async fn session_set_quality(profile: u32) -> anyhow::Result<()> {
+    let session = require_session()?;
+    let quality = match profile {
+        0 => riflo_protocol::Quality::Fluent,
+        1 => riflo_protocol::Quality::Balanced,
+        2 => riflo_protocol::Quality::Sharp,
+        other => return Err(anyhow::anyhow!("bilinmeyen kalite profili: {other}")),
+    };
+    session.send_quality_profile(quality).await
+        .map_err(|e| anyhow::anyhow!("quality: {e}"))
+}
+
+/// Sohbet gonder — hata donerse dart tarafi mesaji failed olarak isaretler
+/// (apple client'in try? ile yuttugu hata sinifi; slice B yuzeyler).
+pub async fn session_send_chat(text: String) -> anyhow::Result<()> {
+    let session = require_session()?;
+    session.send_chat(text).await
+        .map_err(|e| anyhow::anyhow!("chat: {e}"))
+}
+
+/// Metin panosu client -> host. Imaj (PNG) v1 kapsam disi — protokol hazir.
+pub async fn session_send_clipboard_text(text: String) -> anyhow::Result<()> {
+    let session = require_session()?;
+    session.send_clipboard(&riflo_protocol::ClipboardMessage::Text(text)).await
+        .map_err(|e| anyhow::anyhow!("clipboard: {e}"))
 }
 
 // --- Faz 2 slice 2: production shell state, trust ve inbound pairing host'u ---

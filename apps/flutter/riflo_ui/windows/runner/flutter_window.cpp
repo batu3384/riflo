@@ -1,8 +1,48 @@
 #include "flutter_window.h"
 
+#include <map>
 #include <optional>
+#include <variant>
+#include <vector>
+
+#include <flutter/standard_method_codec.h>
 
 #include "flutter/generated_plugin_registrant.h"
+
+namespace {
+
+// riflo/video kanal protokolu — macos/Runner/MainFlutterWindow.swift ve dart
+// MethodChannelVideoBridge ile birebir ayni:
+//   init     -> { textureId }
+//   frame    -> kuyruk derinligi (int) — dart backpressure sinyali
+//   stats    -> kumulatif sayac map'i
+//   shutdown -> oturum decoder yikimi, texture kaydi korunur
+
+flutter::EncodableValue StatsToEncodable(
+    const VideoSessionController::Stats& stats) {
+  flutter::EncodableMap map;
+  map[flutter::EncodableValue("decoded")] =
+      flutter::EncodableValue(stats.decoded);
+  map[flutter::EncodableValue("issued")] =
+      flutter::EncodableValue(stats.issued);
+  map[flutter::EncodableValue("configures")] =
+      flutter::EncodableValue(stats.configures);
+  map[flutter::EncodableValue("keyframes")] =
+      flutter::EncodableValue(stats.keyframes);
+  map[flutter::EncodableValue("drops")] = flutter::EncodableValue(stats.drops);
+  map[flutter::EncodableValue("decodeErrors")] =
+      flutter::EncodableValue(stats.decode_errors);
+  map[flutter::EncodableValue("inFlight")] =
+      flutter::EncodableValue(stats.in_flight);
+  map[flutter::EncodableValue("avgLatencyUs")] =
+      flutter::EncodableValue(stats.avg_latency_us);
+  map[flutter::EncodableValue("width")] = flutter::EncodableValue(stats.width);
+  map[flutter::EncodableValue("height")] =
+      flutter::EncodableValue(stats.height);
+  return flutter::EncodableValue(map);
+}
+
+}  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -27,6 +67,106 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
+  // riflo/video kanali — texture registrar'a plugin registrar uzerinden
+  // erisilir (windows embedder'da engine wrapper'i texture_registrar
+  // expose etmez; GetRegistrarForPlugin public API'si kanonik yol).
+  FlutterDesktopPluginRegistrarRef registrar_ref =
+      flutter_controller_->engine()->GetRegistrarForPlugin("riflo_video");
+  video_registrar_ =
+      std::make_unique<flutter::PluginRegistrar>(registrar_ref);
+  video_controller_ =
+      std::make_unique<VideoSessionController>(
+          video_registrar_->texture_registrar());
+
+  video_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          video_registrar_->messenger(), "riflo/video",
+          &flutter::StandardMethodCodec::GetInstance());
+
+  auto* controller = video_controller_.get();
+  video_channel_->SetMethodCallHandler(
+      [controller](const auto& call, auto result) {
+        if (call.method_name() == "init") {
+          flutter::EncodableMap map;
+          map[flutter::EncodableValue("textureId")] =
+              flutter::EncodableValue(
+                  static_cast<int64_t>(controller->EnsureTextureRegistered()));
+          result->Success(flutter::EncodableValue(map));
+          return;
+        }
+        if (call.method_name() == "frame") {
+          if (!call.arguments() ||
+              !std::holds_alternative<flutter::EncodableMap>(
+                  *call.arguments())) {
+            result->Error("bad_args", "frame args eksik");
+            return;
+          }
+          const auto& args =
+              std::get<flutter::EncodableMap>(*call.arguments());
+          const auto data_it = args.find(flutter::EncodableValue("data"));
+          if (data_it == args.end() ||
+              !std::holds_alternative<std::vector<uint8_t>>(data_it->second)) {
+            result->Error("bad_args", "frame data eksik");
+            return;
+          }
+          const auto& bytes =
+              std::get<std::vector<uint8_t>>(data_it->second);
+          bool keyframe = false;
+          bool reconfigure = false;
+          int32_t seq = 0;
+          const auto keyframe_it = args.find(flutter::EncodableValue("keyframe"));
+          if (keyframe_it != args.end() &&
+              std::holds_alternative<bool>(keyframe_it->second)) {
+            keyframe = std::get<bool>(keyframe_it->second);
+          }
+          const auto reconfig_it =
+              args.find(flutter::EncodableValue("reconfigure"));
+          if (reconfig_it != args.end() &&
+              std::holds_alternative<bool>(reconfig_it->second)) {
+            reconfigure = std::get<bool>(reconfig_it->second);
+          }
+          const auto seq_it = args.find(flutter::EncodableValue("seq"));
+          if (seq_it != args.end()) {
+            // dart int -> int32 veya int64 gelebilir
+            if (std::holds_alternative<int32_t>(seq_it->second)) {
+              seq = std::get<int32_t>(seq_it->second);
+            } else if (std::holds_alternative<int64_t>(seq_it->second)) {
+              seq = static_cast<int32_t>(std::get<int64_t>(seq_it->second));
+            }
+          }
+          const int depth = controller->EnqueueFrame(
+              bytes.data(), bytes.size(), keyframe, reconfigure,
+              static_cast<uint32_t>(seq));
+          result->Success(flutter::EncodableValue(depth));
+          return;
+        }
+        if (call.method_name() == "stats") {
+          result->Success(StatsToEncodable(controller->GetStats()));
+          return;
+        }
+        // legacy spike hook uyumlulugu (main.dart autopair)
+        if (call.method_name() == "decodedCount") {
+          result->Success(StatsToEncodable(controller->GetStats()));
+          return;
+        }
+        if (call.method_name() == "videoSize") {
+          const auto stats = controller->GetStats();
+          flutter::EncodableMap map;
+          map[flutter::EncodableValue("width")] =
+              flutter::EncodableValue(stats.width);
+          map[flutter::EncodableValue("height")] =
+              flutter::EncodableValue(stats.height);
+          result->Success(flutter::EncodableValue(map));
+          return;
+        }
+        if (call.method_name() == "shutdown") {
+          controller->ShutdownSession();
+          result->Success();
+          return;
+        }
+        result->NotImplemented();
+      });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });
@@ -40,6 +180,14 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  // Video zinciri engine'den once yikilir — worker thread'in son isi texture
+  // registrar'a dokunabilir; handler temizlenmeden controller oldurulmez.
+  if (video_channel_) {
+    video_channel_->SetMethodCallHandler(nullptr);
+    video_channel_ = nullptr;
+  }
+  video_controller_ = nullptr;
+  video_registrar_ = nullptr;
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }

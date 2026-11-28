@@ -1,0 +1,263 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:riflo_ui/src/app/chat_panel.dart';
+import 'package:riflo_ui/src/app/monitor_picker.dart';
+import 'package:riflo_ui/src/app/riflo_strings.dart';
+import 'package:riflo_ui/src/app/session_chrome.dart';
+import 'package:riflo_ui/src/app/session_controller.dart';
+import 'package:riflo_ui/src/data/session_bridge.dart';
+
+/// Sahte session bridge — event stream'i test kontrolunde.
+class FakeSessionBridge implements RifloSessionBridge {
+  final events = StreamController<SessionEvent>.broadcast();
+  final sentInputs = <List<SessionInputEvent>>[];
+  final monitorSelections = <int>[];
+  final qualities = <int>[];
+  final chats = <String>[];
+  final clipboards = <String>[];
+  double rtt = 12.5;
+
+  @override
+  Stream<SessionEvent> watchEvents() => events.stream;
+
+  @override
+  Future<void> sendInput(List<SessionInputEvent> ev) async =>
+      sentInputs.add(ev);
+
+  @override
+  Future<void> selectMonitor(int monitorId) async =>
+      monitorSelections.add(monitorId);
+
+  @override
+  Future<void> setQuality(int qualityProfile) async =>
+      qualities.add(qualityProfile);
+
+  @override
+  Future<void> sendChat(String text) async => chats.add(text);
+
+  @override
+  Future<void> sendClipboardText(String text) async => clipboards.add(text);
+
+  @override
+  Future<double> measureRttMs() async => rtt;
+}
+
+MonitorInfoData monitor(int id) => MonitorInfoData(
+  monitorId: id,
+  width: 1920,
+  height: 1080,
+  refreshMhz: 60000,
+  scaleX100: 100,
+  positionX: 0,
+  positionY: 0,
+  primary: id == 0,
+);
+
+Widget wrap(Widget child) => MaterialApp(
+  home: Scaffold(
+    body: Stack(fit: StackFit.expand, children: [child]),
+  ),
+);
+
+void main() {
+  group('SessionController entegrasyonu', () {
+    test('event stream dagitimi: monitor listesi/chat/pano', () async {
+      final bridge = FakeSessionBridge();
+      final controller = SessionController(
+        bridge: bridge,
+        hostIsWindows: true,
+        clipboardRead: () async => null,
+        clipboardWrite: (_) async {},
+      );
+      controller.start();
+      await Future<void>.delayed(Duration.zero);
+
+      bridge.events.add(MonitorListEvent([monitor(0), monitor(1)]));
+      bridge.events.add(const ChatReceivedEvent('merhaba'));
+      bridge.events.add(const ClipboardTextEvent('pano'));
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(controller.monitors.monitors.length, 2);
+      expect(controller.monitors.activeMonitorId, 0); // windows default
+      expect(controller.chat.messages.single.text, 'merhaba');
+      expect(controller.chat.unread, 1);
+      controller.dispose();
+    });
+
+    test('setQuality wire a gider ve reconnect restore icin saklanir', () async {
+      final bridge = FakeSessionBridge();
+      final controller = SessionController(
+        bridge: bridge,
+        hostIsWindows: true,
+        clipboardRead: () async => null,
+        clipboardWrite: (_) async {},
+      );
+      controller.setQuality(2);
+      await Future<void>.delayed(Duration.zero);
+      expect(bridge.qualities, [2]);
+      await controller.resendSessionState();
+      expect(bridge.qualities, [2, 2]);
+      controller.dispose();
+    });
+
+    test('resendSessionState kullanici monitor secimini de yeniden gonderir', () async {
+      final bridge = FakeSessionBridge();
+      final controller = SessionController(
+        bridge: bridge,
+        hostIsWindows: true,
+        clipboardRead: () async => null,
+        clipboardWrite: (_) async {},
+      );
+      await controller.monitors.select(1);
+      bridge.monitorSelections.clear();
+      await controller.resendSessionState();
+      expect(bridge.monitorSelections, [1]);
+      controller.dispose();
+    });
+  });
+
+  group('SessionChrome widget', () {
+    testWidgets('chrome render + kalite secimi + monitor picker gorunumu', (
+      tester,
+    ) async {
+      final bridge = FakeSessionBridge();
+      final controller = SessionController(
+        bridge: bridge,
+        hostIsWindows: true,
+        clipboardRead: () async => null,
+        clipboardWrite: (_) async {},
+      );
+      controller.start();
+      bridge.events.add(MonitorListEvent([monitor(0), monitor(1)]));
+      await tester.pumpWidget(
+        wrap(
+          SessionChrome(
+            controller: controller,
+            deviceName: 'Test Mac',
+            onDisconnect: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Test Mac'), findsOneWidget);
+      // kalite segmentleri
+      expect(find.text(S.qualitySmooth), findsOneWidget);
+      expect(find.text(S.qualityBalanced), findsOneWidget);
+      expect(find.text(S.qualitySharp), findsOneWidget);
+      // windows host — picker var ama span YOK
+      expect(find.text(S.qualitySharp), findsOneWidget);
+
+      await tester.tap(find.text(S.qualitySharp));
+      await tester.pump();
+      expect(controller.quality, 2);
+      controller.dispose();
+    });
+
+    testWidgets('windows hostta picker Tumu secenegini GOSTERMEZ', (
+      tester,
+    ) async {
+      final bridge = FakeSessionBridge();
+      final controller = SessionController(
+        bridge: bridge,
+        hostIsWindows: true,
+        clipboardRead: () async => null,
+        clipboardWrite: (_) async {},
+      );
+      controller.start();
+      bridge.events.add(MonitorListEvent([monitor(0), monitor(1)]));
+      await tester.pumpWidget(
+        wrap(
+          SessionChrome(
+            controller: controller,
+            deviceName: 'PC',
+            onDisconnect: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text(S.monitorAll), findsNothing);
+      controller.dispose();
+    });
+
+    testWidgets('sohbet rozeti okunmamis sayisini gosterir', (tester) async {
+      final bridge = FakeSessionBridge();
+      final controller = SessionController(
+        bridge: bridge,
+        hostIsWindows: true,
+        clipboardRead: () async => null,
+        clipboardWrite: (_) async {},
+      );
+      controller.start();
+      controller.chat.receive('mesaj1');
+      controller.chat.receive('mesaj2');
+      await tester.pumpWidget(
+        wrap(
+          SessionChrome(
+            controller: controller,
+            deviceName: 'Mac',
+            onDisconnect: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('2'), findsOneWidget);
+      controller.dispose();
+    });
+  });
+
+  group('ChatPanel widget', () {
+    testWidgets('bos durum placeholder + mesaj gonderme akisi', (tester) async {
+      final sent = <String>[];
+      final chat = ChatController(send: (t) async => sent.add(t));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: ChatPanel(controller: chat)),
+        ),
+      );
+      await tester.pump();
+      expect(find.text(S.chatEmptyTitle), findsOneWidget);
+
+      await tester.enterText(find.byType(TextField), 'selam');
+      await tester.testTextInput.receiveAction(TextInputAction.send);
+      await tester.pump();
+      expect(sent, ['selam']);
+      expect(find.text('selam'), findsWidgets);
+    });
+
+    testWidgets('failed mesajda hata ikonu gorunur', (tester) async {
+      final completer = Completer<void>();
+      final chat = ChatController(send: (_) => completer.future);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: ChatPanel(controller: chat)),
+        ),
+      );
+      await tester.pump();
+      chat.send('test');
+      completer.completeError(StateError('x'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.byIcon(Icons.error_outline_rounded), findsOneWidget);
+    });
+  });
+
+  group('MonitorPicker widget', () {
+    testWidgets('tek monitorde picker gorunmez', (tester) async {
+      final sel = MonitorSelection(isWindowsHost: true, send: (_) async {});
+      sel.applyMonitorList([monitor(0)]);
+      await tester.pumpWidget(wrap(MonitorPicker(selection: sel)));
+      await tester.pump();
+      expect(find.byIcon(Icons.desktop_windows_outlined), findsNothing);
+    });
+  });
+
+  test('formatBitrate insan-okunur', () {
+    expect(formatBitrate(500), '500 bps');
+    expect(formatBitrate(466000), '466 kbps');
+    expect(formatBitrate(12500000), '12.5 Mbps');
+  });
+}
