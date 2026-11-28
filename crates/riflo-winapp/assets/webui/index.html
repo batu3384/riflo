@@ -994,7 +994,7 @@ function render() {
           <div class="card-name">${esc(d.name || 'İsimsiz cihaz')}</div>
           <div class="card-status">${esc(status)}</div>
         </div>
-        <div class="card-play">${GLYPHS.play}</div>
+        ${!d.online && d.mac ? `<div class="card-wake" data-wake="${esc(d.peer_id)}" title="Uyandır (Wake-on-LAN)" style="position:absolute;right:10px;bottom:10px;z-index:5;background:rgba(61,219,133,0.15);border:1px solid rgba(61,219,133,0.4);border-radius:8px;padding:4px 8px;font-size:11px;color:var(--online)">Uyandır</div>` : `<div class="card-play">${GLYPHS.play}</div>`}
       </div>
     </div>`;
   }).join('');
@@ -1027,6 +1027,13 @@ function sendCmd(msg) {
   if (window.ipc && window.ipc.postMessage) window.ipc.postMessage(JSON.stringify(msg));
 }
 document.addEventListener('click', e => {
+  const wake = e.target.closest('[data-wake]');
+  if (wake) {
+    e.stopPropagation();
+    sendCmd({ cmd: 'wake', peer: wake.dataset.wake });
+    wake.textContent = 'Gönderildi…';
+    return;
+  }
   const connect = e.target.closest('[data-connect]');
   if (connect) {
     const pid = connect.dataset.connect;

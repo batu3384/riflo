@@ -16,6 +16,8 @@ struct DeviceJson {
     platform: String,
     online: bool,
     trusted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mac: Option<String>,
 }
 
 #[derive(Default)]
@@ -34,6 +36,7 @@ struct UiState {
 #[derive(Debug)]
 enum Cmd {
     Connect { peer: String },
+    Wake { peer: String },
     Pair { peer: String, pin: String },
     PairStart,
     PairEnd,
@@ -65,6 +68,7 @@ fn parse_cmd(body: &str) -> Option<Cmd> {
     let cmd = v.get("cmd")?.as_str()?;
     match cmd {
         "connect" => Some(Cmd::Connect { peer: v.get("peer")?.as_str()?.to_string() }),
+        "wake" => Some(Cmd::Wake { peer: v.get("peer")?.as_str()?.to_string() }),
         "pair" => Some(Cmd::Pair {
             peer: v.get("peer")?.as_str()?.to_string(),
             pin: v.get("pin")?.as_str()?.to_string(),
@@ -234,6 +238,7 @@ pub fn run() -> ! {
                         platform: String::new(),
                         online: false,
                         trusted: true,
+                        mac: None,
                     });
                     guard.dirty = true;
                 }
@@ -438,6 +443,42 @@ pub fn run() -> ! {
                             }
                         }
                         crate::client::connect_shared(p, uievent_tx.clone());
+                    }
+                }
+                Cmd::Wake { peer } => {
+                    let mac_str = {
+                        let guard = state.lock().unwrap();
+                        guard.devices.get(&peer).and_then(|d| d.mac.clone())
+                    };
+                    match mac_str {
+                        Some(mac_str) => {
+                            uilog(&format!("webui: wake {peer} mac={mac_str}"));
+                            let octets: Vec<u8> = mac_str
+                                .split(':')
+                                .filter_map(|x| u8::from_str_radix(x, 16).ok())
+                                .collect();
+                            if octets.len() == 6 {
+                                let rt = rt_handle.clone();
+                                std::thread::spawn(move || {
+                                    rt.spawn(async move {
+                                        let broadcast = std::net::SocketAddr::new(
+                                            std::net::IpAddr::V4(std::net::Ipv4Addr::BROADCAST),
+                                            riflo_net::WOL_DEFAULT_PORT,
+                                        );
+                                        let result = riflo_net::send_wake_on_lan(&octets, broadcast).await;
+                                        uilog(&format!("webui: wol sonuc {:?}", result.is_ok()));
+                                    });
+                                });
+                                let mut guard = state.lock().unwrap();
+                                guard.notice = Some("Uyandırma paketi gönderildi".to_string());
+                                guard.dirty = true;
+                            }
+                        }
+                        None => {
+                            let mut guard = state.lock().unwrap();
+                            guard.notice = Some("MAC adresi bilinmiyor — cihaz LAN'da hiç görülmedi".to_string());
+                            guard.dirty = true;
+                        }
                     }
                 }
                 Cmd::Pair { peer, pin } => {
@@ -734,6 +775,7 @@ pub fn run() -> ! {
                                     platform: String::new(),
                                     online: false,
                                     trusted: true,
+                                    mac: None,
                                 }).trusted = true;
                                 guard.dirty = true;
                             }
@@ -836,6 +878,7 @@ fn apply_peer_found(state: &Arc<Mutex<UiState>>, peer: &DiscoveredPeer) {
         platform: String::new(),
         online: false,
         trusted: false,
+        mac: None,
     });
     if let Some(name) = &peer.device_name {
         if !name.is_empty() {
@@ -844,6 +887,9 @@ fn apply_peer_found(state: &Arc<Mutex<UiState>>, peer: &DiscoveredPeer) {
     }
     if let Some(platform) = &peer.platform {
         entry.platform = platform.clone();
+    }
+    if let Some(mac) = &peer.mac {
+        entry.mac = Some(mac.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":"));
     }
     // direct addr varsa LAN'da online; trusted kayitlar direct tasimaz
     entry.online = direct || entry.online;
