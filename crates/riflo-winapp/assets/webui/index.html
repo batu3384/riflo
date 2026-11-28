@@ -1682,7 +1682,7 @@ const VideoPlayer = {
                 fetch('https://riflo.localhost/hvcc').then(r => r.status === 200 ? r.arrayBuffer() : null).then(buf => {
                   if (buf && !this._hvcc) {
                     this._hvcc = new Uint8Array(buf);
-                    if (this.decoder) { try { this.decoder.close(); } catch (_) {} this.decoder = null; this.codec = 0; }
+                    if (this.decoder) { try { this.decoder.close(); } catch (_) {} this.decoder = null; this.codec = 0; this._keySeen = false; }
                     jslog('hvcc endpoint yuklendi len=' + buf.byteLength);
                   }
                 }).catch(() => {});
@@ -1698,7 +1698,7 @@ const VideoPlayer = {
                   jslog('hvcc description kuruldu vps=' + vps.length + ' sps=' + sps.length + ' pps=' + pps.length + (this._hvcc ? '' : ' (HATA)'));
                   // decoder descriptionsuz configure edildiyse hvcc ile reconfigure —
                   // aksi halde ilk keyframe'in sonrasi hic decode edilemez
-                  if (this.decoder) { try { this.decoder.close(); } catch (_) {} this.decoder = null; this.codec = 0; }
+                  if (this.decoder) { try { this.decoder.close(); } catch (_) {} this.decoder = null; this.codec = 0; this._keySeen = false; }
                 }
               }
             }

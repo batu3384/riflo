@@ -320,15 +320,30 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
             cursor_callback: Box::new(|_| {}),
             clipboard_callback: clipboard_cb,
             audio_pcm_callback: {
-                let mut render = riflo_host_win::WasapiRender::new().ok().map(SendRender);
+                let render_result = riflo_host_win::WasapiRender::new();
+                if let Err(err) = &render_result {
+                    crate::shared::uilog(&format!("ses: WASAPI render acilmadi: {err}"));
+                }
+                let mut render = render_result.ok().map(SendRender);
                 Box::new(move |pcm: &[i16]| {
+                    static AUDIO_FRAME_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                    let n = AUDIO_FRAME_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    if n == 1 || n % 500 == 0 {
+                        crate::shared::uilog(&format!("ses: pcm frame #{n} ({} ornek)", pcm.len()));
+                    }
                     // mute'da underrun glitch'i yerine sessizlik yazilir
                     if let Some(render) = render.as_mut() {
-                        if AUDIO_MUTED.load(std::sync::atomic::Ordering::Relaxed) {
+                        let result = if AUDIO_MUTED.load(std::sync::atomic::Ordering::Relaxed) {
                             let zeros = vec![0i16; pcm.len()];
-                            let _ = render.0.write_pcm(&zeros);
+                            render.0.write_pcm(&zeros)
                         } else {
-                            let _ = render.0.write_pcm(pcm);
+                            render.0.write_pcm(pcm)
+                        };
+                        if let Err(err) = result {
+                            static ERR_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                            if ERR_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+                                crate::shared::uilog(&format!("ses: write_pcm hatasi: {err}"));
+                            }
                         }
                     }
                 })
