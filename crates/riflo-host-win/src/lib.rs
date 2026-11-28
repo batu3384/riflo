@@ -18,7 +18,9 @@ mod clipboard;
 mod cursor;
 #[cfg(all(windows, feature = "net-session"))]
 mod session;
+mod audio_frame;
 mod error;
+mod timing;
 pub mod wire;
 
 #[cfg(windows)]

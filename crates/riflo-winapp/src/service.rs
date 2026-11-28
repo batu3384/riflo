@@ -10,6 +10,8 @@
 //! Komutlar: `riflo.exe service-install` (admin), `service-remove`, `service-run`
 //! (yalnızca SCM tarafından çağrılır).
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_SERVICE_DOES_NOT_EXIST, HANDLE, WAIT_OBJECT_0,
@@ -200,43 +202,42 @@ pub fn service_remove() -> Result<(), String> {
 
 // --- servis runtime (yalnızca SCM başlatır) ---
 
-static mut STATUS_HANDLE: SERVICE_STATUS_HANDLE = SERVICE_STATUS_HANDLE(std::ptr::null_mut());
-static mut STOP_REQUESTED: bool = false;
+// SCM control handler ayrı thread'de çağrılır; raw pointer'lı static mut paylaşımı
+// data race/UB idi. Handle bit-pattern'i atomik usize olarak taşınır.
+static STATUS_HANDLE: AtomicUsize = AtomicUsize::new(0);
+static STOP_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 fn report_status(state: SERVICE_STATUS_CURRENT_STATE) {
-    unsafe {
-        #[allow(static_mut_refs)]
-        if !STATUS_HANDLE.0.is_null() {
-            let status = SERVICE_STATUS {
-                dwServiceType: SERVICE_WIN32_OWN_PROCESS,
-                dwCurrentState: state,
-                dwControlsAccepted: if state == SERVICE_RUNNING {
-                    SERVICE_ACCEPT_STOP
-                } else {
-                    0
-                },
-                ..Default::default()
-            };
-            SetServiceStatus(STATUS_HANDLE, &status);
-        }
+    let raw_handle = STATUS_HANDLE.load(Ordering::Acquire);
+    if raw_handle == 0 {
+        return;
     }
+    let status = SERVICE_STATUS {
+        dwServiceType: SERVICE_WIN32_OWN_PROCESS,
+        dwCurrentState: state,
+        dwControlsAccepted: if state == SERVICE_RUNNING {
+            SERVICE_ACCEPT_STOP
+        } else {
+            0
+        },
+        ..Default::default()
+    };
+    SetServiceStatus(
+        SERVICE_STATUS_HANDLE(raw_handle as *mut core::ffi::c_void),
+        &status,
+    );
 }
 
 #[allow(non_snake_case)]
 fn SetServiceStatus(handle: SERVICE_STATUS_HANDLE, status: &SERVICE_STATUS) {
     unsafe {
-        windows::Win32::System::Services::SetServiceStatus(handle, status);
+        let _ = windows::Win32::System::Services::SetServiceStatus(handle, status);
     }
 }
 
 unsafe extern "system" fn service_ctrl_handler(ctrl: u32) {
     if ctrl == SERVICE_CONTROL_STOP {
-        unsafe {
-            #[allow(static_mut_refs)]
-            {
-                STOP_REQUESTED = true;
-            }
-        }
+        STOP_REQUESTED.store(true, Ordering::Release);
         report_status(SERVICE_STOP_PENDING);
     }
 }
@@ -248,12 +249,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows::core::PW
             Some(service_ctrl_handler),
         );
         match handle {
-            Ok(h) => {
-                #[allow(static_mut_refs)]
-                {
-                    STATUS_HANDLE = h;
-                }
-            }
+            Ok(h) => STATUS_HANDLE.store(h.0 as usize, Ordering::Release),
             Err(_) => return,
         }
     }
@@ -290,16 +286,13 @@ fn agent_watch_loop() {
     };
     let mut child: Option<HANDLE> = None;
     loop {
+        if STOP_REQUESTED.load(Ordering::Acquire) {
+            // agent'ı öldürme — kullanıcı oturumundaki ui bağımsız yaşasın;
+            // servis yeniden başlayınca adopt edilemez ama yeni agent açılmaz
+            // (agent zaten çalışıyorsa tray tek-instance korur)
+            return;
+        }
         unsafe {
-            #[allow(static_mut_refs)]
-            {
-                if STOP_REQUESTED {
-                    // agent'ı öldürme — kullanıcı oturumundaki ui bağımsız yaşasın;
-                    // servis yeniden başlayınca adopt edilemez ama yeni agent açılmaz
-                    // (agent zaten çalışıyorsa tray tek-instance korur)
-                    return;
-                }
-            }
             if let Some(h) = child {
                 if WaitForSingleObject(h, 0) == WAIT_OBJECT_0 {
                     log_line("agent çıktı — yeniden başlatılacak");
@@ -331,11 +324,8 @@ fn agent_watch_loop() {
         // 5sn'lik turu dilimle — SCM stop isteğine 500ms içinde yanıt verilsin,
         // yoksa servis STOP_PENDING'de takılı kalıyor (10sn'lik shutdown'larda sorun)
         for _ in 0..10 {
-            unsafe {
-                #[allow(static_mut_refs)]
-                if STOP_REQUESTED {
-                    break;
-                }
+            if STOP_REQUESTED.load(Ordering::Acquire) {
+                break;
             }
             std::thread::sleep(std::time::Duration::from_millis(500));
         }

@@ -4158,6 +4158,7 @@ dependencies = [
 name = "riflo-host-win"
 version = "0.1.0"
 dependencies = [
+ "riflo-audio",
  "riflo-input",
  "riflo-net",
  "riflo-protocol",

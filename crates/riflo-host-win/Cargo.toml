@@ -8,6 +8,7 @@ description = "Riflo Windows host media engine: DXGI Desktop Duplication capture
 
 [dependencies]
 thiserror.workspace = true
+riflo-audio = { path = "../riflo-audio" }
 riflo-input = { path = "../riflo-input" }
 # oturum orkestrasyonu net stack gerektirir — ring cross-compile sınırı nedeniyle feature kapılı;
 # Windows cihazda `--features net-session` ile derlenir

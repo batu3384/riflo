@@ -5,9 +5,9 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK, IAudioCaptureClient, IAudioClient,
     IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender,
 };
-use windows::Win32::Media::Audio::{eCapture, EDataFlow};
+use windows::Win32::Media::Audio::{EDataFlow, eCapture};
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, CoCreateInstance, CoInitializeEx, COINIT_MULTITHREADED,
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
 
 use crate::{HostError, Result};
@@ -22,6 +22,7 @@ pub struct WasapiLoopbackCapture {
     channels: u16,
     sample_rate: u32,
     format_tag: u16,
+    aligner: std::sync::Mutex<crate::audio_frame::PcmFrameAligner>,
 }
 
 /// PCM'i varsayılan çıkışa yazar — client tarafı.
@@ -36,7 +37,9 @@ pub(crate) fn com_init() -> Result<()> {
         // zaten initialize edilmişse S_FALSE döner — hata değil
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         if hr.is_err() {
-            return Err(HostError::DeviceCreation(format!("com init failed: {hr:?}")));
+            return Err(HostError::DeviceCreation(format!(
+                "com init failed: {hr:?}"
+            )));
         }
     }
     Ok(())
@@ -53,8 +56,9 @@ fn default_capture_endpoint_client() -> Result<IAudioClient> {
 fn default_endpoint_client(flow: EDataFlow) -> Result<IAudioClient> {
     unsafe {
         com_init()?;
-        let enumerator: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-            .map_err(|err| HostError::DeviceCreation(err.message()))?;
+        let enumerator: IMMDeviceEnumerator =
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                .map_err(|err| HostError::DeviceCreation(err.message()))?;
         let device = enumerator
             .GetDefaultAudioEndpoint(flow, eConsole)
             .map_err(|err| HostError::DeviceCreation(err.message()))?;
@@ -90,6 +94,34 @@ unsafe fn read_mix_format(client: &IAudioClient) -> Result<MixFormat> {
     }
 }
 
+/// WASAPI buffer pointer'ı byte-addressed döner; `*const f32` cast'i hizalama
+/// varsayımıyla UB riski taşır. Little-endian byte'ları alignment gerektirmeden oku.
+fn read_f32_unaligned(bytes: &[u8], sample_index: usize) -> f32 {
+    let start = sample_index.saturating_mul(std::mem::size_of::<f32>());
+    let Some(end) = start.checked_add(std::mem::size_of::<f32>()) else {
+        return 0.0;
+    };
+    bytes
+        .get(start..end)
+        .and_then(|chunk| <[u8; 4]>::try_from(chunk).ok())
+        .map(f32::from_le_bytes)
+        .unwrap_or(0.0)
+}
+
+fn write_f32_unaligned(bytes: &mut [u8], sample_index: usize, sample: f32) {
+    let start = sample_index.saturating_mul(std::mem::size_of::<f32>());
+    let Some(end) = start.checked_add(std::mem::size_of::<f32>()) else {
+        return;
+    };
+    if let Some(chunk) = bytes.get_mut(start..end) {
+        chunk.copy_from_slice(&sample.to_le_bytes());
+    }
+}
+
+fn float_to_i16(sample: f32) -> i16 {
+    (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16
+}
+
 impl WasapiLoopbackCapture {
     pub fn new() -> Result<Self> {
         Self::with_endpoint(default_render_client()?, AUDCLNT_STREAMFLAGS_LOOPBACK)
@@ -98,6 +130,9 @@ impl WasapiLoopbackCapture {
     fn with_endpoint(client: IAudioClient, flags: u32) -> Result<Self> {
         unsafe {
             let mix = read_mix_format(&client)?;
+            if mix.channels == 0 || mix.sample_rate == 0 {
+                return Err(HostError::InvalidConfig("invalid audio mix format"));
+            }
             let format_ptr = client
                 .GetMixFormat()
                 .map_err(|err| HostError::DeviceCreation(err.message()))?;
@@ -124,6 +159,7 @@ impl WasapiLoopbackCapture {
                 channels: mix.channels,
                 sample_rate: mix.sample_rate,
                 format_tag: mix.format_tag,
+                aligner: std::sync::Mutex::new(crate::audio_frame::PcmFrameAligner::new()),
             })
         }
     }
@@ -152,30 +188,38 @@ impl WasapiLoopbackCapture {
                 self.capture
                     .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
                     .map_err(|err| HostError::AcquireFailed(err.message()))?;
-                // mix formatı f32 stereo varsayımı — yaygın Windows varsayılanı
+                // mix formatı f32 varsayımı — yaygın Windows varsayılanı.
+                // Byte-erişim alignment gerektirmez; multichannel mix frame sınırı
+                // korunarak ilk L/R kanallarına indirgenir (mono L'i tekrarlar).
                 if self.format_tag == 3 || self.format_tag == 0xfffe {
-                    // IEEE float veya extensible (genelde float)
-                    let float_count = frames as usize * self.channels as usize;
-                    let floats = std::slice::from_raw_parts(data as *const f32, float_count);
-                    if self.channels == 2 {
-                        pcm.extend(floats.iter().map(|sample| {
-                            (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16
-                        }));
-                    } else {
-                        // stereo olmayan mix — ilk iki kanalı al, yoksa mono tekrarla
-                        for frame in floats.chunks(self.channels as usize) {
-                            let left = frame.first().copied().unwrap_or(0.0);
-                            let right = frame.get(1).copied().unwrap_or(left);
-                            pcm.push((left.clamp(-1.0, 1.0) * i16::MAX as f32) as i16);
-                            pcm.push((right.clamp(-1.0, 1.0) * i16::MAX as f32) as i16);
-                        }
+                    let frame_count = frames as usize;
+                    let channels = self.channels as usize;
+                    let byte_len = frame_count * channels * std::mem::size_of::<f32>();
+                    let bytes = std::slice::from_raw_parts(data, byte_len);
+                    for frame_index in 0..frame_count {
+                        let base = frame_index * channels;
+                        let left = read_f32_unaligned(bytes, base);
+                        let right = if channels > 1 {
+                            read_f32_unaligned(bytes, base + 1)
+                        } else {
+                            left
+                        };
+                        pcm.push(float_to_i16(left));
+                        pcm.push(float_to_i16(right));
                     }
                 }
                 self.capture
                     .ReleaseBuffer(frames)
                     .map_err(|err| HostError::AcquireFailed(err.message()))?;
             }
-            Ok(pcm)
+            // Wire/Opus codec'i yalnızca tam 20ms stereo frame kabul eder. WASAPI
+            // paket boyutu sistem periyoduna bağlıdır; kısmî frame göndermek
+            // AudioSender'ın tüm batch'i reddetmesine yol açıyordu.
+            let mut aligner = self
+                .aligner
+                .lock()
+                .map_err(|_| HostError::AcquireFailed("audio frame aligner poisoned".into()))?;
+            Ok(aligner.push_and_drain_wire_frames(&pcm))
         }
     }
 }
@@ -193,6 +237,9 @@ impl WasapiRender {
         unsafe {
             let client = default_render_client()?;
             let mix = read_mix_format(&client)?;
+            if mix.channels == 0 || mix.sample_rate == 0 {
+                return Err(HostError::InvalidConfig("invalid audio render mix format"));
+            }
             let format_ptr = client
                 .GetMixFormat()
                 .map_err(|err| HostError::DeviceCreation(err.message()))?;
@@ -238,7 +285,10 @@ impl WasapiRender {
             if available == 0 {
                 return Ok(());
             }
-            let pcm_frames = pcm.len() / self.channels as usize;
+            // Input her zaman stereo wire formatıdır; frame sayısı çıkış cihazının
+            // kanal sayısına bölünemez. Eski kod 6-kanal cihazda stereo sample'ları
+            // ardışık tüm kanallara dağıtarak frame hizasını bozuyordu.
+            let pcm_frames = pcm.len() / riflo_audio::CHANNELS;
             let frames_to_write = (pcm_frames as u32).min(available);
             if frames_to_write == 0 {
                 return Ok(());
@@ -247,12 +297,26 @@ impl WasapiRender {
                 .render
                 .GetBuffer(frames_to_write)
                 .map_err(|err| HostError::AcquireFailed(err.message()))?;
-            // i16 → f32 çevrimi (mix formatı float varsayımı)
-            let sample_count = frames_to_write as usize * self.channels as usize;
-            let out = std::slice::from_raw_parts_mut(data as *mut f32, sample_count);
-            for (index, slot) in out.iter_mut().enumerate() {
-                let sample = pcm.get(index).copied().unwrap_or(0);
-                *slot = f32::from(sample) / i16::MAX as f32;
+            // i16 → f32 çevrimi (mix formatı float varsayımı); byte yazımı
+            // alignment gerektirmez. L/R çıkış kanal düzenine frame-frame maplenir.
+            let output_channels = self.channels as usize;
+            let sample_count = frames_to_write as usize * output_channels;
+            let byte_len = sample_count * std::mem::size_of::<f32>();
+            let out = std::slice::from_raw_parts_mut(data, byte_len);
+            for frame_index in 0..frames_to_write as usize {
+                for channel in 0..output_channels {
+                    let sample = crate::audio_frame::stereo_channel_sample(
+                        pcm,
+                        frame_index,
+                        channel,
+                        output_channels,
+                    );
+                    write_f32_unaligned(
+                        out,
+                        frame_index * output_channels + channel,
+                        f32::from(sample) / i16::MAX as f32,
+                    );
+                }
             }
             self.render
                 .ReleaseBuffer(frames_to_write, 0)
