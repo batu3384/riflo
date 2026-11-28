@@ -17,10 +17,14 @@ tek kare saniliyordu, bitstream corruption decoder kilitlenmesinin kokuydu);
 macOS encoder MaxKeyFrameIntervalDuration=2sn (oncesi periyodik keyframe HIC
 yoktu — wire'da sifir keyframe'in sebebi).
 
-BILINEN DERIN SORUN: decode output ~3fps — wire'da seq'ler saglikli ardisk
-akiyor (gap yok, queue=0, decoder configured) ama frame output az. Siradaki
-teshis: annexb conversion dogrulugu, WebCodecs delta drop davranisi. Kalici
-cozum strateji raporundaki F4: polling yerine push-based binary pipe.
+VIDEO PIPELINE TESHIS DURUMU (de6a637 sonrasi): wire dogrulandi — NAL format
+dogru (annexb start code + HEVC TRAIL_R), ring 48 frame ardisk ve keyframe'ler
+MEVCUT (eviction hipotezi curutuldu), gap yok, decoder configured+queue=0.
+Yani client-side pipeline artik saglikli gorunuyor. Decode output'un dusuk
+olcusunun (~3fps) muhtemel koku HOST tarafi: harness encoder pacing'i
+(zombi harness %889 CPU gozlemlenmisti — software encode isareti). VideoToolbox
+hardware encode kullaniyor mu, frame uretim hizi kac fps — siradaki investigasyon
+harness/host tarafinda. Kalici mimari cozum yine F4: push-based binary pipe.
 
 ## webui oturum notlari (2026-11-28 gecesi, commit 8b086b3 sonrasi) — EN GUNCEL
 
