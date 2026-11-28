@@ -347,6 +347,23 @@ in git history; deliberately not implemented without PC access.
 - Windows PC %125 DPI scaling kullanıyor — egui logical≠physical piksel.
 - allocate_exact_size, ui.set_max_width cap'ini AŞABİLİR; sağ marj için available_width'ten aritmetik düş.
 
+## Dosya transferi e2e KANITLI (2026-11-28)
+
+Windows webui <-> macOS harness her iki yon byte-exact dogrulandi:
+- **Pull (host->client)**: files panel -> Indir -> request_pull -> host file_accept_loop
+  send_file -> PC Downloads'a byte-exact (PULL-KANIT-1795827654)
+- **Push (client->host)**: file_drop/send_file -> harness offer handler accept ->
+  /tmp/riflo-recv/'e byte-exact (RIFLOPUSH-UNIQUE-99887766)
+- **Directory listing**: files_list -> build_listing — PC, Mac'in /Users/batuhanyuksel
+  dizinini 81 satirla browse etti (subdir navigasyonu + pull butonlari calisiyor)
+- Test: scripts/windows-e2e/cdp-files.js. AGENTS.md'deki "files hala stub" notu
+  stale'idi — zincir zaten tam implementeymis, eksik olan e2e dogrulamaydi.
+- **Harness identity bug fix**: advertiseOnlyMain MEMORY store kullaniyordu — her
+  restart yeni peer id, PC'de zombi trusted kayitlari birikiyordu (4 adet). Simdi
+  RIFLO_IDENTITY_FILE=/tmp/riflo-e2e-adv-identity kalici. TUZAK: /tmp/riflo-test-peer
+  peer-id OUTPUT dosyasidir, identity store degil — ayni path kullanmak kimligi eziyor.
+- cdp-pair.js cross-platform path (TMPDIR/TEMP fallback) + zombi temizleme calisiyor.
+
 ## UI parity durumu + iterate harness (2026-11-28, devam)
 
 - **UI parity büyük ölçüde sağlanmış**: webui library/Bu PC/Ayarlar/session view hepsi

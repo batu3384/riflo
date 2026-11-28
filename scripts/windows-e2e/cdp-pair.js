@@ -5,8 +5,10 @@
 const fs = require('fs');
 
 async function main() {
-  const pin = fs.readFileSync('/tmp/riflo-test-pin', 'utf8').trim();
-  const peerId = fs.readFileSync('/tmp/riflo-test-peer', 'utf8').trim();
+  const tmp = process.env.TMPDIR || process.env.TEMP || '/tmp';
+  const path = require('path');
+  const pin = fs.readFileSync(path.join(tmp, 'riflo-test-pin'), 'utf8').trim();
+  const peerId = fs.readFileSync(path.join(tmp, 'riflo-test-peer'), 'utf8').trim();
   const targets = await (await fetch('http://127.0.0.1:9222/json')).json();
   const page = targets.find(t => t.type === 'page' && t.url.includes('riflo'));
   if (!page) { console.log('FAIL: webview yok'); process.exit(1); }

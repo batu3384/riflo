@@ -314,6 +314,14 @@ func connectMain() {
 
 func advertiseOnlyMain() {
     setenv("RIFLO_IDENTITY_ACCOUNT", "e2e-adv-host", 1)
+    // dosya-tabanli kalici kimlik: MEMORY store restart'ta sifirlandigi icin her
+    // harness restart'i yeni peer id uretiyor, PC tarafinda trusted kayitlari
+    // birikiyor ve hicbiri online olmuyordu. RIFLO_IDENTITY_FILE kontrolu MEMORY'den
+    // once gelir — disaridan override edilebilir. /tmp/riflo-test-peer peer-id
+    // OUTPUT dosyasi, kimlik store degil — ayni path kullanmak kimligi eziyordu.
+    if getenv("RIFLO_IDENTITY_FILE") == nil {
+        setenv("RIFLO_IDENTITY_FILE", "/tmp/riflo-e2e-adv-identity", 0)
+    }
     setenv("RIFLO_IDENTITY_MEMORY", "1", 1)
     do {
         let host = try RifloHostHandle()
