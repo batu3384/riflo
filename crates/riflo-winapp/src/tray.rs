@@ -103,7 +103,7 @@ pub fn run(state: Arc<HostState>, device_name: String) -> ! {
         // menü olaylarını işle — channel non-blocking; mesaj pompasıyla dönüşümlü
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             if event.id == show_window_id {
-                crate::app::SHOW_WINDOW.store(true, Ordering::Relaxed);
+                crate::shared::SHOW_WINDOW.store(true, Ordering::Relaxed);
                 continue;
             }
             if event.id == pin_id {

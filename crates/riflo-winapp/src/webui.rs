@@ -2,7 +2,7 @@
 //! macOS SwiftUI arayüzünün birebir HTML/CSS/JS replikası assets/webui/ altında.
 //! IPC: JS `window.ipc.postMessage` → Rust handler; Rust `evaluate_script` ile push.
 
-use crate::app::uilog;
+use crate::shared::uilog;
 use riflo_crypto::TrustedPeers;
 use riflo_net::{DiscoveredPeer, PeerId};
 use std::collections::HashMap;
@@ -38,6 +38,7 @@ enum Cmd {
     PairStart,
     PairEnd,
     Disconnect,
+    RequestKeyframe,
     AudioMute { muted: bool },
     MicToggle,
     Forget { peer: String },
@@ -71,6 +72,7 @@ fn parse_cmd(body: &str) -> Option<Cmd> {
         "pair_start" => Some(Cmd::PairStart),
         "pair_end" => Some(Cmd::PairEnd),
         "disconnect" => Some(Cmd::Disconnect),
+        "keyframe" => Some(Cmd::RequestKeyframe),
         "mic_toggle" => Some(Cmd::MicToggle),
         "audio_mute" => Some(Cmd::AudioMute {
             muted: v.get("muted")?.as_bool()?,
@@ -212,7 +214,7 @@ pub fn run() -> ! {
     let state = Arc::new(Mutex::new(UiState::default()));
     let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<Cmd>();
     // egui UiEvent kanalı — connect_shared buna yazar
-    let (uievent_tx, uievent_rx) = std::sync::mpsc::channel::<crate::app::UiEvent>();
+    let (uievent_tx, uievent_rx) = std::sync::mpsc::channel::<crate::shared::UiEvent>();
 
     // trusted kayıtları state'e önceden yükle
     {
@@ -408,6 +410,12 @@ pub fn run() -> ! {
             _ => {}
         }
 
+        // tray "goster" istegi — egui doneminden kalan zincir webui'ye tasindi
+        if crate::shared::SHOW_WINDOW.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            window.set_minimized(false);
+            window.set_focus();
+        }
+
         // IPC komutlarini isle
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
@@ -437,7 +445,7 @@ pub fn run() -> ! {
                     let tx = uievent_tx.clone();
                     std::thread::spawn(move || {
                         let result = crate::client::pair_and_save(Some(&peer), &pin);
-                        let _ = tx.send(crate::app::UiEvent::PairResult(result));
+                        let _ = tx.send(crate::shared::UiEvent::PairResult(result));
                     });
                 }
                 Cmd::PairStart => {
@@ -465,6 +473,15 @@ pub fn run() -> ! {
                     let mut guard = state.lock().unwrap();
                     guard.session_state = Some(serde_json::json!({"state": "closed"}));
                     guard.dirty = true;
+                }
+                Cmd::RequestKeyframe => {
+                    if let Some(session) = &active_session {
+                        let session = Arc::clone(session);
+                        rt_handle.spawn(async move {
+                            let _ = session.request_keyframe().await;
+                        });
+                        uilog("webui: keyframe istendi");
+                    }
                 }
                 Cmd::AudioMute { muted } => {
                     crate::client::AUDIO_MUTED.store(muted, std::sync::atomic::Ordering::Relaxed);
@@ -546,10 +563,10 @@ pub fn run() -> ! {
                         rt_handle.spawn(async move {
                             match riflo_net::request_directory(&conn, &path).await {
                                 Ok((path, entries)) => {
-                                    let _ = tx.send(crate::app::UiEvent::DirListing { peer, path, entries });
+                                    let _ = tx.send(crate::shared::UiEvent::DirListing { peer, path, entries });
                                 }
                                 Err(err) => {
-                                    let _ = tx.send(crate::app::UiEvent::DirError { peer, error: err.to_string() });
+                                    let _ = tx.send(crate::shared::UiEvent::DirError { peer, error: err.to_string() });
                                 }
                             }
                         });
@@ -652,13 +669,13 @@ pub fn run() -> ! {
         // egui UiEvent'lerini isle (connect_shared sonuclari)
         while let Ok(ev) = uievent_rx.try_recv() {
             match ev {
-                crate::app::UiEvent::SessionStarted { peer, session, frame_slot: _, input_tx } => {
+                crate::shared::UiEvent::SessionStarted { peer, session, frame_slot: _, input_tx } => {
                     uilog(&format!("webui: session started {peer}"));
                     let count = crate::client::monitor_count_for(&session);
                     let tx = uievent_tx.clone();
                     let peer_cb = peer.clone();
                     session.set_chat_callback(Box::new(move |text| {
-                        let _ = tx.send(crate::app::UiEvent::ChatMessage { peer: peer_cb.clone(), text });
+                        let _ = tx.send(crate::shared::UiEvent::ChatMessage { peer: peer_cb.clone(), text });
                     }));
                     active_input_tx = Some(input_tx);
                     active_peer = Some(peer);
@@ -686,19 +703,19 @@ pub fn run() -> ! {
                     guard.session_state = Some(serde_json::json!({"state": "connected", "monitors": count}));
                     guard.dirty = true;
                 }
-                crate::app::UiEvent::ChatMessage { peer: _, text } => {
+                crate::shared::UiEvent::ChatMessage { peer: _, text } => {
                     uilog(&format!("webui: chat geldi: {}", &text[..text.len().min(40)]));
                     let mut guard = state.lock().unwrap();
                     guard.chat_pending.push((false, text));
                     guard.dirty = true;
                 }
-                crate::app::UiEvent::SessionFailed { peer, error } => {
+                crate::shared::UiEvent::SessionFailed { peer, error } => {
                     uilog(&format!("webui: session failed {peer}: {error}"));
                     let mut guard = state.lock().unwrap();
                     guard.session_state = Some(serde_json::json!({"state": "failed", "message": error}));
                     guard.dirty = true;
                 }
-                crate::app::UiEvent::PairResult(Ok(())) => {
+                crate::shared::UiEvent::PairResult(Ok(())) => {
                     uilog("webui: pair ok");
                     state.lock().unwrap().session_state = Some(serde_json::json!({"state": "paired"}));
                     state.lock().unwrap().dirty = true;
@@ -723,10 +740,10 @@ pub fn run() -> ! {
                         }
                     });
                 }
-                crate::app::UiEvent::PairResult(Err(e)) => {
+                crate::shared::UiEvent::PairResult(Err(e)) => {
                     uilog(&format!("webui: pair hata {e}"));
                 }
-                crate::app::UiEvent::DirListing { path, entries, .. } => {
+                crate::shared::UiEvent::DirListing { path, entries, .. } => {
                     let mut guard = state.lock().unwrap();
                     let items: Vec<serde_json::Value> = entries.iter().map(|e| serde_json::json!({
                         "name": e.name, "dir": e.is_dir, "size": e.size,
@@ -734,14 +751,14 @@ pub fn run() -> ! {
                     guard.files_state = Some(serde_json::json!({"path": path, "entries": items}));
                     guard.dirty = true;
                 }
-                crate::app::UiEvent::DirError { error, .. } => {
+                crate::shared::UiEvent::DirError { error, .. } => {
                     uilog(&format!("webui: dir hata {error}"));
                     let mut guard = state.lock().unwrap();
                     guard.files_state = Some(serde_json::json!({"error": error}));
                     guard.dirty = true;
                 }
-                crate::app::UiEvent::PeerFound(peer) => apply_peer_found(&state, &peer),
-                crate::app::UiEvent::PeerLost(name) => {
+                crate::shared::UiEvent::PeerFound(peer) => apply_peer_found(&state, &peer),
+                crate::shared::UiEvent::PeerLost(name) => {
                     let mut guard = state.lock().unwrap();
                     if let Some(d) = guard.devices.get_mut(&name) {
                         d.online = false;

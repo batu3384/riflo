@@ -234,7 +234,7 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
                         .and_then(|c| MftDecoder::with_codec_sized(c, 640, 480).ok())
                         .map(SendDecoder);
                     if decoder.is_some() {
-                        crate::app::uilog(&format!("video: decoder olustu wire={wire} (dedicated thread)"));
+                        crate::shared::uilog(&format!("video: decoder olustu wire={wire} (dedicated thread)"));
                     }
                     active_wire_codec = wire;
                 }
@@ -258,7 +258,7 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
                     Err(err) => {
                         static DEC_ERR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                         if DEC_ERR.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
-                            crate::app::uilog(&format!("video: decode hatasi: {err}"));
+                            crate::shared::uilog(&format!("video: decode hatasi: {err}"));
                         }
                     }
                 }
@@ -441,7 +441,7 @@ fn run_window(channels: ClientChannels) {
             std::thread::sleep(std::time::Duration::from_secs(2));
             if session.connection().is_closed() {
                 let reason = session.connection().close_reason_text();
-                crate::app::uilog(&format!("video: baglanti kapandi, pencere kapatiliyor — {reason}"));
+                crate::shared::uilog(&format!("video: baglanti kapandi, pencere kapatiliyor — {reason}"));
                 unsafe {
                     use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
                     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -451,7 +451,7 @@ fn run_window(channels: ClientChannels) {
             }
         }
     });
-    crate::app::uilog("video: run_window basladi");
+    crate::shared::uilog("video: run_window basladi");
     unsafe {
         let class_name = w!("RifloClientWindow");
         let wc = WNDCLASSW {
@@ -461,7 +461,7 @@ fn run_window(channels: ClientChannels) {
             ..Default::default()
         };
         let atom = RegisterClassW(&wc);
-        crate::app::uilog(&format!("video: RegisterClassW atom={atom}"));
+        crate::shared::uilog(&format!("video: RegisterClassW atom={atom}"));
 
         let state = Box::new(WindowState {
             _endpoint: channels.endpoint,
@@ -496,12 +496,12 @@ fn run_window(channels: ClientChannels) {
             Ok(hwnd) if !hwnd.0.is_null() => hwnd,
             _ => {
                 let err = windows::Win32::Foundation::GetLastError();
-                crate::app::uilog(&format!("video: CreateWindowExW BASARISIZ err={err:?}"));
+                crate::shared::uilog(&format!("video: CreateWindowExW BASARISIZ err={err:?}"));
                 let _ = Box::from_raw(state_ptr);
                 return;
             }
         };
-        crate::app::uilog(&format!("video: pencere yaratildi hwnd={:?}", hwnd.0));
+        crate::shared::uilog(&format!("video: pencere yaratildi hwnd={:?}", hwnd.0));
         let _ = hwnd_tx.send(hwnd.0 as usize);
 
         let mut msg = MSG::default();
@@ -575,7 +575,7 @@ unsafe extern "system" fn wndproc(
                 static MSG_PROBE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                 let pn = MSG_PROBE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if pn < 4 {
-                    crate::app::uilog(&format!("video: wndproc paint/timer #{pn}"));
+                    crate::shared::uilog(&format!("video: wndproc paint/timer #{pn}"));
                 }
                 // bekleyen en yeni kareyi çiz — timer yoksa paint'te de dene
                 let mut latest = None;
@@ -586,7 +586,7 @@ unsafe extern "system" fn wndproc(
                     static FRAME_LOG_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                     let n = FRAME_LOG_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     if n < 3 {
-                        crate::app::uilog(&format!("video: frame alindi #{n}"));
+                        crate::shared::uilog(&format!("video: frame alindi #{n}"));
                     }
                 }
                 if let Some(frame) = latest {
@@ -595,13 +595,13 @@ unsafe extern "system" fn wndproc(
                     if guard.is_none() {
                         match D3D11Renderer::new(hwnd, frame.width, frame.height) {
                             Ok(renderer) => {
-                                crate::app::uilog(&format!("video: renderer olustu {}x{}", frame.width, frame.height));
+                                crate::shared::uilog(&format!("video: renderer olustu {}x{}", frame.width, frame.height));
                                 guard.replace(renderer);
                             }
                             Err(err) => {
                                 static RERR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                                 if RERR.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 2 {
-                                    crate::app::uilog(&format!("video: renderer HATA: {err}"));
+                                    crate::shared::uilog(&format!("video: renderer HATA: {err}"));
                                 }
                             }
                         }
@@ -610,12 +610,12 @@ unsafe extern "system" fn wndproc(
                         if let Err(err) = renderer.render_nv12(&frame.nv12, frame.width, frame.height) {
                             static PERR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                             if PERR.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 2 {
-                                crate::app::uilog(&format!("video: render_nv12 HATA: {err}"));
+                                crate::shared::uilog(&format!("video: render_nv12 HATA: {err}"));
                             }
                         } else {
                             static POK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                             if POK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 2 {
-                                crate::app::uilog("video: render_nv12 OK — kare sunuldu");
+                                crate::shared::uilog("video: render_nv12 OK — kare sunuldu");
                             }
                         }
                     }
@@ -834,13 +834,13 @@ pub fn push_command(local: &str, dir: Option<&str>, peer_text: Option<&str>) -> 
 /// ki kalite/monitör/sohbet ana pencereden yönetilebilsin.
 /// egui-paylaşımlı bağlantı — video frame'leri native pencere yerine egui içinde
 /// render edilir (macOS oturum mimarisi: video + overlay kontroller tek yüzeyde).
-pub fn connect_shared(peer: PeerId, tx: std_mpsc::Sender<crate::app::UiEvent>) {
+pub fn connect_shared(peer: PeerId, tx: std_mpsc::Sender<crate::shared::UiEvent>) {
     let peer_str = peer.to_string();
     std::thread::spawn(move || {
         let runtime = match tokio::runtime::Runtime::new() {
             Ok(rt) => rt,
             Err(err) => {
-                let _ = tx.send(crate::app::UiEvent::SessionFailed {
+                let _ = tx.send(crate::shared::UiEvent::SessionFailed {
                     peer: peer_str,
                     error: err.to_string(),
                 });
@@ -849,9 +849,9 @@ pub fn connect_shared(peer: PeerId, tx: std_mpsc::Sender<crate::app::UiEvent>) {
         };
         match runtime.block_on(setup(Some(peer))) {
             Ok(channels) => {
-                crate::app::uilog("video: setup tamam — egui paylasimli mod");
+                crate::shared::uilog("video: setup tamam — egui paylasimli mod");
                 let session = Arc::clone(&channels.session);
-                let frame_slot = crate::video_gl::new_shared_frame();
+                let frame_slot = crate::frameslot::new_shared_frame();
                 let input_tx = channels.input_tx.clone();
                 // frame forwarder: decode thread'in çıkışını egui paylaşım slotuna taşı
                 {
@@ -862,7 +862,7 @@ pub fn connect_shared(peer: PeerId, tx: std_mpsc::Sender<crate::app::UiEvent>) {
                         while let Ok(frame) = rx.recv() {
                             seq += 1;
                             if let Ok(mut guard) = slot.lock() {
-                                *guard = Some(crate::video_gl::SharedFrame {
+                                *guard = Some(crate::frameslot::SharedFrame {
                                     nv12: frame.nv12,
                                     width: frame.width,
                                     height: frame.height,
@@ -908,7 +908,7 @@ pub fn connect_shared(peer: PeerId, tx: std_mpsc::Sender<crate::app::UiEvent>) {
                         }
                     });
                 }
-                let _ = tx.send(crate::app::UiEvent::SessionStarted {
+                let _ = tx.send(crate::shared::UiEvent::SessionStarted {
                     peer: peer_str,
                     session,
                     frame_slot,
@@ -920,8 +920,8 @@ pub fn connect_shared(peer: PeerId, tx: std_mpsc::Sender<crate::app::UiEvent>) {
                 std::mem::forget(channels.endpoint);
             }
             Err(err) => {
-                crate::app::uilog(&format!("video: setup HATA: {err}"));
-                let _ = tx.send(crate::app::UiEvent::SessionFailed {
+                crate::shared::uilog(&format!("video: setup HATA: {err}"));
+                let _ = tx.send(crate::shared::UiEvent::SessionFailed {
                     peer: peer_str,
                     error: err,
                 });

@@ -1356,6 +1356,16 @@ const VideoPlayer = {
     this.poll();
   },
 
+  onDecoderError() {
+    // decoder fatal hataya dustu — keyframe'siz kaldiysa host'tan iste
+    const now = Date.now();
+    if (this.running && (!this._lastKfReq || now - this._lastKfReq > 1500)) {
+      this._lastKfReq = now;
+      jslog('decoder hata — keyframe istendi');
+      sendCmd({ cmd: 'keyframe' });
+    }
+  },
+
   stop() {
     this.running = false;
     if (this.decoder && this.decoder.state !== 'closed') {
@@ -1402,7 +1412,10 @@ const VideoPlayer = {
           jslog('video ilk kare render edildi ' + dw + 'x' + dh);
         }
       },
-      error: e => console.error('decoder', e && e.message ? e.message : e),
+      error: e => {
+        console.error('decoder', e && e.message ? e.message : e);
+        VideoPlayer.onDecoderError();
+      },
     });
     this.decoder.configure({
       codec: codecStr,
@@ -1426,6 +1439,16 @@ const VideoPlayer = {
             const view = new DataView(buf.buffer);
             const seq = Number(view.getBigUint64(2, true));
             const payload = buf.subarray(10);
+            // seq gap = delta zinciri koptu — decoder kilitlenir; host'tan keyframe iste
+            // (macos RemoteSession.requestKeyframeThrottled ile ayni pattern)
+            if (this.lastSeq && seq > this.lastSeq + 1) {
+              const now = Date.now();
+              if (!this._lastKfReq || now - this._lastKfReq > 1500) {
+                this._lastKfReq = now;
+                jslog('video seq gap ' + this.lastSeq + '->' + seq + ' — keyframe istendi');
+                sendCmd({ cmd: 'keyframe' });
+              }
+            }
             this.lastSeq = seq;
             this.bytes += payload.length;
             if (!this._keySeen && !keyframe) continue; // decoder ancak keyframe ile acilir

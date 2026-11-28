@@ -5,9 +5,8 @@
 //! `riflo.exe pair <peer-id> <pin>` — uzak cihazla eşleş.
 //! `riflo.exe connect <peer-id>` — uzak cihazı kontrol et (client).
 
-#[cfg(windows)]
-mod app;
-mod video_gl;
+mod frameslot;
+mod shared;
 mod webui;
 #[cfg(windows)]
 mod autostart;
@@ -74,13 +73,6 @@ fn main() {
             }
         }
         Some("--tray") => host::run(),
-        Some("--egui") => {
-            // eski egui arayuzu — fallback olarak korunuyor
-            if !instance_guard::claim_and_focus_existing() {
-                return;
-            }
-            app::run()
-        }
         _ => {
             // tek instance — ikinci kez açılırsa mevcut pencere öne gelir
             if !instance_guard::claim_and_focus_existing() {
