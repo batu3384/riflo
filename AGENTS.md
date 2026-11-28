@@ -1,22 +1,27 @@
 # Riflo — Agent Bilgi Tabanı
 
-## GUNCEL DURUM (2026-11-28, commit 915606b sonrasi) — once bunu oku
+## GUNCEL DURUM (2026-11-28, commit e39e239 sonrasi) — once bunu oku
 
-Uc platform feature parity TAMAMLANDI ve e2e kanitli (Windows client tam matris:
-video 60fps HEVC, ses, input, chat, dosya, pano, cursor, trust self-heal, churn).
-Windows regression-fix serisi push'lu: trust persistence dosya fallback'i +
-discovery blocking fix + self-filter + sayim parity. Smoke 6/6 PASS.
-XCUITest iOS PASSED. Asagidaki eski bolumlerin cogu TARIHI — "Açık büyük işler"
-listesi stale; guncel acik isler:
+Uc platform feature parity TAMAMLANDI ve e2e kanitli. Windows client tam matris
+(video 60fps HEVC, ses, input, chat, dosya, pano, cursor, mic, trust self-heal,
+churn); Windows host matrisi de tamam (Mac/iOS client'tan: video decode, input,
+pano, ses playback, chat cift yon, mic playback). XCUITest iOS PASSED, smoke 6/6.
+Son kapanan buyuk gap'ler: windows host wire format (annexb->avcc, decoded=0
+bug'i), host chat drawer (MessageBox yerine), host uzak mic playback (dispatcher
+hic yoktu — datagramlar dusuyordu). Asagidaki eski bolumlerin cogu TARIHI —
+"Açık büyük işler" listesi stale; guncel acik isler:
 
-1. UI parity fine-pass: yapisal parity tamam (pill kartlar, sayim semantigi,
-   sidebar) — pixel polish + filtre chipleri karari (Windows'a ozgu, macOS'ta yok)
-2. Windows host chat UX: gelen mesaj MessageBox, cevap verme yok (macOS host
-   paneliyle parity gap'i)
-3. Cursor shape/bitmap fidelity — v1 yalniz pozisyon; protokol hazir
+1. UI parity fine-pass: yapisal parity tamam — pixel polish + filtre chipleri
+   karari (Windows'a ozgu, macOS'ta yok; kullanici karari)
+2. Cursor shape/bitmap fidelity — v1 yalniz pozisyon; protokol hazir
+3. h264 modu dogrulamasi — windows host path'te hic test edilmedi (hevc hep testli)
 4. Windows servisi (kilit ekrani/UAC) — buyuk faz, tasarim asagida
 5. Kullanici kararlari bekliyor: Flutter pivot, kod imzalama, production Mac pair
 6. 4:4:4 chroma keskin metin — yazilim encoder gerektirir (Jump Desktop parity)
+
+mic parity notu: client mic capture (winapp) + host playback her iki platformda
+e2e kanitli — harness 440Hz sine -> pc "uzak mic akisi basladi"; pc mic ->
+harness "clientaudio peak>0". iOS/macOS client mic butonu uzun suredir var.
 
 Bilinen Windows PC test ortami tuzaklari (hepsi dogrulanmis):
 - keyring bu ortamda fail edebiliyor — identity+trust dosya fallback'ine duser,
