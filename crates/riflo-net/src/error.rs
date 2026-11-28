@@ -49,6 +49,12 @@ pub enum NetError {
     DispatcherPoisoned,
     #[error("operation timed out")]
     Timeout,
+    #[error("host rejected session: untrusted")]
+    HostRejectedUntrusted,
+    #[error("session acknowledgement timed out — host hello not received")]
+    SessionAckTimeout,
+    #[error("connection closed before session ack: {0}")]
+    ClosedBeforeAck(String),
     #[error("invalid WoL MAC address length: {0}")]
     InvalidMacLength(usize),
     #[error("I/O error: {0}")]

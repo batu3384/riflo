@@ -39,10 +39,24 @@ fn sanitize_name(name: &str) -> String {
         .collect()
 }
 
+/// Kalıcılık backend'i — startup'ta bir kez probe edilir ve loglanır.
+/// Keyring intermittent erişilemezken (windows ssh/servis oturumu) her işlemde
+/// yeniden denemek nondeterministic okuma kaynağı üretiyordu; probe tek seferlik.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrustBackend {
+    /// Platform korumalı depo erişilebilir — birincil kaynak.
+    Keyring,
+    /// Keyring erişilemez ya da explicit `file:` backend — dosya tek kaynak.
+    File,
+    /// Account yok — kalıcılık kapalı (test/bellek modu).
+    Memory,
+}
+
 #[derive(Debug, Default)]
 pub struct TrustedPeers {
     peers: RwLock<HashMap<DevicePublicKey, PeerMetadata>>,
     account: Option<String>,
+    backend: std::sync::OnceLock<TrustBackend>,
 }
 
 impl TrustedPeers {
@@ -50,6 +64,7 @@ impl TrustedPeers {
         Self {
             peers: RwLock::new(HashMap::new()),
             account: None,
+            backend: std::sync::OnceLock::new(),
         }
     }
 
@@ -60,6 +75,7 @@ impl TrustedPeers {
         Self {
             peers: RwLock::new(HashMap::new()),
             account: Some(format!("file:{}", path.display())),
+            backend: std::sync::OnceLock::new(),
         }
     }
 
@@ -73,7 +89,31 @@ impl TrustedPeers {
         Self {
             peers: RwLock::new(HashMap::new()),
             account: Some(account.to_owned()),
+            backend: std::sync::OnceLock::new(),
         }
+    }
+
+    /// Backend probe — ilk load/persist'te bir kez çalışır, sonuç loglanır ve
+    /// process ömrünce sabit kalır. Keyring probe'u `get_secret` ile yapılır:
+    /// kayıt yokluğu (NoEntry) erişilebilirlik sayılır, asıl hata erişimsizliktir.
+    fn backend(&self) -> TrustBackend {
+        *self.backend.get_or_init(|| {
+            let backend = if self.file_path().is_some() {
+                TrustBackend::File
+            } else if self.account.is_none() {
+                TrustBackend::Memory
+            } else {
+                match self.entry() {
+                    Some(Ok(entry)) => match entry.get_secret() {
+                        Ok(_) | Err(keyring::Error::NoEntry) => TrustBackend::Keyring,
+                        Err(_) => TrustBackend::File,
+                    },
+                    _ => TrustBackend::File,
+                }
+            };
+            eprintln!("riflo-crypto: trust backend = {backend:?} (account: {:?})", self.account);
+            backend
+        })
     }
 
     fn entry(&self) -> Option<Result<Entry>> {
@@ -88,6 +128,9 @@ impl TrustedPeers {
     /// Keychain'deki kayıtları memory'ye yükler — startup'ta bir kez.
     /// Kayıt bütünlüğü bozuksa (parse hatası) o satır atlanır; spec gereği
     /// bütünlüğü bozulan peer zaten bağlanamaz çünkü listeye girmez.
+    /// Okuma kaynağı probe edilmiş backend'e göre deterministik seçilir:
+    /// keyring backend'inde NoEntry (kayıt yok) dosya fallback'ine bakar —
+    /// eski sürümle file'a yazılmış kayıtların migration'ı korunur.
     pub fn load(&self) -> Result<()> {
         if let Some(path) = self.file_path() {
             let Ok(bytes) = std::fs::read(path) else { return Ok(()) };
@@ -97,17 +140,28 @@ impl TrustedPeers {
             *peers = loaded;
             return Ok(());
         }
-        let Some(entry) = self.entry() else { return Ok(()) };
-        let entry = entry?;
-        let keyring_text = entry
-            .get_secret()
-            .ok()
-            .and_then(|secret| String::from_utf8(secret).ok());
-        let text = match keyring_text {
-            Some(text) => Some(text),
-            None => self
-                .fallback_file_path()
-                .and_then(|path| std::fs::read_to_string(path).ok()),
+        let backend = self.backend();
+        if backend == TrustBackend::Memory {
+            return Ok(());
+        }
+        // file backend'i deterministik: keyring intermittent erişilebilir olup
+        // stale veri döndürse bile bakılmaz — mirror sayesinde dosya her zaman güncel
+        let text = if backend == TrustBackend::File {
+            self.fallback_file_path()
+                .and_then(|path| std::fs::read_to_string(path).ok())
+        } else {
+            let Some(entry) = self.entry() else { return Ok(()) };
+            let entry = entry?;
+            let keyring_text = entry
+                .get_secret()
+                .ok()
+                .and_then(|secret| String::from_utf8(secret).ok());
+            match keyring_text {
+                Some(text) => Some(text),
+                None => self
+                    .fallback_file_path()
+                    .and_then(|path| std::fs::read_to_string(path).ok()),
+            }
         };
         let Some(text) = text else { return Ok(()) };
         let loaded = parse_peers(&text);
@@ -119,26 +173,45 @@ impl TrustedPeers {
     fn persist(&self) -> Result<()> {
         let peers = self.peers.read().map_err(|_| CryptoError::StorePoisoned)?;
         if let Some(path) = self.file_path() {
+            // parent dizin yoksa write fail eder — harness ilk trust yazımında patlıyordu
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
             return std::fs::write(path, serialize_peers(&peers).as_bytes())
                 .map_err(|err| CryptoError::Keyring(err.to_string()));
         }
         let Some(entry) = self.entry() else { return Ok(()) };
         let entry = entry?;
         let data = serialize_peers(&peers);
-        match entry.set_secret(data.as_bytes()) {
-            Ok(()) => Ok(()),
-            Err(keyring_err) => {
-                // keyring yazimi fail — dosya fallback'i. yoksa trust kayitlari
-                // memory-only kalip restart'ta kayboluyor (windows'ta kanitli)
-                if let Some(path) = self.fallback_file_path() {
-                    if let Some(parent) = path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    return std::fs::write(path, data.as_bytes())
-                        .map_err(|err| CryptoError::Keyring(err.to_string()));
-                }
-                Err(CryptoError::Keyring(keyring_err.to_string()))
+        // mirror her iki backend'e de yazılır — yalnızca keyring fail'inde dosyaya
+        // yazmak iki store'u diverge ediyordu (keyring'de A, dosyada B; sonraki
+        // startup hangisini okuyacağı nondeterministic). mirror sonrası hangi
+        // backend okunursa okunsun içerik aynı.
+        let mut file_outcome = None;
+        if let Some(path) = self.fallback_file_path() {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
             }
+            file_outcome = Some(std::fs::write(&path, data.as_bytes()));
+        }
+        match (entry.set_secret(data.as_bytes()), file_outcome) {
+            (Ok(()), file_result) => {
+                if let Some(Err(err)) = file_result {
+                    eprintln!("riflo-crypto: trust mirror dosyası yazılamadı (keyring güncel): {err}");
+                }
+                Ok(())
+            }
+            (Err(keyring_err), Some(Ok(()))) => {
+                eprintln!("riflo-crypto: trust keyring yazımı başarısız, dosya mirror güncel: {keyring_err}");
+                Ok(())
+            }
+            (Err(keyring_err), Some(Err(file_err))) => {
+                // iki backend de yazamadı — kayıt memory-only kalır, restart'ta kaybolur
+                Err(CryptoError::Keyring(format!(
+                    "keyring: {keyring_err}; dosya: {file_err}"
+                )))
+            }
+            (Err(keyring_err), None) => Err(CryptoError::Keyring(keyring_err.to_string())),
         }
     }
 
@@ -453,5 +526,39 @@ mod tests {
         assert!(peers.contains(&key));
         assert!(peers.revoke(&key).expect("revoke peer"));
         assert!(!peers.contains(&key));
+    }
+
+    #[test]
+    fn file_backend_persists_across_instances_deterministically() {
+        // trust persistence determinism: explicit file backend her zaman aynı
+        // kaynaktan okur/yazar — restart simülasyonu (yeni instance, aynı path)
+        let dir = std::env::temp_dir().join(format!("riflo-trust-test-{}", std::process::id()));
+        let path = dir.join("trusted.store");
+        let _ = std::fs::remove_file(&path);
+        let identity = DeviceIdentity::generate().expect("identity");
+        let key = identity.public_key();
+
+        let first = TrustedPeers::persistent_file(path.clone());
+        first.load().expect("load empty");
+        first.trust_with_name(key, "determinism-test").expect("trust");
+        drop(first);
+
+        let second = TrustedPeers::persistent_file(path.clone());
+        second.load().expect("load persisted");
+        assert!(
+            second.contains(&key),
+            "file backend kaydı restart sonrası okunabilmeli"
+        );
+        let rec = second.records().expect("records");
+        assert_eq!(rec[0].metadata.name, "determinism-test");
+
+        // revoke da persist edilmeli — üçüncü instance kaydı görmemeli
+        second.revoke(&key).expect("revoke");
+        drop(second);
+        let third = TrustedPeers::persistent_file(path.clone());
+        third.load().expect("load after revoke");
+        assert!(!third.contains(&key), "revoke file backend'de kalıcı olmalı");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
     }
 }

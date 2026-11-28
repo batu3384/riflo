@@ -134,6 +134,14 @@ int32_t riflo_client_network_change(RifloClient* client);
 /* Bağlantı kaybı algılama — session bağlantısı kapandıysa 1, açıksa 0. */
 int32_t riflo_session_is_closed(RifloSession* session);
 
+/* Bağlantı host'un auth-failure close'uyla (untrusted rejection) kapandıysa 1,
+   açık ya da başka nedenle kapalıysa 0, hatada negatif. */
+int32_t riflo_session_closed_untrusted(RifloSession* session);
+
+/* QUIC close reason'ın okunabilir özeti null-terminated yazılır — bağlantı
+   açıksa "açık". Dönüş: yazılan byte sayısı (null hariç), hatada negatif. */
+int32_t riflo_session_close_reason(RifloSession* session, char* out_buffer, size_t buffer_len);
+
 int32_t riflo_host_terminate_all_sessions(RifloHost* host);
 
 /* Yalnizca verilen cihazin oturumunu kapatir — peer_id hex string.

@@ -228,6 +228,27 @@ fn ffi_host_client_video_and_input_roundtrip() {
     assert_eq!(INPUT_KIND.load(Ordering::SeqCst), 1, "key input kind");
     assert_eq!(INPUT_A.load(Ordering::SeqCst), 0x06, "usage id c");
 
+    // close-reason observability smoke: sağlıklı açık oturumda untrusted=0 ve
+    // reason "açık" — accessor'ların pointer/buffer zinciri doğrulanır
+    assert_eq!(
+        unsafe { riflo_ffi::riflo_session_closed_untrusted(client_session) },
+        0,
+        "açık oturum untrusted sayılmamalı"
+    );
+    let mut reason_buf = [0_i8; 256];
+    let written = unsafe {
+        riflo_ffi::riflo_session_close_reason(
+            client_session,
+            reason_buf.as_mut_ptr(),
+            reason_buf.len(),
+        )
+    };
+    assert!(written > 0, "close reason yazılmalı (açık durumu bile raporlanır)");
+    let reason_text = unsafe { std::ffi::CStr::from_ptr(reason_buf.as_ptr()) }
+        .to_str()
+        .expect("utf8");
+    assert_eq!(reason_text, "açık", "bağlantı açıkken reason metni");
+
     assert_eq!(
         unsafe { riflo_ffi::riflo_session_request_keyframe(client_session) },
         0

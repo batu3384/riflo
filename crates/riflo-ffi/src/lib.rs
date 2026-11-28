@@ -1237,6 +1237,11 @@ pub unsafe extern "C" fn riflo_host_accept(
         let connection = connection?;
         drop(guard);
         let clipboard_cb = clipboard_cb(clipboard_callback, UserData(clipboard_user_data));
+        let hello_name = unsafe { &*host }
+            .device_name
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
         let session = HostSession::new(
             connection,
             encoder,
@@ -1244,6 +1249,7 @@ pub unsafe extern "C" fn riflo_host_accept(
             clipboard_cb,
             1100,
             monitor_cb,
+            &hello_name,
         )
         .await
         .ok()?;
@@ -1660,6 +1666,57 @@ pub unsafe extern "C" fn riflo_session_is_closed(session: *mut RifloSession) -> 
         Some(SessionKind::Client(client)) => i32::from(client.connection().is_closed()),
         None => 1,
     }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_session_closed_untrusted` requires a valid session handle — bağlantı host'un
+/// auth-failure close'uyla (untrusted/pairing-armed rejection) kapandıysa 1 döner.
+/// Kapandıysa ama auth-failure değilse ya da hâlâ açıksa 0; hata durumunda negatif.
+pub unsafe extern "C" fn riflo_session_closed_untrusted(session: *mut RifloSession) -> i32 {
+    if session.is_null() {
+        return -1;
+    }
+    let guard = match unsafe { (*session).kind.lock() } {
+        Ok(guard) => guard,
+        Err(_) => return -2,
+    };
+    match guard.as_ref() {
+        Some(SessionKind::Host(host)) => i32::from(host.connection().closed_as_untrusted()),
+        Some(SessionKind::Client(client)) => i32::from(client.connection().closed_as_untrusted()),
+        None => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_session_close_reason` requires a valid session handle ve yazılabilir buffer —
+/// QUIC close reason'ın okunabilir özetini (ApplicationClosed kodu dahil) null-terminated
+/// yazar; bağlantı hâlâ açıksa "açık" yazar. Dönüş: yazılan byte sayısı (null hariç), hata -1/-2.
+pub unsafe extern "C" fn riflo_session_close_reason(
+    session: *mut RifloSession,
+    out_buffer: *mut c_char,
+    buffer_len: usize,
+) -> i32 {
+    if session.is_null() || out_buffer.is_null() || buffer_len == 0 {
+        return -1;
+    }
+    let guard = match unsafe { (*session).kind.lock() } {
+        Ok(guard) => guard,
+        Err(_) => return -2,
+    };
+    let text = match guard.as_ref() {
+        Some(SessionKind::Host(host)) => host.connection().close_reason_text(),
+        Some(SessionKind::Client(client)) => client.connection().close_reason_text(),
+        None => "session dropped".to_string(),
+    };
+    let bytes = text.as_bytes();
+    let copy_len = bytes.len().min(buffer_len - 1);
+    unsafe {
+        ptr::copy_nonoverlapping(bytes.as_ptr().cast(), out_buffer, copy_len);
+        *out_buffer.add(copy_len) = 0;
+    }
+    copy_len as i32
 }
 
 #[unsafe(no_mangle)]

@@ -61,6 +61,7 @@ impl HostSession {
         clipboard_callback: ClipboardCallback,
         fragment_payload: usize,
         mut monitor_callback: Box<dyn FnMut(u8) + Send>,
+        device_name: &str,
     ) -> Result<Self> {
         let (control_kind, control_send, mut control_recv) = connection.accept_bi_stream().await?;
         if control_kind != StreamKind::Control {
@@ -82,6 +83,29 @@ impl HostSession {
             ));
         }
         let control_send: SharedControlSend = Arc::new(AsyncMutex::new(control_send));
+        // session acknowledgement: client'a application-level kabulün kanıtı olarak
+        // ilk control mesajı Hello gönderilir. client ack olmadan success dönmez —
+        // pairing-armed/untrusted close artık sahte connect pass üretemez.
+        // cihaz adı protokol sınırına kırpılır — aksi halde uzun isim encode hatasıyla
+        // oturumun hiç kurulamamasına yol açardı (yeni failure mode olurdu)
+        let hello_name: String = {
+            let mut end = device_name.len().min(riflo_protocol::MAX_DEVICE_NAME_LEN);
+            while !device_name.is_char_boundary(end) {
+                end -= 1;
+            }
+            device_name[..end].to_owned()
+        };
+        {
+            let mut guard = control_send.lock().await;
+            send_control_message(
+                &mut guard,
+                &ControlMessage::Hello {
+                    capabilities: riflo_protocol::CAP_HOST,
+                    device_name: hello_name,
+                },
+            )
+            .await?;
+        }
         let peer_capabilities: PeerCapabilities = Arc::new(std::sync::Mutex::new(None));
         let capabilities_slot = Arc::clone(&peer_capabilities);
         let chat_slot: ChatSlot = Arc::new(std::sync::Mutex::new(None));
@@ -294,8 +318,29 @@ pub struct ClientSession {
     clipboard_send: AsyncMutex<iroh::endpoint::SendStream>,
     control_send: SharedControlSend,
     peer_capabilities: PeerCapabilities,
+    peer_device_name: Option<String>,
     chat_slot: ChatSlot,
     tasks: Vec<JoinHandle<()>>,
+}
+
+/// Host'un session ack (Hello) göndermesi için tanınan süre — bu sürede Hello
+/// gelmezse host ya sessiz/stuck ya da ack bilmeyen bir uç; bağlı sanmak yanlış.
+/// 35sn: require-approval akışında host kullanıcı onayını 30sn bekleyebilir —
+/// ack timeout onay penceresinden kısa olsaydı geç onaylanan bağlantı client
+/// tarafında timeout'a düşerdi (5sn ilk denemede bu regression'ı üretiyordu).
+/// Normal ve untrusted-close akışlarında yanıt ms içinde geldiğinden uzun
+/// timeout yalnızca gerçek sessiz-host patolojisinde devreye girer.
+pub const SESSION_ACK_TIMEOUT: Duration = Duration::from_secs(35);
+
+/// Testlerin uzun default'u beklememesi için env override — ms cinsinden.
+/// Production'da set edilmez; `session_ack_timeout()` üzerinden okunur.
+fn session_ack_timeout() -> Duration {
+    if let Ok(ms) = std::env::var("RIFLO_SESSION_ACK_TIMEOUT_MS") {
+        if let Ok(ms) = ms.parse::<u64>() {
+            return Duration::from_millis(ms);
+        }
+    }
+    SESSION_ACK_TIMEOUT
 }
 
 pub struct ClientMediaPipeline {
@@ -334,12 +379,51 @@ impl ClientSession {
                 );
             }
         }
-        let (control_send, mut control_recv) =
-            connection.open_bi_stream(StreamKind::Control).await?;
-        let (input_send, mut input_recv) = connection.open_bi_stream(StreamKind::Input).await?;
-        let (clipboard_send, mut clipboard_recv) =
-            connection.open_bi_stream(StreamKind::Clipboard).await?;
+        let (control_send, mut control_recv) = connection
+            .open_bi_stream(StreamKind::Control)
+            .await
+            .map_err(|err| close_aware_error(&connection, err))?;
+        let (input_send, mut input_recv) = connection
+            .open_bi_stream(StreamKind::Input)
+            .await
+            .map_err(|err| close_aware_error(&connection, err))?;
+        let (clipboard_send, mut clipboard_recv) = connection
+            .open_bi_stream(StreamKind::Clipboard)
+            .await
+            .map_err(|err| close_aware_error(&connection, err))?;
         let control_send: SharedControlSend = Arc::new(AsyncMutex::new(control_send));
+
+        // session acknowledgement bekleme: host uygulama katmanının kabulünün tek
+        // kanıtı Hello control mesajı. stream açılımı tek başına success sayılamaz —
+        // pairing-armed host untrusted client'ı görüp CONNECTION_CLOSE_AUTH_FAILURE
+        // ile kapatabilir ve bu close stream kurulumundan sonra ulaşır; ack'siz
+        // success dönmek sahte CONNECT PASS üretiyordu. ack beklerken gelen diğer
+        // mesajlar (MonitorList vs.) düşürülmez — receive task'a devredilir.
+        let mut early_messages: Vec<ControlMessage> = Vec::new();
+        let mut ack_scratch = Vec::new();
+        let ack_wait = async {
+            loop {
+                match recv_control_message(&mut control_recv, &mut ack_scratch).await {
+                    Ok(ControlMessage::Hello {
+                        capabilities,
+                        device_name,
+                    }) => break Ok((capabilities, device_name)),
+                    Ok(other) => early_messages.push(other),
+                    Err(err) => break Err(err),
+                }
+            }
+        };
+        let (host_caps, host_name) = match tokio::time::timeout(session_ack_timeout(), ack_wait).await
+        {
+            Ok(Ok(ack)) => ack,
+            Ok(Err(err)) => return Err(close_aware_error(&connection, err)),
+            Err(_) => {
+                // timeout'a düşmeden hemen önce inmiş bir close varsa onu raporla —
+                // auth failure timeout'tan daha bilgilendirici
+                return Err(close_aware_error(&connection, NetError::SessionAckTimeout));
+            }
+        };
+        eprintln!("riflo-net: host oturum onayı alındı — {host_name} (caps {host_caps:#x})");
         let peer_capabilities: PeerCapabilities = Arc::new(std::sync::Mutex::new(None));
         let capabilities_slot = Arc::clone(&peer_capabilities);
         let chat_slot: ChatSlot = Arc::new(std::sync::Mutex::new(None));
@@ -396,17 +480,27 @@ impl ClientSession {
         }
         tasks.push(tokio::spawn(async move {
             let mut scratch = Vec::new();
+            // ack bekleme aşamasında gelen mesajlar önce işlenir — düşürme yok
+            let mut pending = early_messages.into_iter();
             loop {
-                match recv_control_message(&mut control_recv, &mut scratch).await {
-                    Ok(ControlMessage::MonitorList { monitors }) => {
+                let message = if let Some(early) = pending.next() {
+                    early
+                } else {
+                    match recv_control_message(&mut control_recv, &mut scratch).await {
+                        Ok(message) => message,
+                        Err(_) => break,
+                    }
+                };
+                match message {
+                    ControlMessage::MonitorList { monitors } => {
                         monitor_list_callback(monitors);
                     }
-                    Ok(ControlMessage::Capabilities {
+                    ControlMessage::Capabilities {
                         capabilities,
                         max_fps,
                         max_width,
                         max_height,
-                    }) => {
+                    } => {
                         store_capabilities(
                             &capabilities_slot,
                             capabilities,
@@ -415,16 +509,15 @@ impl ClientSession {
                             max_height,
                         );
                     }
-                    Ok(ControlMessage::Chat { text }) => {
+                    ControlMessage::Chat { text } => {
                         if let Ok(mut guard) = chat_slot_task.lock() {
                             if let Some(callback) = guard.as_mut() {
                                 callback(text);
                             }
                         }
                     }
-                    Ok(ControlMessage::Disconnect { .. }) => break,
-                    Ok(_) => {}
-                    Err(_) => break,
+                    ControlMessage::Disconnect { .. } => break,
+                    _ => {}
                 }
             }
         }));
@@ -513,6 +606,7 @@ impl ClientSession {
             clipboard_send: AsyncMutex::new(clipboard_send),
             control_send,
             peer_capabilities,
+            peer_device_name: Some(host_name),
             chat_slot,
             tasks,
         })
@@ -586,6 +680,12 @@ impl ClientSession {
         self.peer_capabilities.lock().ok().and_then(|guard| *guard)
     }
 
+    /// Host'un session ack (Hello) ile ilan ettiği cihaz adı — kurulum ack'siz
+    /// success dönmediğinden bağlı oturumda her zaman `Some`.
+    pub fn peer_device_name(&self) -> Option<String> {
+        self.peer_device_name.clone()
+    }
+
     /// Oturumu kapat: task'leri abort eder ve QUIC connection'ı kapatır.
     /// `&self` — Arc içinden çağrılabilir; abort/close idempotent, çift çağrı zararsız.
     pub fn shutdown(&self) {
@@ -594,6 +694,21 @@ impl ClientSession {
         }
         self.connection.close(0, b"shutdown");
     }
+}
+
+/// Oturum kurulum hatasını close reason'a göre sınıflandırır — untrusted
+/// auth-failure close'u typed döner (self-heal ayırt edebilsin), diğer close'lar
+/// reason text'iyle typed `ClosedBeforeAck` olur. Close yoksa orijinal hata korunur.
+/// Hem stream-open hem ack-bekleme aşamasında uygulanır: pairing-armed host'un
+/// close'u client kurulumunun herhangi bir noktasında düşebilir.
+fn close_aware_error(connection: &RifloConnection, err: NetError) -> NetError {
+    if connection.closed_as_untrusted() {
+        return NetError::HostRejectedUntrusted;
+    }
+    if connection.is_closed() {
+        return NetError::ClosedBeforeAck(connection.close_reason_text());
+    }
+    err
 }
 
 fn now_ns() -> u64 {

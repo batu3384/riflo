@@ -741,6 +741,7 @@ async fn full_session_video_input_cursor_and_telemetry() {
                 host_clip_cb,
                 1100,
                 Box::new(|_| {}),
+                "test-host",
             )
             .await
             .expect("host session")
@@ -1567,6 +1568,7 @@ async fn quality_profile_caps_encoder_bitrate() {
                 Box::new(|_| {}),
                 1100,
                 Box::new(|_| {}),
+                "test-host",
             )
             .await
             .expect("host session")
@@ -1650,6 +1652,7 @@ async fn monitor_list_flows_host_to_client_and_selection_flows_back() {
             Box::new(move |id| {
                 let _ = select_tx.try_send(id);
             }),
+            "test-host",
         )
         .await
         .expect("host session")
@@ -1764,6 +1767,7 @@ async fn capabilities_flow_both_directions_and_are_queryable() {
             Box::new(|_| {}),
             1100,
             Box::new(|_| {}),
+            "test-host",
         )
         .await
         .expect("host session")
@@ -2307,4 +2311,406 @@ async fn pushback_stream_survives_to_session_accept() {
     // stream canli mi — client tarafina frame yazilabilmeli
     write_frame(&mut send2, 1, 0, b"ping").await.expect("write");
     let _ = send2.finish();
+}
+
+/// Test pipeline helper — ack testlerinde media callback'leri önemsiz.
+fn null_client_pipeline(
+    video_rx: tokio::sync::mpsc::Receiver<bytes::Bytes>,
+    audio_rx: tokio::sync::mpsc::Receiver<bytes::Bytes>,
+) -> riflo_net::ClientMediaPipeline {
+    riflo_net::ClientMediaPipeline {
+        video_rx,
+        audio_rx,
+        frame_callback: Box::new(|_, _| {}),
+        cursor_callback: Box::new(|_| {}),
+        clipboard_callback: Box::new(|_| {}),
+        audio_pcm_callback: Box::new(|_| {}),
+        monitor_list_callback: Box::new(|_| {}),
+    }
+}
+
+/// Session acknowledgement protokolü: host uygulama katmanı oturumu asla
+/// onaylamazsa (asimetrik trust deadlock — pairing-armed host untrusted
+/// client'ın session stream'lerini görüp auth-failure close gönderir) client
+/// "connect success" DÖNEMEZ. Fix öncesi: 3 stream açılınca ClientSession
+/// success dönüyor, close ilk tick'te düşüyordu — sahte CONNECT PASS.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn client_session_fails_when_host_closes_without_ack() {
+    use riflo_net::NetError;
+
+    let pair = endpoint_pair().await;
+    let accept_host = pair_host_clone(&pair.host);
+    let accept_task = tokio::spawn(async move { accept_host.accept().await });
+    let client_conn = pair.client.connect(&pair.host_peer).await.expect("connect");
+    let host_conn = accept_task.await.expect("join").expect("accept");
+
+    // host application katmanı: bağlantı endpoint'te kabul edilir ama oturum
+    // asla onaylanmaz — client kurulumu tamamladıktan sonra auth-failure close
+    // düşer. untrusted close'un untrusted olarak tanınması testin özü.
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        host_conn.close(riflo_net::CONNECTION_CLOSE_AUTH_FAILURE, b"untrusted peer");
+    });
+
+    let (cv_tx, cv_rx) = tokio::sync::mpsc::channel(64);
+    let (ca_tx, ca_rx) = tokio::sync::mpsc::channel(64);
+    let client_dispatch = Arc::new(riflo_net::DatagramDispatcher::start(
+        client_conn.clone(),
+        cv_tx,
+        ca_tx,
+    ));
+
+    let result = riflo_net::ClientSession::new(
+        client_conn,
+        client_dispatch,
+        null_client_pipeline(cv_rx, ca_rx),
+        riflo_core::ReassemblerConfig::default(),
+    )
+    .await;
+
+    let Err(err) = result else {
+        panic!("sahte connect pass — host ack göndermeden ClientSession success döndü");
+    };
+    assert!(
+        matches!(err, NetError::HostRejectedUntrusted),
+        "close untrusted olarak tanınmalı — generic hata self-heal'i bozar, gelen: {err}"
+    );
+}
+
+/// Host stream'leri kabul edip hiç control mesajı göndermezse (sessiz/stuck
+/// host) client sonsuza dek "bağlı" sanmamalı — ack timeout ile düşmeli.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn client_session_times_out_when_host_never_acks() {
+    use riflo_net::NetError;
+
+    // default 35sn (require-approval penceresi) testte beklenemez — env override
+    // ile kısaltılır. parallel testler etkilenmez: hiçbiri ack timeout path'inde değil
+    // (trusted host hello'yu ms içinde gönderir, untrusted close ile düşer)
+    // safety: test process'inde tek thread'de okunur, rakip yazıcı yok
+    unsafe { std::env::set_var("RIFLO_SESSION_ACK_TIMEOUT_MS", "1500") };
+
+    let pair = endpoint_pair().await;
+    let accept_host = pair_host_clone(&pair.host);
+    let accept_task = tokio::spawn(async move { accept_host.accept().await });
+    let client_conn = pair.client.connect(&pair.host_peer).await.expect("connect");
+    let host_conn = accept_task.await.expect("join").expect("accept");
+
+    // host stream'leri accept eder (client kurulumu ilerleyebilsin) ama asla
+    // tek byte yazmaz — Hello asla gelmez. accept edilen stream'ler vec'te tutulur:
+    // drop edilirse client stream-finished okur, timeout yerine read error alır.
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            match host_conn.accept_bi_stream().await {
+                Ok(stream) => held.push(stream),
+                Err(_) => break,
+            }
+        }
+    });
+
+    let (cv_tx, cv_rx) = tokio::sync::mpsc::channel(64);
+    let (ca_tx, ca_rx) = tokio::sync::mpsc::channel(64);
+    let client_dispatch = Arc::new(riflo_net::DatagramDispatcher::start(
+        client_conn.clone(),
+        cv_tx,
+        ca_tx,
+    ));
+
+    let started = std::time::Instant::now();
+    let result = riflo_net::ClientSession::new(
+        client_conn,
+        client_dispatch,
+        null_client_pipeline(cv_rx, ca_rx),
+        riflo_core::ReassemblerConfig::default(),
+    )
+    .await;
+
+    let Err(err) = result else {
+        panic!("sahte connect pass — ack gelmeden ClientSession success döndü");
+    };
+    assert!(
+        matches!(err, NetError::SessionAckTimeout),
+        "ack timeout typed error olmalı, gelen: {err}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "ack timeout 1.5s + tolerans içinde dönmeli, geçen: {:?}",
+        started.elapsed()
+    );
+}
+
+/// Mutlu yol: host HostSession üzerinden Hello ack gönderir — client success
+/// döner ve hello içeriği (cihaz adı) client'a ulaşır. Ack sonrası gelen
+/// control trafiği de kaybolmamalı (MonitorList regression koruması).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn client_session_succeeds_with_host_hello_ack() {
+    let pair = endpoint_pair().await;
+    let accept_host = pair_host_clone(&pair.host);
+    let accept_task = tokio::spawn(async move { accept_host.accept().await });
+    let client_conn = pair.client.connect(&pair.host_peer).await.expect("connect");
+    let host_conn = accept_task.await.expect("join").expect("accept");
+
+    let (hv_tx, _hv) = tokio::sync::mpsc::channel(64);
+    let (ha_tx, _ha) = tokio::sync::mpsc::channel(64);
+    let _host_dispatch =
+        riflo_net::DatagramDispatcher::start(host_conn.clone(), hv_tx, ha_tx);
+    let (cv_tx, cv_rx) = tokio::sync::mpsc::channel(64);
+    let (ca_tx, ca_rx) = tokio::sync::mpsc::channel(64);
+    let client_dispatch = Arc::new(riflo_net::DatagramDispatcher::start(
+        client_conn.clone(),
+        cv_tx,
+        ca_tx,
+    ));
+
+    let host_task = tokio::spawn(async move {
+        riflo_net::HostSession::new(
+            host_conn,
+            Arc::new(riflo_net::NoopEncoderControl),
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+            1100,
+            Box::new(|_| {}),
+            "ack-test-host",
+        )
+        .await
+        .expect("host session")
+    });
+
+    let (list_tx, mut list_rx) = tokio::sync::mpsc::channel::<Vec<riflo_protocol::MonitorInfo>>(4);
+    let client_session = riflo_net::ClientSession::new(
+        client_conn,
+        client_dispatch,
+        riflo_net::ClientMediaPipeline {
+            monitor_list_callback: Box::new(move |monitors| {
+                let _ = list_tx.try_send(monitors);
+            }),
+            ..null_client_pipeline(cv_rx, ca_rx)
+        },
+        riflo_core::ReassemblerConfig::default(),
+    )
+    .await
+    .expect("client session — hello ack success dönmeli");
+
+    assert_eq!(
+        client_session.peer_device_name().as_deref(),
+        Some("ack-test-host"),
+        "host hello device name client'a ulaşmalı"
+    );
+
+    let host_session = host_task.await.expect("host task");
+    host_session
+        .send_control(riflo_protocol::ControlMessage::MonitorList {
+            monitors: vec![riflo_protocol::MonitorInfo {
+                monitor_id: 0,
+                width: 1920,
+                height: 1080,
+                refresh_mhz: 60_000,
+                scale_x100: 100,
+                position_x: 0,
+                position_y: 0,
+                primary: true,
+            }],
+        })
+        .await
+        .expect("send monitor list");
+    let received = timeout(Duration::from_secs(3), list_rx.recv())
+        .await
+        .expect("monitor list timeout — ack sonrası control trafiği kayıp")
+        .expect("channel open");
+    assert_eq!(received.len(), 1);
+}
+
+/// Ack bekleme yarışının regression koruması: host Hello'yu hemen gönderir,
+/// ardından hemen MonitorList basarsa client ikisini de işlemeli — ack
+/// aşamasında gelen non-Hello mesajlar düşürülmemeli.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn early_control_messages_survive_ack_wait() {
+    let pair = endpoint_pair().await;
+    let accept_host = pair_host_clone(&pair.host);
+    let accept_task = tokio::spawn(async move { accept_host.accept().await });
+    let client_conn = pair.client.connect(&pair.host_peer).await.expect("connect");
+    let host_conn = accept_task.await.expect("join").expect("accept");
+
+    let (hv_tx, _hv) = tokio::sync::mpsc::channel(64);
+    let (ha_tx, _ha) = tokio::sync::mpsc::channel(64);
+    let _host_dispatch =
+        riflo_net::DatagramDispatcher::start(host_conn.clone(), hv_tx, ha_tx);
+    let (cv_tx, cv_rx) = tokio::sync::mpsc::channel(64);
+    let (ca_tx, ca_rx) = tokio::sync::mpsc::channel(64);
+    let client_dispatch = Arc::new(riflo_net::DatagramDispatcher::start(
+        client_conn.clone(),
+        cv_tx,
+        ca_tx,
+    ));
+
+    // host: stream'leri accept edip Hello + MonitorList'i arka arkaya basar —
+    // client ack beklerken MonitorList de gelir, düşürülmemeli
+    tokio::spawn(async move {
+        for expected in [StreamKind::Control, StreamKind::Input, StreamKind::Clipboard] {
+            let Ok((kind, send, _recv)) = host_conn.accept_bi_stream().await else {
+                return;
+            };
+            assert_eq!(kind, expected);
+            if kind == StreamKind::Control {
+                let mut send = send;
+                let hello = ControlMessage::Hello {
+                    capabilities: riflo_protocol::CAP_HOST,
+                    device_name: "early-host".to_owned(),
+                };
+                let mut wire = BytesMut::new();
+                encode_control_frame(&hello, &mut wire).expect("encode hello");
+                write_encoded_frame(&mut send, &wire).await.expect("write hello");
+                let list = ControlMessage::MonitorList {
+                    monitors: vec![riflo_protocol::MonitorInfo {
+                        monitor_id: 0,
+                        width: 2560,
+                        height: 1440,
+                        refresh_mhz: 120_000,
+                        scale_x100: 100,
+                        position_x: 0,
+                        position_y: 0,
+                        primary: true,
+                    }],
+                };
+                let mut wire2 = BytesMut::new();
+                encode_control_frame(&list, &mut wire2).expect("encode list");
+                write_encoded_frame(&mut send, &wire2).await.expect("write list");
+                // send stream'i test sonuna dek canlı tut — düşerse client recv error'üne düşer
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                drop(send);
+            }
+        }
+    });
+
+    let (list_tx, mut list_rx) = tokio::sync::mpsc::channel::<Vec<riflo_protocol::MonitorInfo>>(4);
+    let _client_session = riflo_net::ClientSession::new(
+        client_conn,
+        client_dispatch,
+        riflo_net::ClientMediaPipeline {
+            monitor_list_callback: Box::new(move |monitors| {
+                let _ = list_tx.try_send(monitors);
+            }),
+            ..null_client_pipeline(cv_rx, ca_rx)
+        },
+        riflo_core::ReassemblerConfig::default(),
+    )
+    .await
+    .expect("client session");
+
+    let received = timeout(Duration::from_secs(3), list_rx.recv())
+        .await
+        .expect("early monitor list kayboldu — ack wait mesaj düşürüyor")
+        .expect("channel open");
+    assert_eq!(received[0].width, 2560);
+}
+
+/// Production birebir simülasyonu: pairing-armed host + untrusted client.
+/// Host endpoint'i armed policy ile accept eder, application katmanı ilk stream'in
+/// pairing olmadığını görüp CONNECTION_CLOSE_AUTH_FAILURE ile kapatır — client
+/// hangi kurulum aşamasında yakalanırsa yakalansın ASLA success dönmemeli.
+/// Sahte connect pass'in gerçek dünya reproduce'u.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn client_session_never_succeeds_against_pairing_armed_untrusted_host() {
+    use riflo_net::{NetError, PairingState, handle_pairing_connection};
+
+    let host_identity = DeviceIdentity::generate().expect("host identity");
+    let client_identity = DeviceIdentity::generate().expect("client identity");
+    let host_pub = *host_identity.public_key().as_bytes();
+
+    // asimetrik trust: host client'ı TANIMIYOR, client host'u trusted biliyor
+    let host_peers = Arc::new(TrustedPeers::new());
+    let pairing = Arc::new(PairingState::new());
+    pairing.arm(120).expect("arm pairing");
+    let client_peers = Arc::new(TrustedPeers::new());
+    client_peers
+        .trust(host_identity.public_key())
+        .expect("trust host");
+
+    // production policy: trusted || pairing-armed — armed yüzünden untrusted
+    // client endpoint katmanından GEÇER, rejection application katmanına kalır
+    let host_policy: Arc<dyn TrustPolicy> = Arc::new({
+        let trusted = Arc::clone(&host_peers);
+        let pairing = Arc::clone(&pairing);
+        move |peer: &PeerId| {
+            riflo_net::TrustPolicy::is_trusted(trusted.as_ref(), peer) || pairing.is_armed()
+        }
+    });
+    let client_policy: Arc<dyn TrustPolicy> = client_peers;
+
+    let host = RifloEndpoint::bind(
+        EndpointConfig::new(host_identity, NetworkMode::LanOnly, host_policy)
+            .with_bind_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)),
+    )
+    .await
+    .expect("bind host");
+    let client = RifloEndpoint::bind(
+        EndpointConfig::new(client_identity, NetworkMode::LanOnly, client_policy)
+            .with_bind_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)),
+    )
+    .await
+    .expect("bind client");
+    let host_port = host.primary_udp_port().expect("host port");
+    let host_peer = DiscoveredPeer::lan(
+        host.local_peer(),
+        vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), host_port)],
+    )
+    .expect("host peer");
+
+    // production accept loop'unun pairing-armed branch'i (ffi/winapp ile aynı).
+    // endpoint klonu spawn'a gider, orijinal test gövdesinde yaşar — tek sahip
+    // spawn'da olursa task bitiminde endpoint drop olur ve close frame hiç
+    // gönderilemez (socket kapanır), client "açık" görür
+    let host_accept = host.clone();
+    tokio::spawn({
+        let pairing = Arc::clone(&pairing);
+        async move {
+            let conn = host_accept.accept().await.expect("accept — armed policy geçirir");
+            let paired = handle_pairing_connection(&conn, &pairing, &host_peers, &host_pub, "test-host")
+                .await
+                .unwrap_or(false);
+            if !paired {
+                conn.close(riflo_net::CONNECTION_CLOSE_AUTH_FAILURE, b"untrusted peer");
+            }
+            // close frame'in wire'a çıkması için connection'ı bir süre canlı tut —
+            // task hemen biterse conn+endpoint handle drop edilir, gönderim yarışa düşer
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    });
+
+    let client_conn = client.connect(&host_peer).await.expect("connect — client host'u trusted biliyor");
+    let (cv_tx, cv_rx) = tokio::sync::mpsc::channel(64);
+    let (ca_tx, ca_rx) = tokio::sync::mpsc::channel(64);
+    let client_dispatch = Arc::new(riflo_net::DatagramDispatcher::start(
+        client_conn.clone(),
+        cv_tx,
+        ca_tx,
+    ));
+
+    let result = riflo_net::ClientSession::new(
+        client_conn.clone(),
+        client_dispatch,
+        null_client_pipeline(cv_rx, ca_rx),
+        riflo_core::ReassemblerConfig::default(),
+    )
+    .await;
+
+    let Err(err) = result else {
+        panic!("sahte connect pass — pairing-armed untrusted host'a karşı session kuruldu");
+    };
+    // close frame'in ulaşması için kısa tolerans — typed error close-aware
+    // sınıflandırmaya bağlı; stream-open aşamasında yakalanırsa close henüz
+    // inmemiş olabilir, o durumda generic stream hatası kabul edilebilir
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        client_conn.closed_as_untrusted(),
+        "host'un auth-failure close'u untrusted olarak tanınmalı: {}",
+        client_conn.close_reason_text()
+    );
+    // close inmişken kurulum hatası da typed olmalı — yeniden sınıflandırma aynı
+    // hatayı üretmeli (uygulama katmanının self-heal probe'u bu sinyale dayanır)
+    if matches!(err, NetError::HostRejectedUntrusted | NetError::ClosedBeforeAck(_)) {
+        // ideal: typed close-aware error
+    } else {
+        eprintln!("not: close inmeden yakalanan erken-stage hata: {err}");
+    }
 }

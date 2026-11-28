@@ -42,6 +42,8 @@ pub struct HostState {
     /// QR payload için: kendi peer id'miz ve endpoint portu
     pub self_peer_id: String,
     pub self_udp_port: u16,
+    /// session ack (Hello) ile client'a ilan edilen cihaz adı
+    pub device_name: String,
 }
 
 impl HostState {
@@ -126,6 +128,7 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
         pin_cache: Mutex::new(None),
         self_peer_id: endpoint.local_peer().to_string(),
         self_udp_port: endpoint.primary_udp_port().unwrap_or(0),
+        device_name: device_name.clone(),
     });
 
     let _ = HOST_STATE.set(Arc::clone(&state));
@@ -277,6 +280,14 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
                 .as_ref()
                 .map(|key| accept_trusted.contains(key))
                 .unwrap_or(false);
+            // accept observability: trust kararının gerekçeleri her bağlantıda izlenebilir —
+            // "bağlanamıyor" teşhisinde uilog tek güvenilir kaynak (ssh/winstation tuzağı)
+            crate::shared::uilog(&format!(
+                "host: baglanti {} trusted={} armed={}",
+                hex_prefix(peer.as_bytes()),
+                is_trusted,
+                accept_state.pairing.is_armed()
+            ));
             if is_trusted {
                 // zehirli/bayat conn'leri atla — ffi riflo_host_accept ile aynı süzgeç
                 if candidate.is_closed() {
@@ -291,10 +302,19 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
                     candidate.accept_bi_stream(),
                 )
                 .await;
+                match &probe {
+                    Ok(Ok((kind, _, _))) => {
+                        crate::shared::uilog(&format!("host: probe stream kind={kind:?}"))
+                    }
+                    Ok(Err(err)) => {
+                        crate::shared::uilog(&format!("host: probe stream hatasi: {err}"))
+                    }
+                    Err(_) => crate::shared::uilog("host: probe stream timeout (2sn)"),
+                }
                 if let Ok(Ok((kind, send, recv))) = probe {
                     if kind == riflo_protocol::StreamKind::Pairing {
                         // armed degilse verify_pairing reject doner — dogru davranis
-                        let _ = riflo_net::handle_pairing_stream(
+                        let paired = riflo_net::handle_pairing_stream(
                             &candidate,
                             &accept_state.pairing,
                             &accept_trusted,
@@ -304,6 +324,9 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
                             recv,
                         )
                         .await;
+                        crate::shared::uilog(&format!(
+                            "host: trusted-peer pairing akisi sonuc={paired:?}"
+                        ));
                         continue;
                     }
                     candidate.pushback_bi_stream(kind, send, recv).await;
@@ -337,13 +360,22 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
                 )
                 .await
                 .unwrap_or(false);
+                crate::shared::uilog(&format!("host: untrusted pairing akisi sonuc={paired}"));
                 if !paired {
                     // asimetrik trust: client trusted sanıp normal connect açmış —
                     // ayırt edilebilir close, client self-heal edebilsin
+                    crate::shared::uilog(&format!(
+                        "host: untrusted close gonderiliyor {}",
+                        hex_prefix(peer.as_bytes())
+                    ));
                     candidate.close(riflo_net::CONNECTION_CLOSE_AUTH_FAILURE, b"untrusted peer");
                 }
                 continue;
             }
+            crate::shared::uilog(&format!(
+                "host: untrusted close gonderiliyor (armed degil) {}",
+                hex_prefix(peer.as_bytes())
+            ));
             candidate.close(riflo_net::CONNECTION_CLOSE_AUTH_FAILURE, b"untrusted peer");
         }
     });
@@ -409,10 +441,14 @@ fn spawn_session(connection: riflo_net::RifloConnection, state: Arc<HostState>) 
             clipboard_callback,
             1100,
             monitor_callback,
+            &state.device_name,
         )
         .await
         {
-            Ok(session) => Arc::new(session),
+            Ok(session) => {
+                crate::shared::uilog("host: oturum kuruldu, hello ack gonderildi");
+                Arc::new(session)
+            }
             Err(err) => {
                 crate::shared::uilog(&format!("host: oturum kurulamadi: {err}"));
                 unregister_session(&state, &session_stop);
@@ -575,6 +611,12 @@ fn spawn_session(connection: riflo_net::RifloConnection, state: Arc<HostState>) 
             }
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
+        // close observability: kapanma nedeni (user rejected / untrusted / ağ) ayırt
+        // edilebilir — "bağlantı düştü" teşhisinde close code tek kesin kanıt
+        crate::shared::uilog(&format!(
+            "host: oturum kapandi — {}",
+            session.connection().close_reason_text()
+        ));
         session_stop_thread.store(true, Ordering::Relaxed);
         // kayıt weak'i session Arc'leri düşünce ölür; capture loop bir sonraki
         // turda ayıklar — oturum sonunda pipeline'a dokunmak gerekmez

@@ -1,7 +1,35 @@
 import CoreVideo
+import CRiflo
 import Foundation
 import RifloCore
 import RifloMedia
+
+// close-reason observability: FFI accessor'ları session handle'ı gerektirir ama
+// RifloCore'daki handle internal — kısıt gereği RifloCore'a dokunulamadığından
+// Mirror runtime reflection ile çıkarılır (derleme zamanı erişimi yok).
+func ffiHandle(of session: RifloSession) -> OpaquePointer? {
+    for child in Mirror(reflecting: session).children where child.label == "handle" {
+        return child.value as? OpaquePointer
+    }
+    return nil
+}
+
+/// Bağlantı kapandıysa close reason'ı FFI'dan okuyup yazdırır — untrusted
+/// auth-failure close'u generic ağ kopmasından bu sayede ayırt edilir.
+func printCloseReason(session: RifloSession, context: String) {
+    guard let handle = ffiHandle(of: session) else {
+        print("e2e-connect: \(context) close reason erişilemedi (handle yok)")
+        fflush(stdout)
+        return
+    }
+    var buf = [CChar](repeating: 0, count: 256)
+    _ = buf.withUnsafeMutableBufferPointer { ptr in
+        riflo_session_close_reason(handle, ptr.baseAddress, ptr.count)
+    }
+    let untrusted = riflo_session_closed_untrusted(handle)
+    print("e2e-connect: \(context) CLOSE REASON: \(String(cString: buf)) untrusted=\(untrusted)")
+    fflush(stdout)
+}
 
 // Soak enstrümantasyonu — her iki encode akışından (loopback/advertise) erişilebilir.
 nonisolated(unsafe) var gEncodeAttempts = 0
@@ -443,7 +471,12 @@ func connectMain() {
             decodeValidator.lock.unlock()
             print("e2e-connect: tick \(tick) isClosed=\(session.isClosed) frames=\(n) decoded=\(dec) dropped=\(drp) paramSets=\(ps) paramMiss=\(pm) audio=\(frames.audioChunks)/\(frames.audioSamples)")
             fflush(stdout)
-            if session.isClosed { break }
+            // ilk tick'te bile isClosed=true ise sahte-pass şüphesi — close reason
+            // untrusted/auth-failure mı generic ağ kopması mı ayırt edilmeli
+            if session.isClosed {
+                printCloseReason(session: session, context: "tick \(tick)")
+                break
+            }
         }
         session.close()
         print("e2e-connect: oturum kapatıldı")
