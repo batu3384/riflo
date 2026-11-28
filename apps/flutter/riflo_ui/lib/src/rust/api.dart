@@ -7,18 +7,30 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+// These functions are ignored because they are not marked as `pub`: `dbglog`, `peer_debug_hex`, `spike_runtime`, `spike_state`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `SpikeState`
+
 /// Spike dilim 1: crypto katmani — sync, tokio gerektirmez.
 Future<String> generatePeerIdHex() =>
     RustLib.instance.api.crateApiGeneratePeerIdHex();
 
 /// Spike dilim 2 (KRITIK): iroh+tokio async zinciri FRB ile calisiyor mu.
-/// LanOnly endpoint bind eder, basariliysa peer id doner.
 Future<String> testEndpointBind() =>
     RustLib.instance.api.crateApiTestEndpointBind();
 
-/// Spike dilim 3 (KRITIK): surekli event akisi — mdns discovery stream'i.
-/// pivotun ikinci teknik sorusu: rust async stream -> dart stream.
+/// Spike dilim 3: mdns discovery stream — rust async -> dart stream.
 Stream<DeviceDto> watchDevices() => RustLib.instance.api.crateApiWatchDevices();
+
+/// Endpoint'i kalici kimlikle kurar — tekrar cagirimda mevcut state'i doner.
+Future<String> initSpike() => RustLib.instance.api.crateApiInitSpike();
+
+/// discovery stream'inin state kayitli varyanti — connect icin addr lazim.
+Stream<DeviceDto> watchDevicesRegistered() =>
+    RustLib.instance.api.crateApiWatchDevicesRegistered();
+
+/// Pairing: kesfedilmis peer'a connect + client_pair + trust kaydi.
+Future<String> pairDevice({required String peerHex, required String pin}) =>
+    RustLib.instance.api.crateApiPairDevice(peerHex: peerHex, pin: pin);
 
 /// Dart tarafina giden cihaz dto'su — frb struct olarak serilestirilir.
 class DeviceDto {
