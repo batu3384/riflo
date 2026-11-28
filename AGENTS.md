@@ -1,5 +1,27 @@
 # Riflo — Agent Bilgi Tabanı
 
+## AKTIF REGRESSION — session-drop (2026-11-28 gece, cozulmedi)
+
+Semptom: harness --connect PC'ye CONNECT PASS aliyor, audio frame akiyor (audio=1/1920)
+ama ilk tick'te isClosed=true frames=0 — session host tarafindan hemen dusuyor.
+Privacy shield ON/OFF fark etmiyor (elendi). Trust store Roaming\riflo'da
+trusted-peers dosyasi YOK ama CONNECT PASS geliyor — trust keyring'de demek.
+
+Zaman araligi: smoke 5/6 yesil oldugu noktadan (multi-monitor e2e sonrasi) sonra
+bozuldu. Supheli commitler: pairing reverse-asymmetry fix (stream-kind probe —
+accept loop'ta stream yanlis siniflandiriliyor olabilir), monitor retry loop,
+harness monitorlist/select handler ekleri. Bisect: pairing-fix oncesi commit'te
+winapp+harness rebuild edip connect denemeli.
+
+Privacy shield durumu: kod zinciri TAM (tray+webui+shield.rs+settings persist,
+WDA_EXCLUDEFROMCAPTURE macOS modeli) ama e2e hic dogrulanmadi — session-drop
+bitince dogrulanacak: connect + FindWindow("RifloPrivacyShield") + frame akisi.
+
+PC log tuzagi: uilog %LOCALAPPDATA%\riflo-ui.log'a yazar (riflo-launch.ps1'in
+stdout redirect'i YOK — orada arama). launcher env: RIFLO_CDP, WEBVIEW2_USER_DATA_FOLDER,
+RIFLO_WEBUI_HTML=C:\Users\batuhan\riflo-ui.html.
+
+
 **COMMIT KURALI (2026-11-28, kullanici talimati)**: Commit mesajlarina hicbir arac imzasi/trailer'i ekleme — "Generated with ...", "Co-Authored-By: ..." satirlari YASAK. Author/committer her zaman `batu <batu3384@gmail.com>`. `batuhan@users.noreply.github.com` gibi uydurma noreply adresleri GitHub'da baska kullanicilara eslenir — 2026-11-28'de tum commit gecmisi bu yuzden filter-repo ile temizlenmek zorunda kalindi (129 committe Devin trailer'i, 2 committe yanlis email). Tekrari halinde yine history rewrite + force push gerekir.
 
 ## GUNCEL DURUM (2026-11-28, commit e39e239 sonrasi) — once bunu oku
