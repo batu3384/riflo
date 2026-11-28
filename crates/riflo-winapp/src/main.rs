@@ -19,6 +19,8 @@ mod identity;
 #[cfg(windows)]
 mod qrwindow;
 #[cfg(windows)]
+mod service;
+#[cfg(windows)]
 mod shield;
 #[cfg(windows)]
 mod tray;
@@ -29,6 +31,24 @@ mod settings;
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
+        Some("service-install") => {
+            match service::service_install() {
+                Ok(()) => fatal("Riflo servisi kuruldu ve başlatıldı."),
+                Err(err) => fatal(&err),
+            }
+        }
+        Some("service-remove") => {
+            match service::service_remove() {
+                Ok(()) => fatal("Riflo servisi kaldırıldı."),
+                Err(err) => fatal(&err),
+            }
+        }
+        Some("--service-run") => {
+            // SCM tarafindan cagrilir — kullaniciya acik komut degil
+            if let Err(err) = service::service_run() {
+                fatal(&err);
+            }
+        }
         Some("connect") => {
             // peer id opsiyonel: verilmezse LAN'da mDNS ile host keşfedilir
             if let Err(err) = client::connect_and_run(args.get(2).map(String::as_str)) {

@@ -1,0 +1,312 @@
+//! Windows servisi — ilk dilim: Session 0'da SYSTEM olarak çalışır, aktif
+//! kullanıcı oturumunda riflo.exe agent'ını başlatır ve izler (çökerse yeniden).
+//!
+//! Güvenlik modeli (SECURITY.md §Windows): servis yalnızca agent yaşam döngüsünü
+//! yönetir — uzak peer'ın verisi hiçbir zaman ayrıcalıklı bağlama girmez.
+//! UAC/kilit ekranı input piping'i sonraki dilim; bu dilimde servis agent'ı
+//! yalnızca kullanıcı login olduktan sonra erişilebilir kılar (oturum açılmamışsa
+//! console oturumu yoktur, beklenir).
+//!
+//! Komutlar: `riflo.exe service-install` (admin), `service-remove`, `service-run`
+//! (yalnızca SCM tarafından çağrılır).
+
+use windows::core::PCWSTR;
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_SERVICE_DOES_NOT_EXIST, HANDLE, WAIT_OBJECT_0,
+};
+use windows::Win32::Security::{
+    DuplicateTokenEx, SecurityImpersonation, TokenPrimary, TOKEN_ALL_ACCESS,
+};
+use windows::Win32::System::RemoteDesktop::{
+    WTSGetActiveConsoleSessionId, WTSQueryUserToken,
+};
+use windows::Win32::System::Services::{
+    CloseServiceHandle, ControlService, CreateServiceW, OpenSCManagerW, OpenServiceW,
+    RegisterServiceCtrlHandlerW, StartServiceCtrlDispatcherW, StartServiceW,
+    DeleteService, QueryServiceStatus, SERVICE_CONTROL_STOP, SERVICE_RUNNING,
+    SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STATUS_CURRENT_STATE,
+    SERVICE_STATUS_HANDLE, SERVICE_STOPPED, SERVICE_STOP_PENDING,
+    SERVICE_ACCEPT_STOP, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START,
+    SC_MANAGER_CREATE_SERVICE, SERVICE_ALL_ACCESS,
+};
+use windows::Win32::System::Threading::{
+    CreateProcessAsUserW, WaitForSingleObject, CREATE_UNICODE_ENVIRONMENT,
+    PROCESS_INFORMATION, STARTUPINFOW,
+};
+
+const SERVICE_NAME: &str = "RifloService";
+const SERVICE_DISPLAY: &str = "Riflo Uzak Erişim Servisi";
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn log_line(msg: &str) {
+    // servis session 0'da çalışır — logu agent logunun yanına değil kendi
+    // dosyasına yazar; event log entegrasyonu sonraki dilim
+    let path = std::env::var("LOCALSYSTEM_LOG")
+        .unwrap_or_else(|_| r"C:\Windows\Temp\riflo-service.log".to_string());
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        use std::io::Write;
+        let _ = writeln!(f, "{} {}", chrono_stamp(), msg);
+    }
+}
+
+fn chrono_stamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("[{}]", secs)
+}
+
+/// `riflo.exe service-install` — admin yetkisi gerekir. Servisi SC'ye kaydeder
+/// ve başlatır. Binary yolu mevcut exe'nin tam yolu + `--service-run`.
+pub fn service_install() -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let bin_line = format!("\"{}\" --service-run", exe.display());
+    unsafe {
+        let scm = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CREATE_SERVICE)
+            .map_err(|e| format!("SCM açılamadı (admin misiniz?): {e}"))?;
+        let svc = CreateServiceW(
+            scm,
+            PCWSTR(wide(SERVICE_NAME).as_ptr()),
+            PCWSTR(wide(SERVICE_DISPLAY).as_ptr()),
+            SERVICE_ALL_ACCESS,
+            SERVICE_WIN32_OWN_PROCESS,
+            SERVICE_AUTO_START,
+            windows::Win32::System::Services::SERVICE_ERROR_NORMAL,
+            PCWSTR(wide(&bin_line).as_ptr()),
+            PCWSTR::null(),
+            None,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            PCWSTR::null(),
+        )
+        .map_err(|e| {
+            let _ = CloseServiceHandle(scm);
+            format!("servis oluşturulamadı: {e}")
+        })?;
+        let _ = StartServiceW(svc, None);
+        let _ = CloseServiceHandle(svc);
+        let _ = CloseServiceHandle(scm);
+    }
+    Ok(())
+}
+
+/// `riflo.exe service-remove` — durdur + kaydı sil.
+pub fn service_remove() -> Result<(), String> {
+    unsafe {
+        let scm = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CREATE_SERVICE)
+            .map_err(|e| format!("SCM açılamadı: {e}"))?;
+        let svc = OpenServiceW(scm, PCWSTR(wide(SERVICE_NAME).as_ptr()), SERVICE_ALL_ACCESS)
+            .map_err(|e| {
+                let _ = CloseServiceHandle(scm);
+                if e.code() == ERROR_SERVICE_DOES_NOT_EXIST.to_hresult() {
+                    "servis zaten kurulu değil".to_string()
+                } else {
+                    format!("servis açılamadı: {e}")
+                }
+            })?;
+        let mut status = SERVICE_STATUS::default();
+        let _ = ControlService(svc, SERVICE_CONTROL_STOP, &mut status);
+        // durmasını bekle — en fazla 10sn
+        for _ in 0..20 {
+            let mut st = SERVICE_STATUS::default();
+            if QueryServiceStatus(svc, &mut st).is_ok()
+                && st.dwCurrentState == SERVICE_STOPPED
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        DeleteService(svc).map_err(|e| format!("servis silinemedi: {e}"))?;
+        let _ = CloseServiceHandle(svc);
+        let _ = CloseServiceHandle(scm);
+    }
+    Ok(())
+}
+
+// --- servis runtime (yalnızca SCM başlatır) ---
+
+static mut STATUS_HANDLE: SERVICE_STATUS_HANDLE = SERVICE_STATUS_HANDLE(std::ptr::null_mut());
+static mut STOP_REQUESTED: bool = false;
+
+fn report_status(state: SERVICE_STATUS_CURRENT_STATE) {
+    unsafe {
+        #[allow(static_mut_refs)]
+        if !STATUS_HANDLE.0.is_null() {
+            let status = SERVICE_STATUS {
+                dwServiceType: SERVICE_WIN32_OWN_PROCESS,
+                dwCurrentState: state,
+                dwControlsAccepted: if state == SERVICE_RUNNING {
+                    SERVICE_ACCEPT_STOP
+                } else {
+                    0
+                },
+                ..Default::default()
+            };
+            SetServiceStatus(STATUS_HANDLE, &status);
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn SetServiceStatus(handle: SERVICE_STATUS_HANDLE, status: &SERVICE_STATUS) {
+    unsafe {
+        windows::Win32::System::Services::SetServiceStatus(handle, status);
+    }
+}
+
+unsafe extern "system" fn service_ctrl_handler(ctrl: u32) {
+    if ctrl == SERVICE_CONTROL_STOP {
+        unsafe {
+            #[allow(static_mut_refs)]
+            {
+                STOP_REQUESTED = true;
+            }
+        }
+        report_status(SERVICE_STOP_PENDING);
+    }
+}
+
+unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows::core::PWSTR) {
+    unsafe {
+        let handle = RegisterServiceCtrlHandlerW(
+            PCWSTR(wide(SERVICE_NAME).as_ptr()),
+            Some(service_ctrl_handler),
+        );
+        match handle {
+            Ok(h) => {
+                #[allow(static_mut_refs)]
+                {
+                    STATUS_HANDLE = h;
+                }
+            }
+            Err(_) => return,
+        }
+    }
+    report_status(SERVICE_START_PENDING);
+    report_status(SERVICE_RUNNING);
+    log_line("servis başladı — agent izleme döngüsü");
+    agent_watch_loop();
+    report_status(SERVICE_STOPPED);
+    log_line("servis durdu");
+}
+
+/// SCM dispatcher — `riflo.exe --service-run` buraya düşer. Bu çağrı SCM
+/// bağlanana kadar bloklar; servis bağlamı dışında çağrılırsa hata verir.
+pub fn service_run() -> Result<(), String> {
+    let table = [
+        windows::Win32::System::Services::SERVICE_TABLE_ENTRYW {
+            lpServiceName: windows::core::PWSTR(wide(SERVICE_NAME).as_ptr() as *mut u16),
+            lpServiceProc: Some(service_main),
+        },
+        windows::Win32::System::Services::SERVICE_TABLE_ENTRYW::default(),
+    ];
+    unsafe {
+        StartServiceCtrlDispatcherW(table.as_ptr())
+            .map_err(|e| format!("servis dispatcher başlatılamadı (SCM dışından mı çağrıldı?): {e}"))
+    }
+}
+
+/// Aktif console oturumunda agent'ı başlat; ölürse yeniden. Kullanıcı login
+/// değilse console session yok — 5sn aralıklarla tekrar dene.
+fn agent_watch_loop() {
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(_) => return,
+    };
+    let mut child: Option<HANDLE> = None;
+    loop {
+        unsafe {
+            #[allow(static_mut_refs)]
+            {
+                if STOP_REQUESTED {
+                    // agent'ı öldürme — kullanıcı oturumundaki ui bağımsız yaşasın;
+                    // servis yeniden başlayınca adopt edilemez ama yeni agent açılmaz
+                    // (agent zaten çalışıyorsa tray tek-instance korur)
+                    return;
+                }
+            }
+            if let Some(h) = child {
+                if WaitForSingleObject(h, 0) == WAIT_OBJECT_0 {
+                    log_line("agent çıktı — yeniden başlatılacak");
+                    let _ = CloseHandle(h);
+                    child = None;
+                }
+            }
+            if child.is_none() {
+                match spawn_agent_in_console_session(&exe) {
+                    Ok(h) => {
+                        log_line("agent başlatıldı");
+                        child = Some(h);
+                    }
+                    Err(e) => {
+                        log_line(&format!("agent başlatılamadı: {e}"));
+                    }
+                }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_secs(5));
+    }
+}
+
+/// Aktif console oturumunun kullanıcı token'ıyla agent process'i oluştur.
+/// Oturum yoksa (kilit/uzak/logoff) WTSQueryUserToken hata verir — watch loop
+/// tekrar dener.
+fn spawn_agent_in_console_session(exe: &std::path::Path) -> Result<HANDLE, String> {
+    unsafe {
+        let session_id = WTSGetActiveConsoleSessionId();
+        if session_id == 0xFFFFFFFF {
+            return Err("aktif console oturumu yok".to_string());
+        }
+        let mut user_token = HANDLE::default();
+        WTSQueryUserToken(session_id, &mut user_token)
+            .map_err(|e| format!("kullanıcı token alınamadı (oturum {session_id}): {e}"))?;
+        let mut primary = HANDLE::default();
+        let dup = DuplicateTokenEx(
+            user_token,
+            TOKEN_ALL_ACCESS,
+            None,
+            SecurityImpersonation,
+            TokenPrimary,
+            &mut primary,
+        );
+        let _ = CloseHandle(user_token);
+        dup.map_err(|e| format!("token kopyalanamadı: {e}"))?;
+        let cmd = wide(&format!("\"{}\"", exe.display()));
+        let mut si = STARTUPINFOW {
+            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            ..Default::default()
+        };
+        // winsta0\default — kullanıcının interaktif masaüstü
+        let desktop = wide("winsta0\\default");
+        si.lpDesktop = windows::core::PWSTR(desktop.as_ptr() as *mut u16);
+        let mut pi = PROCESS_INFORMATION::default();
+        let created = CreateProcessAsUserW(
+            Some(primary),
+            PCWSTR::null(),
+            Some(windows::core::PWSTR(cmd.as_ptr() as *mut u16)),
+            None,
+            None,
+            false,
+            CREATE_UNICODE_ENVIRONMENT,
+            None,
+            PCWSTR::null(),
+            &si,
+            &mut pi,
+        );
+        let _ = CloseHandle(primary);
+        match created {
+            Ok(()) => {
+                let _ = CloseHandle(pi.hThread);
+                Ok(pi.hProcess)
+            }
+            Err(e) => {
+                let _ = CloseHandle(primary);
+                Err(format!("CreateProcessAsUser: {e}"))
+            }
+        }
+    }
+}
