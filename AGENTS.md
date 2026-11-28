@@ -347,6 +347,23 @@ in git history; deliberately not implemented without PC access.
 - Windows PC %125 DPI scaling kullanıyor — egui logical≠physical piksel.
 - allocate_exact_size, ui.set_max_width cap'ini AŞABİLİR; sağ marj için available_width'ten aritmetik düş.
 
+## UI parity durumu + iterate harness (2026-11-28, devam)
+
+- **UI parity büyük ölçüde sağlanmış**: webui library/Bu PC/Ayarlar/session view hepsi
+  macOS tasarım dilini takip ediyor (koyu tema, sidebar, pill kartlar, floating toolbar).
+  Chrome iterate harness ile doğrulandı: scripts/webui-iterate/shot.sh — mock state
+  injection + headless screenshot, PC deploy gerektirmez.
+- Platform değeri rust'ta std::env::consts::OS ('macos'/'windows' küçük harf); webui'ye
+  apply_peer_found'da kopyalanıyor, platformLabel includes() ile eşliyor — zincir sağlam.
+- CDP captureScreenshot WebView2'de GPU composite'i yakalayamıyor (corrupt renkler,
+  içerik boş) — görsel verification macOS Chrome iterate ile yapılmalı.
+- **Dinamik çözünürlük implementasyon planı** (sonraki tur ilk işi):
+  CaptureEngine.updateFrameRate zaten updateConfiguration kullanıyor — aynı pattern ile
+  width/height güncelleme mümkün. Zincir: ABR düşük bitrate algılar → capture scale down
+  (streamConfig.width/height) → EncodeEngine restart (VT session boyut sabit) → client
+  decoder boyut değişimini displayWidth/Height'tan zaten handle ediyor. Encoder restart
+  keyframe üretir — delta zinciri kesintisi sorun değil. Muadil parity eksigi.
+
 ## Latency decomposition bulguları (2026-11-28, devam)
 
 - **Input roundtrip ölçümü ÇALIŞIYOR** — scaling-invariant dikey geçiş çizgisi: harness
