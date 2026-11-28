@@ -406,6 +406,12 @@ func advertiseOnlyMain() {
     if getenv("RIFLO_IDENTITY_FILE") == nil {
         setenv("RIFLO_IDENTITY_FILE", "/tmp/riflo-e2e-adv-identity", 0)
     }
+    // trust kaliciligi: memory store restart'ta sifirlandiginda ios client'in
+    // trust kaydi host'ta karsiliksiz kaliyordu — self-heal re-pair dongusu
+    // test akisini bozuyordu (pin bir kez giriliyor, ikinci sheet kaciyor)
+    if getenv("RIFLO_TRUST_FILE") == nil {
+        setenv("RIFLO_TRUST_FILE", "/tmp/riflo-e2e-adv-trusted", 0)
+    }
     setenv("RIFLO_IDENTITY_MEMORY", "1", 1)
     do {
         let host = try RifloHostHandle()
