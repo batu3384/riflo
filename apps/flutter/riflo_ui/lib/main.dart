@@ -1,9 +1,10 @@
 import 'dart:async';
 import 'dart:io';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'src/rust/api.dart';
 import 'src/rust/frb_generated.dart';
+import 'src/theme/theme_showcase.dart';
 
 Future<void> main() async {
   await RustLib.init();
@@ -216,7 +217,18 @@ class _SpikeHomeState extends State<SpikeHome> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Riflo Faz 2 Spike')),
+      appBar: AppBar(
+        title: const Text('Riflo Faz 2 Spike'),
+        actions: [
+          IconButton(
+            tooltip: 'Tema önizleme',
+            icon: const Icon(Icons.palette_outlined),
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => const ThemeShowcase()),
+            ),
+          ),
+        ],
+      ),
       body: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
@@ -226,7 +238,7 @@ class _SpikeHomeState extends State<SpikeHome> {
             const SizedBox(height: 8),
             if (_frameCount > 0)
               Text('video frame: $_frameCount', style: const TextStyle(color: Colors.greenAccent)),
-            if (_videoTextureId != null && _activeSession != null)
+            if (_videoTextureId != null)
               SizedBox(
                 height: 220,
                 child: AspectRatio(
