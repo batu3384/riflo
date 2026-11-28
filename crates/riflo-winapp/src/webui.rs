@@ -24,6 +24,7 @@ struct UiState {
     session_state: Option<serde_json::Value>,
     chat_pending: Vec<(bool, String)>,
     monitor_count: u8,
+    files_state: Option<serde_json::Value>,
     pair_code: Option<String>,
     dirty: bool,
 }
@@ -42,6 +43,8 @@ enum Cmd {
     ChatSend(String),
     QualitySet(String),
     MonitorSet(u8),
+    FilesList(String),
+    FilesPull(String),
     WindowDrag,
     WindowMinimize,
     WindowMaximize,
@@ -75,6 +78,8 @@ fn parse_cmd(body: &str) -> Option<Cmd> {
             text: v.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string(),
         }),
         "chat_send" => Some(Cmd::ChatSend(v.get("text")?.as_str()?.to_string())),
+        "files_list" => Some(Cmd::FilesList(v.get("path")?.as_str()?.to_string())),
+        "files_pull" => Some(Cmd::FilesPull(v.get("path")?.as_str()?.to_string())),
         "window_drag" => Some(Cmd::WindowDrag),
         "window_minimize" => Some(Cmd::WindowMinimize),
         "window_maximize" => Some(Cmd::WindowMaximize),
@@ -405,6 +410,53 @@ pub fn run() -> ! {
                         }
                     }
                 }
+                Cmd::FilesList(path) => {
+                    if let Some(session) = &active_session {
+                        let conn = session.connection().clone();
+                        let tx = uievent_tx.clone();
+                        let peer = active_peer.clone().unwrap_or_default();
+                        rt_handle.spawn(async move {
+                            match riflo_net::request_directory(&conn, &path).await {
+                                Ok((path, entries)) => {
+                                    let _ = tx.send(crate::app::UiEvent::DirListing { peer, path, entries });
+                                }
+                                Err(err) => {
+                                    let _ = tx.send(crate::app::UiEvent::DirError { peer, error: err.to_string() });
+                                }
+                            }
+                        });
+                    }
+                }
+                Cmd::FilesPull(remote) => {
+                    uilog(&format!("webui: pull {remote}"));
+                    if let Some(session) = &active_session {
+                        let conn = session.connection().clone();
+                        let rt2 = rt_handle.clone();
+                        rt_handle.spawn(async move {
+                            let downloads = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".into()) + "\\Downloads";
+                            let name = std::path::Path::new(&remote).file_name().unwrap_or_default().to_string_lossy().to_string();
+                            let target = format!("{downloads}\\{name}");
+                            let target_for_offer = target.clone();
+                            let accept_conn = conn.clone();
+                            let accept = rt2.spawn(async move {
+                                let offer: riflo_net::OfferCallback = std::sync::Arc::new(move |incoming| {
+                                    let target = target_for_offer.clone();
+                                    tokio::spawn(async move {
+                                        incoming.accept(std::path::PathBuf::from(&target)).await;
+                                    });
+                                });
+                                let progress: riflo_net::RecvProgressCallback = std::sync::Arc::new(|_, _, _, _| {});
+                                riflo_net::file_accept_loop(accept_conn, offer, progress).await;
+                            });
+                            let result = riflo_net::request_pull(&conn, &remote).await;
+                            accept.abort();
+                            match result {
+                                Ok(()) => uilog(&format!("webui: pull ok -> {target}")),
+                                Err(e) => uilog(&format!("webui: pull hata {e}")),
+                            }
+                        });
+                    }
+                }
                 Cmd::WindowDrag => {
                     let _ = window.drag_window();
                 }
@@ -520,6 +572,20 @@ pub fn run() -> ! {
                 crate::app::UiEvent::PairResult(Err(e)) => {
                     uilog(&format!("webui: pair hata {e}"));
                 }
+                crate::app::UiEvent::DirListing { path, entries, .. } => {
+                    let mut guard = state.lock().unwrap();
+                    let items: Vec<serde_json::Value> = entries.iter().map(|e| serde_json::json!({
+                        "name": e.name, "dir": e.is_dir, "size": e.size,
+                    })).collect();
+                    guard.files_state = Some(serde_json::json!({"path": path, "entries": items}));
+                    guard.dirty = true;
+                }
+                crate::app::UiEvent::DirError { error, .. } => {
+                    uilog(&format!("webui: dir hata {error}"));
+                    let mut guard = state.lock().unwrap();
+                    guard.files_state = Some(serde_json::json!({"error": error}));
+                    guard.dirty = true;
+                }
                 crate::app::UiEvent::PeerFound(peer) => apply_peer_found(&state, &peer),
                 crate::app::UiEvent::PeerLost(name) => {
                     let mut guard = state.lock().unwrap();
@@ -539,6 +605,9 @@ pub fn run() -> ! {
                 guard.dirty = false;
                 let devices: Vec<&DeviceJson> = guard.devices.values().collect();
                 let mut payload = serde_json::json!({ "devices": devices });
+                if let Some(fs) = guard.files_state.take() {
+                    payload["files"] = fs;
+                }
                 if !guard.chat_pending.is_empty() {
                     let msgs: Vec<serde_json::Value> = guard.chat_pending.drain(..)
                         .map(|(me, text)| serde_json::json!({"me": me, "text": text}))

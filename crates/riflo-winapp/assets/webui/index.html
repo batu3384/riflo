@@ -497,6 +497,41 @@ h1.title {
 }
 body { border-radius: 10px; overflow: hidden; }
 
+/* ---- files panel ---- */
+.files-panel {
+  position: absolute; top: 0; right: 0; bottom: 0; width: 340px; z-index: 30;
+  background: rgba(18,24,34,0.92); backdrop-filter: blur(28px) saturate(1.5);
+  border-left: 1px solid rgba(255,255,255,0.09);
+  display: none; flex-direction: column;
+  animation: chatin 0.25s cubic-bezier(0.2,0.9,0.25,1);
+}
+.files-panel.open { display: flex; }
+.files-head { padding: 14px 16px 10px; border-bottom: 1px solid rgba(255,255,255,0.07); display: flex; align-items: center; gap: 10px; }
+.files-head .ftitle { font-size: 14px; font-weight: 700; flex: 1; }
+.files-back {
+  background: rgba(255,255,255,0.08); border: none; color: #fff; border-radius: 7px;
+  width: 24px; height: 24px; cursor: pointer; font-size: 13px; display: none;
+}
+.files-back.show { display: block; }
+.files-path { font-size: 11px; color: rgba(255,255,255,0.4); padding: 6px 16px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.files-list { flex: 1; overflow-y: auto; padding: 8px 8px; }
+.files-row {
+  display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 8px;
+  cursor: pointer; font-size: 13px;
+}
+.files-row:hover { background: rgba(255,255,255,0.07); }
+.files-row .fname { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files-row .fsize { font-size: 11px; color: rgba(255,255,255,0.35); }
+.files-row svg { width: 15px; height: 15px; flex-shrink: 0; color: rgba(120,190,255,0.9); }
+.files-row.file svg { color: rgba(255,255,255,0.5); }
+.files-row .fdl {
+  background: none; border: none; color: rgba(86,176,255,0.9); cursor: pointer;
+  font-size: 11px; padding: 3px 8px; border-radius: 6px; opacity: 0;
+}
+.files-row:hover .fdl { opacity: 1; }
+.files-row .fdl:hover { background: rgba(86,176,255,0.15); }
+.files-status { padding: 10px 16px; font-size: 12px; color: rgba(255,255,255,0.45); }
+
 /* ---- session view (tam ekran video) ---- */
 .session {
   position: fixed; inset: 0; z-index: 30; display: none;
@@ -770,6 +805,14 @@ body { border-radius: 10px; overflow: hidden; }
       <button class="chat-send" id="chat-send">↑</button>
     </div>
   </div>
+  <div class="files-panel" id="files-panel">
+    <div class="files-head">
+      <button class="files-back" id="files-back">‹</button>
+      <div class="ftitle" data-l10n="Dosyalar">Dosyalar</div>
+    </div>
+    <div class="files-path" id="files-path"></div>
+    <div class="files-list" id="files-list"><div class="files-status" data-l10n="Yükleniyor…">Yükleniyor…</div></div>
+  </div>
   <div class="tb-pop" id="pop-quality">
     <button class="tb-pop-item" data-q="fluent"><span class="tick"></span><span data-l10n="Akıcı">Akıcı</span></button>
     <button class="tb-pop-item active" data-q="balanced"><span class="tick">✓</span><span data-l10n="Dengeli">Dengeli</span></button>
@@ -967,6 +1010,9 @@ function rifloUpdate(json) {
   if (data.chat) {
     data.chat.forEach(m => addChatBubble(m.me, m.text));
   }
+  if (data.files) {
+    FilesPanel.render(data.files);
+  }
   if (data.session) {
     if (data.session.state === 'paired') {
       // eslestirme tamamlandi — macos akisi: otomatik baglan
@@ -1029,6 +1075,11 @@ document.addEventListener('click', e => {
 
 // ---- l10n ----
 const L10N = {
+    'Dosyalar': 'Files',
+    'Yükleniyor…': 'Loading…',
+    'Klasör boş': 'Folder is empty',
+    'İndir': 'Download',
+    'İndiriliyor…': 'Downloading…',
     'Sohbet': 'Chat',
     'Henüz mesaj yok': 'No messages yet',
     'Mesaj yaz…': 'Type a message…',
@@ -1426,7 +1477,84 @@ document.getElementById('tb-settings').addEventListener('click', () => {
   closePops();
   if (!was) pop.classList.add('open');
 });
-document.getElementById('tb-files').addEventListener('click', () => sendCmd({ cmd: 'session_files' }));
+// files paneli
+const FilesPanel = {
+  path: '',
+  open() {
+    document.getElementById('files-panel').classList.add('open');
+    document.getElementById('chat-panel').classList.remove('open');
+    this.path = '';
+    this.load('');
+  },
+  close() {
+    document.getElementById('files-panel').classList.remove('open');
+  },
+  load(path) {
+    document.getElementById('files-list').innerHTML = '<div class="files-status">' + T('Yükleniyor…') + '</div>';
+    document.getElementById('files-back').classList.toggle('show', path !== '');
+    sendCmd({ cmd: 'files_list', path });
+  },
+  render(data) {
+    const list = document.getElementById('files-list');
+    list.innerHTML = '';
+    if (data.error) {
+      list.innerHTML = '<div class="files-status">' + esc(data.error) + '</div>';
+      return;
+    }
+    this.path = data.path || '';
+    document.getElementById('files-path').textContent = this.path || '/';
+    document.getElementById('files-back').classList.toggle('show', this.path !== '');
+    const entries = (data.entries || []).slice().sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name));
+    if (!entries.length) {
+      list.innerHTML = '<div class="files-status">' + T('Klasör boş') + '</div>';
+      return;
+    }
+    entries.forEach(en => {
+      const row = document.createElement('div');
+      row.className = 'files-row' + (en.dir ? '' : ' file');
+      const icon = en.dir
+        ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>'
+        : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/></svg>';
+      const size = en.dir ? '' : '<span class="fsize">' + fmtSize(en.size) + '</span>';
+      const dl = en.dir ? '' : '<button class="fdl">' + T('İndir') + '</button>';
+      row.innerHTML = icon + '<span class="fname">' + esc(en.name) + '</span>' + size + dl;
+      if (en.dir) {
+        row.addEventListener('click', () => {
+          const sep = this.path.includes('\\') ? '\\' : '/';
+          const base = this.path && !this.path.endsWith(sep) ? this.path + sep : this.path;
+          this.load(base + en.name);
+        });
+      } else {
+        row.querySelector('.fdl').addEventListener('click', ev => {
+          ev.stopPropagation();
+          const sep = this.path.includes('\\') ? '\\' : '/';
+          const base = this.path && !this.path.endsWith(sep) ? this.path + sep : this.path;
+          sendCmd({ cmd: 'files_pull', path: base + en.name });
+          ev.target.textContent = T('İndiriliyor…');
+        });
+      }
+      list.appendChild(row);
+    });
+  },
+};
+function fmtSize(n) {
+  if (n < 1024) return n + ' B';
+  if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+  if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
+  return (n / 1073741824).toFixed(2) + ' GB';
+}
+document.getElementById('tb-files').addEventListener('click', () => {
+  const panel = document.getElementById('files-panel');
+  if (panel.classList.contains('open')) FilesPanel.close();
+  else FilesPanel.open();
+});
+document.getElementById('files-back').addEventListener('click', () => {
+  const p = FilesPanel.path;
+  const sep = p.includes('\\') ? '\\' : '/';
+  const trimmed = p.endsWith(sep) ? p.slice(0, -1) : p;
+  const idx = trimmed.lastIndexOf(sep);
+  FilesPanel.load(idx > 0 ? trimmed.slice(0, idx) : '');
+});
 document.querySelectorAll('#pop-quality .tb-pop-item').forEach(btn => {
   btn.addEventListener('click', () => {
     document.querySelectorAll('#pop-quality .tb-pop-item').forEach(b2 => {
