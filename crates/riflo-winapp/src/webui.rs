@@ -409,6 +409,13 @@ pub fn run() -> ! {
                             crate::l10n::save_preference(lang);
                         }
                     }
+                    if key == "remote_access" {
+                        if let Some(host) = crate::host::HOST_STATE.get() {
+                            let on = value.as_bool().unwrap_or(true);
+                            host.remote_access.store(on, std::sync::atomic::Ordering::Relaxed);
+                            uilog(&format!("webui: uzaktan erisim {on}"));
+                        }
+                    }
                 }
                 Cmd::FilesList(path) => {
                     if let Some(session) = &active_session {

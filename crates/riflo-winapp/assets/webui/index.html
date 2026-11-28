@@ -145,6 +145,20 @@ h1.title {
 .remote-sub { font-size: 12.5px; color: var(--text-2); line-height: 1.35; }
 .remote-chevron { color: var(--text-3); width: 16px; height: 16px; flex-shrink: 0; }
 
+/* ---- sidebar toggle + collapse ---- */
+.sidebar-toggle {
+  position: fixed; top: 11px; left: 76px; z-index: 120;
+  width: 28px; height: 28px; border-radius: 7px; border: none;
+  background: transparent; color: rgba(255,255,255,0.55); cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  transition: background 0.15s, color 0.15s;
+}
+.sidebar-toggle:hover { background: rgba(255,255,255,0.09); color: rgba(255,255,255,0.85); }
+.sidebar-toggle svg { width: 16px; height: 16px; }
+.sidebar { transition: margin-left 0.22s cubic-bezier(0.3,0.9,0.3,1), opacity 0.2s; }
+.app.sb-collapsed .sidebar { margin-left: -212px; opacity: 0; pointer-events: none; }
+.app.sb-collapsed .sidebar-toggle { left: 76px; }
+
 /* ---- section header ---- */
 .section-head { display: flex; align-items: baseline; gap: 9px; margin-bottom: 14px; }
 .section-head .sec-icon { width: 17px; height: 17px; color: var(--accent); align-self: center; }
@@ -538,7 +552,7 @@ body { border-radius: 10px; overflow: hidden; }
   background: #000;
 }
 .session.open { display: block; }
-.session canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.session canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
 .session-toolbar {
   position: absolute; left: 50%; bottom: 26px; transform: translateX(-50%);
   display: flex; align-items: center; gap: 4px;
@@ -589,13 +603,14 @@ body { border-radius: 10px; overflow: hidden; }
   <button class="tl close" id="tl-close" title="Kapat"><svg viewBox="0 0 8 8"><path d="M1 1l6 6M7 1L1 7" stroke="#4d0000" stroke-width="1.2"/></svg></button>
   <button class="tl min" id="tl-min" title="Küçült"><svg viewBox="0 0 8 8"><path d="M1 4h6" stroke="#5a4100" stroke-width="1.2"/></svg></button>
   <button class="tl max" id="tl-max" title="Büyüt"><svg viewBox="0 0 8 8"><path d="M1.5 1.5l5 5M6.5 1.5l-5 5" stroke="#004d00" stroke-width="0" fill="none"/><path d="M2 1.5h4v5H2z" stroke="#004d00" stroke-width="1" fill="none"/></svg></button>
+  <button class="sidebar-toggle" id="sb-toggle" title="Kenar çubuğu"><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="2" y="3" width="14" height="12" rx="2.5"/><path d="M7.5 3v12"/></svg></button>
 </div>
 
 <div class="ambient"></div>
 <div class="app">
   <nav class="sidebar">
     <div class="brand">
-      <div class="brand-icon">R</div>
+      <div class="brand-icon"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" style="width:19px;height:19px"><rect x="3" y="4.5" width="18" height="12.5" rx="2"/><path d="M9.5 20.5h5M12 17v3.5"/><path d="M14.8 8.2l-4.6 1.5 1.7 4.4 1-2 2.1-.8z" fill="#fff" stroke="none"/></svg></div>
       <div>
         <div class="brand-name">Riflo</div>
         <div class="brand-sub" data-l10n="Bu PC paylaşımda">Bu PC paylaşımda</div>
@@ -642,7 +657,7 @@ body { border-radius: 10px; overflow: hidden; }
         <div class="section-head">
           <svg class="sec-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49"/><path d="M7.76 16.24a6 6 0 0 1 0-8.49"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M4.93 19.07a10 10 0 0 1 0-14.14"/></svg>
           <span class="section-title" data-l10n="Yakında bulundu">Yakında bulundu</span>
-          <span class="section-detail" data-l10n="Eşleşmek için dokunun">Eşleşmek için dokunun</span>
+          <span class="section-detail" data-l10n="Eşleşmek için tıklayın">Eşleşmek için tıklayın</span>
         </div>
         <div class="nearby-row" id="nearby-row"></div>
       </div>
@@ -752,7 +767,7 @@ body { border-radius: 10px; overflow: hidden; }
 
       <div class="block glass">
         <div class="block-title" data-l10n="Eşleşmiş cihazlar">Eşleşmiş cihazlar</div>
-        <div class="block-sub" data-l10n="Karşı cihazda eşleştirme kodunu gösterin, sonra listeden ona dokunun">Karşı cihazda eşleştirme kodunu gösterin, sonra listeden ona dokunun</div>
+        <div class="block-sub" data-l10n="Karşı cihazda eşleştirme kodunu gösterin, sonra listeden ona tıklayın">Karşı cihazda eşleştirme kodunu gösterin, sonra listeden ona tıklayın</div>
         <div id="settings-paired-list"></div>
       </div>
     </div>
@@ -1091,7 +1106,7 @@ const L10N = {
     "Cihazlar": "Devices", "Bu PC": "This PC", "Ayarlar": "Settings", "Cihazlarınız": "Your devices",
     "Bu PC paylaşımda": "This PC is shared", "Başka ağdaki cihaza bağlan": "Connect to a device on another network",
     "Evden uzaktayken veya hücresel veride — QR ya da kimlikle, uçtan uca şifreli": "Away from home or on cellular — end-to-end encrypted, with QR or identity",
-    "Yakında bulundu": "Found nearby", "Eşleşmek için dokunun": "Tap to pair", "Kayıtlı cihazlar": "Saved devices",
+    "Yakında bulundu": "Found nearby", "Eşleşmek için tıklayın": "Click to pair", "Kayıtlı cihazlar": "Saved devices",
     "Tümü": "All", "Çevrimiçi": "Online", "Uzak erişim açık": "Remote access is on",
     "Uzaktan erişim": "Remote access", "Eşleşmiş cihazlar bu PC'ye bağlanabilir": "Paired devices can connect to this PC",
     "Yeni cihaz ekle": "Add a new device", "iPhone, iPad veya başka bir bilgisayar eklemek için kodu karşı cihaza girin": "Enter the code on the other device to add an iPhone, iPad or another computer",
@@ -1107,7 +1122,7 @@ const L10N = {
     "Kopyaladığınız metin ve görüntüler iki cihaz arasında eşitlenir": "Copied text and images sync between the two devices",
     "Yalnızca yerel ağ": "Local network only", "Açıkken internet üzerinden bağlantı kurulmaz": "When on, no connections over the internet",
     "Bu cihaz": "This device", "Uçtan uca şifreli. Yalnızca eşleştiğiniz cihazlar bağlanabilir.": "End-to-end encrypted. Only devices you pair with can connect.",
-    "Eşleşmiş cihazlar": "Paired devices", "Karşı cihazda eşleştirme kodunu gösterin, sonra listeden ona dokunun": "Show the pairing code on the other device, then tap it in the list",
+    "Eşleşmiş cihazlar": "Paired devices", "Karşı cihazda eşleştirme kodunu gösterin, sonra listeden ona tıklayın": "Show the pairing code on the other device, then click it in the list",
     "Uzak cihaza bağlan": "Connect to remote device", "Bağlanmak istediğiniz cihazın kimliğini yapıştırın": "Paste the identity of the device you want to connect to",
     "Kimlik, karşı cihazın Bu PC sayfasında bulunur": "The identity is on the other device's This PC page",
     "Vazgeç": "Cancel", "Bağlan": "Connect",
@@ -1358,8 +1373,15 @@ const InputFwd = {
     const c = VideoPlayer.canvas;
     if (!c || !VideoPlayer.videoW) return null;
     const rect = c.getBoundingClientRect();
-    const fx = (clientX - rect.left) / rect.width;
-    const fy = (clientY - rect.top) / rect.height;
+    // object-fit: contain letterbox hesabi — video aspect korunuyor
+    const cw = rect.width, ch = rect.height;
+    const va = VideoPlayer.videoW / VideoPlayer.videoH;
+    const ca = cw / ch;
+    let rw, rh, ox, oy;
+    if (ca > va) { rh = ch; rw = ch * va; ox = (cw - rw) / 2; oy = 0; }
+    else { rw = cw; rh = cw / va; ox = 0; oy = (ch - rh) / 2; }
+    const fx = (clientX - rect.left - ox) / rw;
+    const fy = (clientY - rect.top - oy) / rh;
     if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return null;
     return { x: Math.round(fx * VideoPlayer.videoW), y: Math.round(fy * VideoPlayer.videoH) };
   },
@@ -1371,7 +1393,11 @@ const InputFwd = {
 
   attach() {
     const c = document.getElementById('video-canvas');
+    let lastMove = 0;
     c.addEventListener('mousemove', e => {
+      const now = performance.now();
+      if (now - lastMove < 16) return; // ~60hz tavani — network spam onlemi
+      lastMove = now;
       const p = this.scale(e.clientX, e.clientY);
       if (p) this.send({ kind: 'move', x: p.x, y: p.y });
     });
@@ -1400,6 +1426,8 @@ const InputFwd = {
     const keyHandler = (e, down) => {
       if (!this.active) return;
       if (!document.getElementById('session-view').classList.contains('open')) return;
+      // metin alanlari yerel kalmali — chat yazarken tuslar host'a gitmemeli
+      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
       e.preventDefault();
       e.stopPropagation();
       let usage = null;
@@ -1610,6 +1638,15 @@ document.getElementById('chat-input').addEventListener('keydown', e => {
 });
 
 // frameless pencere kontrolleri
+document.getElementById('remote-toggle').addEventListener('click', function() {
+  const on = !this.classList.contains('on');
+  this.classList.toggle('on', on);
+  sendCmd({ cmd: 'setting', key: 'remote_access', value: on });
+});
+document.getElementById('sb-toggle').addEventListener('click', e => {
+  e.stopPropagation();
+  document.querySelector('.app').classList.toggle('sb-collapsed');
+});
 document.getElementById('drag-region').addEventListener('mousedown', e => {
   if (e.button === 0) sendCmd({ cmd: 'window_drag' });
 });

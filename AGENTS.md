@@ -1,3 +1,28 @@
+## WebUI milestone durumu (2026-11-28, commit 7d3f3ed+) — EN GUNCEL, once bunu oku
+
+TAMAMEN KANITLI (uçtan uca, harness ile):
+- Video: HEVC WebCodecs decode + canvas — `video ilk kare render edildi 1280x720` log'u + capture kaniti
+- Dosya transferi: dizin listeleme (mac home pc'de), klasor navigasyonu (Desktop invoke → path degisti), indirme byte-exact (22 byte test dosyasi), host-initiated send_file yakalaniyor
+- Chat client→host: bubble capture'da gorundu
+- Clipboard client→host: harness logunda dogrulandi
+- Pairing: UIA InvokePattern ile PIN akisi tamamlandi
+- Traffic light'lar: minimize UIA ile kanitli (window-state: Minimized)
+- webui artik DEFAULT — argumansiz calistirma webui acar, egui `--egui` fallback
+
+KRITIK MIMARI BILGILER:
+- Dosya alimi KALICI accept loop ile — pull yaniti offer stream'i PullResult'tan SONRA gelir, gecici loop yarisi kaybeder (bu bug cozuldu)
+- UIA InvokePattern input injection'in yapamadigini yapar — kartlar role=button + aria-label (online + peer8), dosya klasorleri klasor-<name> label'i
+- UIA ssh'den interactive desktop'u GOREMEZ — scheduled task zorunlu; cikti dosyaya yazilip scp ile okunur
+- Pencere class'i `Window Class` isim `Riflo` (winit degil!) — FindFirst NameProperty ile
+- Video: object-fit contain + letterbox-correct scale (aspect korunuyor)
+- mousemove 16ms throttle, chat input focus'tayken tuslar host'a GITMEZ (input leak fix)
+
+KANIT BEKLEYEN (kullanici testi):
+- Mouse/keyboard input uctan uca — zincir statik tam, harness /tmp/riflo-host-input.log ile dogrulanacak
+- Chat host→client — macos menu cubugundan gonderilecek, badge+bubble gorunmeli
+
+---
+
 ## Tiling artifact — GUNCEL DURUM (decode.rs stride fix commit'li ama BELIRSIZ)
 
 Lock2D satir-satir kopya eklendi (decode.rs). Son capture: karolu yapi degisti — artik
