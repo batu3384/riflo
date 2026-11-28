@@ -1138,8 +1138,12 @@ function rifloUpdate(payload) {
       // yaris korumasi: yeni connect hemen once basladiysa bayat closed/failed dusur
       if (window._sessionOpenedAt && Date.now() - window._sessionOpenedAt < 1500) {
         jslog('bayat session-state dusuruldu: ' + data.session.state);
-      } else {
+      } else if (window._userClosed) {
         closeSession();
+      } else {
+        // kullanici kapatmadi — ag kopmasi: macos RemoteSession.scheduleReconnect
+        // pattern'i (1/2/4/8sn backoff, 4 deneme, sonra kullaniciya birak)
+        scheduleReconnect();
       }
     } else {
       document.getElementById('session-status').style.display = '';
@@ -1353,7 +1357,26 @@ const VideoPlayer = {
     this.running = true;
     this.lastSeq = 0;
     this.frames = 0;
+    this._lastFrameAt = Date.now();
+    // stall watchdog: 5sn frame gelmezse ag kopmasi say — reconnect tetikle.
+    // (quic idle timeout 30sn+; hard-kill'de fin gitmez, muadiller heartbeat ile
+    // 3-5sn'de tespit eder — bizim client-side esdegeri bu)
+    this._watchdog = setInterval(() => {
+      if (!this.running || window._userClosed) return;
+      if (Date.now() - this._lastFrameAt > 5000) {
+        jslog('video stall 5sn — reconnect tetikleniyor');
+        clearInterval(this._watchdog);
+        if (!window._reconnectInFlight) {
+          window._reconnectInFlight = true;
+          scheduleReconnect();
+        }
+      }
+    }, 1000);
     this.poll();
+  },
+
+  noteFrame() {
+    this._lastFrameAt = Date.now();
   },
 
   onDecoderError() {
@@ -1368,6 +1391,7 @@ const VideoPlayer = {
 
   stop() {
     this.running = false;
+    if (this._watchdog) { clearInterval(this._watchdog); this._watchdog = null; }
     if (this.decoder && this.decoder.state !== 'closed') {
       try { this.decoder.close(); } catch (_) {}
     }
@@ -1407,6 +1431,7 @@ const VideoPlayer = {
         this.ctx.drawImage(frame, 0, 0);
         frame.close();
         this.frames++;
+        this.noteFrame();
         if (this.frames === 1) {
           document.getElementById('session-status').style.display = 'none';
           jslog('video ilk kare render edildi ' + dw + 'x' + dh);
@@ -1595,6 +1620,8 @@ InputFwd.attach();
 function openSession(peer, name) {
   window._sessionOpenedAt = Date.now();
   window._sessionPeer = peer;
+  window._userClosed = false;
+  window._reconnectAttempt = 0;
   document.getElementById('session-view').classList.add('open');
   const tb = document.querySelector('.session-toolbar');
   tb.classList.add('visible');
@@ -1605,7 +1632,36 @@ function openSession(peer, name) {
   InputFwd.active = true;
   if (!VideoPlayer.running) VideoPlayer.start();
 }
+// ag kopmasinda otomatik yeniden baglanma — backoff 1/2/4/8sn, 4 deneme.
+// reconnect sirasinda session view acik kalir, status overlay durumu gosterir.
+function scheduleReconnect() {
+  window._reconnectAttempt = (window._reconnectAttempt || 0) + 1;
+  const attempt = window._reconnectAttempt;
+  if (attempt > 4) {
+    jslog('reconnect 4 denemede basarisiz — oturum kapatiliyor');
+    window._userClosed = true;
+    closeSession();
+    return;
+  }
+  VideoPlayer.stop();
+  InputFwd.active = false;
+  const st = document.getElementById('session-status');
+  st.style.display = '';
+  st.textContent = (T('Bağlantı koptu') || 'Bağlantı koptu') + ' — ' + attempt + '/4 ' + (T('yeniden deneniyor') || 'yeniden deneniyor') + '…';
+  jslog('reconnect deneme ' + attempt + '/4');
+  const delay = Math.pow(2, attempt - 1) * 1000;
+  setTimeout(() => {
+    window._reconnectInFlight = false;
+    if (window._userClosed) return;
+    // rust tarafina yeniden connect — session-state connected gelince video akar
+    window._sessionOpenedAt = Date.now();
+    sendCmd({ cmd: 'connect', peer: window._sessionPeer });
+  }, delay);
+}
+
 function closeSession() {
+  window._userClosed = true;
+  window._reconnectAttempt = 0;
   document.getElementById('session-view').classList.remove('open');
   sendCmd({ cmd: 'disconnect' });
   InputFwd.active = false;
