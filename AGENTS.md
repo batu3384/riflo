@@ -8,7 +8,7 @@ PC → harness input zinciri uçtan uca doğrulandı:
 
 Windows client feature parity kanıt matrisi (hepsi gerçek PC + harness e2e):
 video 60fps HEVC ✓, ses pcm ✓, input mouse+keyboard ✓, chat çift yön ✓,
-dosya transferi her iki yön byte-exact ✓, pano ✓ (protokol), self-heal ✓,
+dosya transferi her iki yön byte-exact ✓, pano e2e ✓ (pc-pano-e2e-777/888 harness input log'da — clipboard harness'ın stdout'una DEĞİL /tmp/riflo-host-input.log'a yazıyor, teşhis tuzağı), self-heal ✓,
 churn 8-cycle ✓.
 
 ## Chat parity durumu (bu oturum doğrulandı)
