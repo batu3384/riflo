@@ -194,7 +194,7 @@ async fn discover_host(timeout_secs: u64) -> Result<DiscoveredPeer, String> {
 
 /// Net tarafını kurar; UI thread kanallarını döner.
 async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
-    let (endpoint, _identity, _trusted, _pairing) = crate::identity::client_endpoint().await?;
+    let (endpoint, _identity, trusted, _pairing) = crate::identity::client_endpoint().await?;
     let discovered = match peer {
         Some(peer) => {
             // LAN adresleriyle doğrudan vur — relay/discovery yarışı yerel ağda
@@ -342,9 +342,13 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
     )
     .await
     .map_err(|e| {
-        // asimetrik trust self-heal: host bizi untrusted reddettiyse kullanıcıya
-        // yeniden eşleştirme gerektiğini açıkça söyle — sessiz generic hata yerine
+        // asimetrik trust self-heal: host bizi untrusted reddettiyse stale trust
+        // kaydını düşür (Swift tarafıyla parity) — sonraki deneme connect yerine
+        // eşleştirme akışına yönlenir; kullanıcıya da açıkça söylenir
         if conn_probe.closed_as_untrusted() {
+            if let Ok(key) = riflo_crypto::DevicePublicKey::from_bytes(discovered.peer_id.as_bytes()) {
+                let _ = trusted.revoke(&key);
+            }
             "UNTRUSTED: host bu cihazı tanımıyor — yeniden eşleştirme gerekli (host yeniden kurulmuş veya trust kayıtları silinmiş olabilir)".to_string()
         } else {
             format!("oturum açılamadı: {e}")

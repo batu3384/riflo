@@ -805,8 +805,16 @@ pub fn run() -> ! {
                 }
                 crate::shared::UiEvent::SessionFailed { peer, error } => {
                     uilog(&format!("webui: session failed {peer}: {error}"));
+                    // untrusted rejection typed işaretlenir — js tarafı reconnect
+                    // loop'una GİRMEZ, re-pair sheet açar (self-heal zinciri)
+                    let untrusted = error.starts_with("UNTRUSTED:");
                     let mut guard = state.lock().unwrap();
-                    guard.session_state = Some(serde_json::json!({"state": "failed", "message": error}));
+                    guard.session_state = Some(serde_json::json!({
+                        "state": "failed",
+                        "message": error,
+                        "untrusted": untrusted,
+                        "peer": peer,
+                    }));
                     guard.dirty = true;
                 }
                 crate::shared::UiEvent::PairResult(Ok(())) => {

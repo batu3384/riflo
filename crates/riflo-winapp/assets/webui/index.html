@@ -1044,6 +1044,7 @@ document.addEventListener('click', e => {
       window._pairPeer = pid;
       document.getElementById('pair-sheet-devname').textContent = nm;
       document.getElementById('pair-input').value = '';
+      document.getElementById('pair-error').classList.remove('visible');
       openSheet('pair-sheet');
     } else {
       sendCmd({ cmd: 'connect', peer: pid });
@@ -1052,7 +1053,7 @@ document.addEventListener('click', e => {
     return;
   }
   const pair = e.target.closest('[data-pair]');
-  if (pair) { e.stopPropagation(); window._pairPeer = pair.dataset.pair; const nm = pair.closest('.pill') ? pair.closest('.pill').querySelector('.pill-name').textContent : ''; document.getElementById('pair-sheet-devname').textContent = nm; document.getElementById('pair-input').value = ''; openSheet('pair-sheet'); return; }
+  if (pair) { e.stopPropagation(); window._pairPeer = pair.dataset.pair; const nm = pair.closest('.pill') ? pair.closest('.pill').querySelector('.pill-name').textContent : ''; document.getElementById('pair-sheet-devname').textContent = nm; document.getElementById('pair-input').value = ''; document.getElementById('pair-error').classList.remove('visible'); openSheet('pair-sheet'); return; }
   const filter = e.target.closest('[data-filter]');
   if (filter) {
     state.filter = filter.dataset.filter;
@@ -1156,6 +1157,22 @@ function rifloUpdate(payload) {
         jslog('bayat session-state dusuruldu: ' + data.session.state);
       } else if (window._userClosed) {
         closeSession();
+      } else if (data.session.untrusted) {
+        // self-heal: host bizi untrusted reddetti — rust tarafi stale trust kaydini
+        // zaten düşürdü. reconnect loop'una girmek host'un reddini sonsuza dek
+        // tekrarlar; onun yerine re-pair sheet'i hedef cihaz için doğrudan aç
+        closeSession();
+        const peer = data.session.peer || window._sessionPeer;
+        window._pairPeer = peer || '';
+        const dev = state.devices.find(d => d.peer_id === peer);
+        document.getElementById('pair-sheet-devname').textContent = dev ? (dev.name || '') : (peer || '').slice(0, 12);
+        document.getElementById('pair-input').value = '';
+        const err = document.getElementById('pair-error');
+        err.textContent = currentLang() === 'tr'
+          ? 'Karşı cihaz bu cihazı tanımıyor — yeniden eşleştirme gerekli'
+          : 'The other device no longer recognizes this device — re-pairing required';
+        err.classList.add('visible');
+        openSheet('pair-sheet');
       } else {
         // kullanici kapatmadi — ag kopmasi: macos RemoteSession.scheduleReconnect
         // pattern'i (1/2/4/8sn backoff, 4 deneme, sonra kullaniciya birak)
