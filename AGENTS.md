@@ -5,6 +5,8 @@
 - **Windows PNG pano** iki yön implementeymiş — matris kaydı stale'di, düzeltildi.
 - **Flutter PC toolchain**: zip zip64 yüzünden tar.exe/Expand-Archive açamadı; çözüm 7-Zip. `C:\flutter-lan.zip` sha256 Mac'le eşleşiyor. Extract hedefi `C:\flutter-extract\flutter`. rustup+VS2022+cmake hazır.
 - Bilinen tuzak: PC'ye scp BÜYÜYEN dosyada partial kopyalar — sha256 doğrula.
+- **Windows installer kanıtlı**: Inno 6.7.4 PC'de kurulu (`C:\Program Files (x86)\Inno Setup 6`), `scripts/windows-installer.iss` ile `riflo-setup-0.1.0.exe` 5.9MB build edildi. Tuzaklar: iss `scripts/` altında çalıştırılmalı (`..\dist` path'i), winrm session'da GUI kurulum takılır — elevated scheduled task (RunLevel Highest) çalışıyor.
+- **Flutter PC build fizibilitesi TAM**: toolchain + build + launch hepsi kanıtlı.
 
 ## Cross-platform strateji (2026-11-28 aksam, commit de6a637+) — EN GUNCEL, once bunu oku
 
