@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/riflo-winapp",
+    "crates/riflo-winservice",
     "crates/riflo-protocol",
     "crates/riflo-crypto",
     "crates/riflo-net",

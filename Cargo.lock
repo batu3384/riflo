@@ -4226,6 +4226,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "riflo-winservice"
+version = "0.1.0"
+dependencies = [
+ "windows 0.62.2",
+]
+
+[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"

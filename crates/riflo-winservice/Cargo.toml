@@ -1,0 +1,21 @@
+[package]
+name = "riflo-winservice"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Riflo Windows service: Session-0 agent lifecycle host"
+
+[[bin]]
+name = "riflo-service"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Services",
+    "Win32_System_RemoteDesktop",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+] }
