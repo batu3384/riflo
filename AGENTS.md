@@ -27,11 +27,17 @@ video akışı. cdp-pair.js notu: trusted+online cihazlarda pair butonu OLMAZ �
   düşer — video 1fps + stall watchdog sahte reconnect loop'u. Fix: üç browser
   argümanı (Discord/Teams kalıbı) + watchdog document.hidden guard. Sonrası
   kilitli konsolda ~62fps.
-- **HEVC decode Windows'ta kırık**: webcodecs hevc hardware decode karelerin
-  çoğunu yutuyor (1-2fps) vs h264 (7-25fps) — bilinen issue, hvcc description
-  tam çözmüyor. Caps'ten HEVC biti düşürüldü — host h264 gönderiyor.
-  shortcut: hevc bit 0, windows hevc decode düzelince geri aç. Harness codec
-  testi: `--codec h264` argümanıyla restart.
+- **HEVC decode Windows'ta ÇÖZÜLDÜ — "hardware kare yutuyor" teşhisi YANLIŞMIŞ**:
+  asıl kök webui keyframe-gate reconfigure bug'ıydı. hvcc async fetch (ve vps/sps/pps
+  sync extract) decoder'ı close edip yeniden configure ederken `_keySeen` resetlenmiyordu
+  — fresh decoder'a delta chunk basılıyor, error loop'a giriyordu (keyframe required
+  spam'i). Fix sonrası sustained **60fps hevc** ölçüldü (decodeQueueSize=0, spam 0).
+  Caps'e hevc bit'i geri eklendi. Genel ders: decoder her close/reconfigure edildiğinde
+  keyframe gate resetlenmeli — fresh decoder her zaman keyframe ister.
+- **Windows ses e2e kanıtlı**: harness 20ms pcm akışı → wire → reassembly →
+  audio_pcm_callback → WasapiRender.write_pcm zinciri kesintisiz (pcm frame #1000+,
+  hata yok). Gözlemlenebilirlik: `ses: pcm frame #N` logları riflo-ui.log'da.
+  Harness pcm'i sessiz (repeating 0) — plumbing testi, duyulabilirlik değil.
 - **CDP WebView2 runtime 158**: `--remote-debugging-port` default EBWebView
   user-data-dir ile YOKSAYILIYOR (chromium 136+ kısıtı) — WEBVIEW2_USER_DATA_FOLDER
   custom path şart. wmic windows 11'de yok — EncodedCommand veya scp ps1 dosyası.

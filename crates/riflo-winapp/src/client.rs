@@ -373,15 +373,14 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
         }
     })?);
 
-    // istemci yetenekleri: H264 decode, 120fps tavanı.
-    // HEVC biti BİLİNÇLİ kapalı: windows webcodecs hevc hardware decode hvcc akışında
-    // bile karelerin çoğunu yutuyor (1-2fps vs h264 25fps+ — ölçümlü, bilinen issue).
-    // hevc decode edilebilir ilan edilirse host hevc gönderir ve kullanıcı donmuş
-    // video görür — doğrusu decode gerçekten düzelene dek h264 istemek.
-    // shortcut: hevc bit 0 kapalı, windows hevc decode zinciri düzelince geri aç
+    // istemci yetenekleri: HEVC+H264 decode, 120fps tavanı.
+    // not: hevc decode "hardware kare yutuyor" sanılıyordu — asıl kök webui
+    // keyframe-gate reconfigure bug'ıydı (hvcc async fetch sonrası _keySeen
+    // resetlenmiyordu, decoder error loop'a giriyordu). fix sonrası hevc
+    // sustained 60fps ölçüldü — hevc bandwidth/kalite avantajıyla geri açık.
     let _ = session
         .send_control(riflo_protocol::ControlMessage::Capabilities {
-            capabilities: (1 << 4) | (1 << 7) | (1 << 8) | (1 << 10) | (1 << 11),
+            capabilities: (1 << 0) | (1 << 4) | (1 << 7) | (1 << 8) | (1 << 10) | (1 << 11),
             max_fps: 120,
             max_width: 3840,
             max_height: 2160,
