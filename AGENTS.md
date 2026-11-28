@@ -18,12 +18,11 @@ Dosya gonderme (client->host): tb-send butonu + surukle-birak. GetOpenFileNameW 
 event loop'u BLOKLIYOR — ayri thread'de aciliyor, secim Cmd::FileDrop olarak geri donuyor.
 send_files() toast bildirimi basar (state.notice). windows crate feature: Win32_UI_Controls_Dialogs.
 
-Video decoder output durmasi (2026-11-28, ACIDIRLI ARASTIRMA): harness statik gradyaninda
-wire'dan byte akmaya devam ederken (64kbps) WebCodecs output callback 17 frame'de duruyor,
-queue=0 state=configured. Bitrate/fps stats dogru olcuyor — sorun decoder tarafinda. Suphe:
-harness sentetik capture statik icerikte encoder frame-skip yapiyor ya da delta zinciri bozuk.
-Gercek hareketli icerikte (PC kullanicisi) reproduce edilmeli — edilirse keyframe istegi
-(control channel) ya da decoder reset gerekebilir.
+Video decoder output durmasi COZULDU (c5b6d3a): kok neden tek-slot wire tap'in frame
+kaybettirmesiydi — ring buffer (48 kare) + multi-frame concat response + seq gap tespiti.
+Ayrica _keySeen/lastSeq session kapanisinda resetlenmiyordu (yeni connect'te decoder
+keyframe'siz delta ile boguluyordu). Kanit: output surekli, 17-18fps stabil.
+DERS: frame zinciri tasiyan polling tasarimlari her zaman ring buffer olmali, tek slot asla.
 
 Yaris fix (2026-11-28): disconnect sonrasi hizli reconnect'te bayat closed/failed push'u yeni
 session'i kapatiyordu — Connect cmd'sinde stale state dusuruluyor + js'de openSession 1.5s guard'i.

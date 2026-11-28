@@ -301,8 +301,14 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
             audio_pcm_callback: {
                 let mut render = riflo_host_win::WasapiRender::new().ok().map(SendRender);
                 Box::new(move |pcm: &[i16]| {
+                    // mute'da underrun glitch'i yerine sessizlik yazilir
                     if let Some(render) = render.as_mut() {
-                        let _ = render.0.write_pcm(pcm);
+                        if AUDIO_MUTED.load(std::sync::atomic::Ordering::Relaxed) {
+                            let zeros = vec![0i16; pcm.len()];
+                            let _ = render.0.write_pcm(&zeros);
+                        } else {
+                            let _ = render.0.write_pcm(pcm);
+                        }
                     }
                 })
             },
@@ -926,4 +932,6 @@ pub fn connect_shared(peer: PeerId, tx: std_mpsc::Sender<crate::app::UiEvent>) {
 
 /// WebUI video yolu icin wire-bitstream tap'i: (codec_wire, keyframe, annexb_bytes).
 /// yalnizca webui modu kurar; egui'de hic set edilmez, maliyeti yoktur.
+pub static AUDIO_MUTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub static WIRE_TAP: std::sync::OnceLock<std::sync::Arc<dyn Fn(u8, bool, &[u8]) + Send + Sync>> = std::sync::OnceLock::new();

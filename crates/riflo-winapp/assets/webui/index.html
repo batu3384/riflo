@@ -589,7 +589,9 @@ body { border-radius: 10px; overflow: hidden; }
   box-shadow: 0 12px 40px rgba(0,0,0,0.5);
   opacity: 0; transition: opacity 0.25s;
 }
-.session:hover .session-toolbar, .session-toolbar:hover { opacity: 1; }
+.session-toolbar.visible { opacity: 1; }
+.session-toolbar { transition: opacity .22s ease; pointer-events: none; }
+.session-toolbar.visible { pointer-events: auto; }
 .tb-btn { position: relative;
   width: 42px; height: 42px; border-radius: 50%; border: none;
   background: transparent; color: rgba(255,255,255,0.85); cursor: pointer;
@@ -881,6 +883,10 @@ body { border-radius: 10px; overflow: hidden; }
     </button>
     <button class="tb-btn" id="tb-send" title="Dosya gönder">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/><path d="M12 17v-6"/><path d="M9 13.5 12 10.5l3 3"/></svg>
+    </button>
+    <button class="tb-btn" id="tb-audio" title="Ses">
+      <svg id="tb-audio-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+      <svg id="tb-audio-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" style="display:none"><path d="M11 5 6 9H2v6h4l5 4z"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>
     </button>
     <button class="tb-btn" id="tb-chat" title="Sohbet">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></svg>
@@ -1544,6 +1550,9 @@ InputFwd.attach();
 function openSession(peer, name) {
   window._sessionOpenedAt = Date.now();
   document.getElementById('session-view').classList.add('open');
+  const tb = document.querySelector('.session-toolbar');
+  tb.classList.add('visible');
+  setTimeout(() => tb.classList.remove('visible'), 4000);
   document.getElementById('session-title').textContent = name;
   document.getElementById('session-status').style.display = '';
   document.getElementById('session-status-text').textContent = T('Bağlanıyor…');
@@ -1555,8 +1564,39 @@ function closeSession() {
   sendCmd({ cmd: 'disconnect' });
   InputFwd.active = false;
   VideoPlayer.stop();
+  audioMuted = false;
+  document.getElementById('tb-audio-on').style.display = '';
+  document.getElementById('tb-audio-off').style.display = 'none';
 }
 document.getElementById('tb-close').addEventListener('click', closeSession);
+
+// toolbar auto-hide — macos parity: ust 64px ya da toolbar uzeri, 4sn sonra gizlenir
+(function() {
+  const sv = document.getElementById('session-view');
+  const tb = document.querySelector('.session-toolbar');
+  let hideTimer = null;
+  function showToolbar(sticky) {
+    tb.classList.add('visible');
+    clearTimeout(hideTimer);
+    if (!sticky) {
+      hideTimer = setTimeout(() => tb.classList.remove('visible'), 4000);
+    }
+  }
+  sv.addEventListener('mousemove', e => {
+    const r = sv.getBoundingClientRect();
+    if (e.clientY - r.top < 64) showToolbar(false);
+  });
+  // drag-region ust seridi event'leri yutuyor — orada da toolbar tetiklenmeli
+  const dr = document.querySelector('.drag-region');
+  if (dr) dr.addEventListener('mousemove', () => {
+    if (sv.classList.contains('open')) showToolbar(false);
+  });
+  tb.addEventListener('mouseenter', () => showToolbar(true));
+  tb.addEventListener('mouseleave', () => {
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(() => tb.classList.remove('visible'), 4000);
+  });
+})();
 
 document.getElementById('tb-fullscreen').addEventListener('click', () => {
   const sv = document.getElementById('session-view');
@@ -1616,6 +1656,14 @@ document.getElementById('tb-monitor').addEventListener('click', e => {
   const was = pop.classList.contains('open');
   closePops();
   if (!was) pop.classList.add('open');
+});
+let audioMuted = false;
+document.getElementById('tb-audio').addEventListener('click', () => {
+  audioMuted = !audioMuted;
+  document.getElementById('tb-audio-on').style.display = audioMuted ? 'none' : '';
+  document.getElementById('tb-audio-off').style.display = audioMuted ? '' : 'none';
+  document.getElementById('tb-audio').classList.toggle('muted', audioMuted);
+  sendCmd({ cmd: 'audio_mute', muted: audioMuted });
 });
 document.getElementById('tb-send').addEventListener('click', () => {
   sendCmd({ cmd: 'file_send' });

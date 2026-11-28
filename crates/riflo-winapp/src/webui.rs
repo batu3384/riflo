@@ -38,6 +38,7 @@ enum Cmd {
     PairStart,
     PairEnd,
     Disconnect,
+    AudioMute { muted: bool },
     Forget { peer: String },
     Setting { key: String, value: serde_json::Value },
     SessionAction(String),
@@ -69,6 +70,9 @@ fn parse_cmd(body: &str) -> Option<Cmd> {
         "pair_start" => Some(Cmd::PairStart),
         "pair_end" => Some(Cmd::PairEnd),
         "disconnect" => Some(Cmd::Disconnect),
+        "audio_mute" => Some(Cmd::AudioMute {
+            muted: v.get("muted")?.as_bool()?,
+        }),
         "forget" => Some(Cmd::Forget { peer: v.get("peer")?.as_str()?.to_string() }),
         "setting" => Some(Cmd::Setting {
             key: v.get("key")?.as_str()?.to_string(),
@@ -448,12 +452,17 @@ pub fn run() -> ! {
                 }
                 Cmd::Disconnect => {
                     uilog("webui: disconnect");
+                    crate::client::AUDIO_MUTED.store(false, std::sync::atomic::Ordering::Relaxed);
                     active_input_tx = None;
                     active_peer = None;
                     active_session = None;
                     let mut guard = state.lock().unwrap();
                     guard.session_state = Some(serde_json::json!({"state": "closed"}));
                     guard.dirty = true;
+                }
+                Cmd::AudioMute { muted } => {
+                    crate::client::AUDIO_MUTED.store(muted, std::sync::atomic::Ordering::Relaxed);
+                    uilog(&format!("webui: audio mute={muted}"));
                 }
                 Cmd::Forget { peer } => {
                     uilog(&format!("webui: forget {peer}"));
