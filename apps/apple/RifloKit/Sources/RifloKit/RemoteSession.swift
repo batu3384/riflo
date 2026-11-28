@@ -282,6 +282,7 @@ public final class RemoteSession: Identifiable {
                 // düşür — sonraki deneme doğrudan connect yerine eşleştirme akışı açar
                 if case .untrustedByHost = (error as? RifloError) ?? .closed {
                     try? client.revokePeer(deviceId)
+                    NotificationCenter.default.post(name: .rifloTrustDidChange, object: nil)
                 }
                 let message = (error as? RifloError)?.userFacingMessage ?? L10n.s("Bağlantı kurulamadı.")
                 await self?.didFail(message)

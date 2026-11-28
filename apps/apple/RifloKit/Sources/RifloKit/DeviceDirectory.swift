@@ -3,6 +3,13 @@ import Network
 import Observation
 import RifloCore
 
+extension Notification.Name {
+    /// Trust kaydı değiştiğinde (örn. asimetrik trust self-heal revoke'u) dizin
+    /// trusted listesini tazeler — aksi halde cihaz eşleşmiş görünmeye devam eder
+    /// ve dokunma pairing yerine başarısız connect dener.
+    static let rifloTrustDidChange = Notification.Name("rifloTrustDidChange")
+}
+
 /// Cihazlarım: mDNS keşfi + eşleşme kayıtları + oturumlar tek yerde.
 /// Arayüz yalnızca `devices` listesini ve bu sınıfın eylemlerini kullanır.
 @Observable
@@ -35,12 +42,21 @@ public final class DeviceDirectory {
     private var pathMonitor: NWPathMonitor?
     private let deviceName: String
     private var meta: [String: String]
+    private var trustObserver: NSObjectProtocol?
 
     private static let metaKey = "riflo.deviceMeta"
 
     public init(deviceName: String) {
         self.deviceName = deviceName
         meta = UserDefaults.standard.dictionary(forKey: Self.metaKey) as? [String: String] ?? [:]
+        trustObserver = NotificationCenter.default.addObserver(
+            forName: .rifloTrustDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            // .main kuyruğu main thread garantisi verir — assumeIsolated task hop'suz
+            MainActor.assumeIsolated { self?.refreshTrusted() }
+        }
+        // not: observer deinit'te kaldırılmıyor — closure weak-self tuttuğu için sızıntı
+        // yaratmaz ve dizin uygulama ömrü boyunca yaşar (MainActor deinit erişim engeli)
     }
 
     public var pairedDevices: [Device] { devices.filter(\.isPaired) }
