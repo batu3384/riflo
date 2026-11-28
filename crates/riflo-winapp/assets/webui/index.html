@@ -949,11 +949,14 @@ function render() {
   const online = devs.filter(d => d.online).length;
   const paired = devs.filter(d => d.trusted);
   const nearby = devs.filter(d => d.online && !d.trusted);
+  // macOS LibraryView parity: cevrimici sayimi yalnizca KAYITLI cihazlar icinden —
+  // yoksa yakindaki eslesmemis cihazlar "1 cihaz · 3 cevrimici" celiskisi uretiyordu
+  const onlinePaired = paired.filter(d => d.online).length;
 
   document.getElementById('summary-text').textContent =
     paired.length === 0
       ? (online > 0 ? (currentLang() === 'tr' ? `Yakında ${online} cihaz bulundu` : `${online} device${online>1?'s':''} found nearby`) : T('Ağ taranıyor'))
-      : (currentLang() === 'tr' ? `${paired.length} cihaz · ${online} çevrimiçi` : `${paired.length} device${paired.length>1?'s':''} · ${online} online`);
+      : (currentLang() === 'tr' ? `${paired.length} cihaz · ${onlinePaired} çevrimiçi` : `${paired.length} device${paired.length>1?'s':''} · ${onlinePaired} online`);
 
   // nearby
   const nsec = document.getElementById('nearby-section');

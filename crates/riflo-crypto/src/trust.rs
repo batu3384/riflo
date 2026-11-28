@@ -99,8 +99,17 @@ impl TrustedPeers {
         }
         let Some(entry) = self.entry() else { return Ok(()) };
         let entry = entry?;
-        let Ok(secret) = entry.get_secret() else { return Ok(()) };
-        let Ok(text) = String::from_utf8(secret) else { return Ok(()) };
+        let keyring_text = entry
+            .get_secret()
+            .ok()
+            .and_then(|secret| String::from_utf8(secret).ok());
+        let text = match keyring_text {
+            Some(text) => Some(text),
+            None => self
+                .fallback_file_path()
+                .and_then(|path| std::fs::read_to_string(path).ok()),
+        };
+        let Some(text) = text else { return Ok(()) };
         let loaded = parse_peers(&text);
         let mut peers = self.peers.write().map_err(|_| CryptoError::StorePoisoned)?;
         *peers = loaded;
@@ -115,9 +124,22 @@ impl TrustedPeers {
         }
         let Some(entry) = self.entry() else { return Ok(()) };
         let entry = entry?;
-        entry
-            .set_secret(serialize_peers(&peers).as_bytes())
-            .map_err(|err| CryptoError::Keyring(err.to_string()))
+        let data = serialize_peers(&peers);
+        match entry.set_secret(data.as_bytes()) {
+            Ok(()) => Ok(()),
+            Err(keyring_err) => {
+                // keyring yazimi fail — dosya fallback'i. yoksa trust kayitlari
+                // memory-only kalip restart'ta kayboluyor (windows'ta kanitli)
+                if let Some(path) = self.fallback_file_path() {
+                    if let Some(parent) = path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    return std::fs::write(path, data.as_bytes())
+                        .map_err(|err| CryptoError::Keyring(err.to_string()));
+                }
+                Err(CryptoError::Keyring(keyring_err.to_string()))
+            }
+        }
     }
 
     /// account alani `file:` prefix'i tasiyorsa dosya backend'i — entry() uretmez.
@@ -126,6 +148,30 @@ impl TrustedPeers {
             .as_ref()
             .and_then(|a| a.strip_prefix("file:"))
             .map(std::path::PathBuf::from)
+    }
+
+    /// Keyring'in erisilemedigi ortamlarda (windows servis/ssh oturumu, linux
+    /// headless) dosya fallback'i — identity.rs'deki identity.key kalibiyla ayni.
+    /// Keyring sessizce fail edip trust kayitlari memory-only kalinca her restart'ta
+    /// tum cihazlar yeniden eslesme istiyordu (windows pc test ortaminda kanitli).
+    #[cfg(any(target_os = "windows", target_os = "linux"))]
+    fn fallback_file_path(&self) -> Option<std::path::PathBuf> {
+        let account = self.account.as_ref()?;
+        if account.starts_with("file:") {
+            return None;
+        }
+        let safe: String = account
+            .chars()
+            .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        let base = std::env::var_os(if cfg!(target_os = "windows") { "APPDATA" } else { "HOME" })
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        Some(base.join("Riflo").join(format!("trusted-{safe}.store")))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    fn fallback_file_path(&self) -> Option<std::path::PathBuf> {
+        None
     }
 
     pub fn trust(&self, peer: DevicePublicKey) -> Result<bool> {

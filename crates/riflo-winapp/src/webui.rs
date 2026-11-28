@@ -956,6 +956,20 @@ pub fn run() -> ! {
 
 fn apply_peer_found(state: &Arc<Mutex<UiState>>, peer: &DiscoveredPeer) {
     let id = peer.peer_id.to_string();
+    // kendi advertise'imizi gosterme — macOS DeviceDirectory `id != localPeerId`
+    // parity'si. mdns self-discovery olur; filtrelenmezse kullanici kendi pc'sini
+    // "yakinda bulundu" olarak gorur ve kendine eslesme/connect deneyebilir.
+    // identity bir kez cache'lenir — her peer event'inde keyring erisiminin
+    // blocking/credential-prompt riski discovery task'ini kilitleyebilirdi
+    static LOCAL_KEY: std::sync::OnceLock<Option<riflo_crypto::DevicePublicKey>> = std::sync::OnceLock::new();
+    let local = LOCAL_KEY.get_or_init(|| {
+        crate::identity::load_identity().ok().map(|i| i.public_key())
+    });
+    if let Some(key) = local {
+        if key.as_bytes() == peer.peer_id.as_bytes() {
+            return;
+        }
+    }
     let direct = !peer.direct_addrs.is_empty();
     let mut guard = state.lock().unwrap();
     let entry = guard.devices.entry(id.clone()).or_insert_with(|| DeviceJson {
