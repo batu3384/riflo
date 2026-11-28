@@ -568,7 +568,12 @@ pub fn run() -> ! {
                     crate::client::AUDIO_MUTED.store(false, std::sync::atomic::Ordering::Relaxed);
                     active_input_tx = None;
                     active_peer = None;
-                    active_session = None;
+                    // session'i gercekten kapat — None birakmak zombi birakiyordu:
+                    // task'ler/connection yasamaya devam edip host'a zombi session
+                    // birakiyor, churn sonrasi video decode bir daha kurulamiyordu
+                    if let Some(session) = active_session.take() {
+                        session.shutdown();
+                    }
                     let mut guard = state.lock().unwrap();
                     guard.session_state = Some(serde_json::json!({"state": "closed"}));
                     guard.dirty = true;

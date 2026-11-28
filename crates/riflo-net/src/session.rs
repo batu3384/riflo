@@ -277,10 +277,13 @@ impl HostSession {
         self.peer_capabilities.lock().ok().and_then(|guard| *guard)
     }
 
-    pub fn shutdown(self) {
+    /// Oturumu kapat: task'leri abort eder ve QUIC connection'ı kapatır.
+    /// `&self` — Arc içinden çağrılabilir; abort/close idempotent, çift çağrı zararsız.
+    pub fn shutdown(&self) {
         for task in &self.tasks {
             task.abort();
         }
+        self.connection.close(0, b"shutdown");
     }
 }
 
@@ -583,10 +586,13 @@ impl ClientSession {
         self.peer_capabilities.lock().ok().and_then(|guard| *guard)
     }
 
-    pub fn shutdown(self) {
+    /// Oturumu kapat: task'leri abort eder ve QUIC connection'ı kapatır.
+    /// `&self` — Arc içinden çağrılabilir; abort/close idempotent, çift çağrı zararsız.
+    pub fn shutdown(&self) {
         for task in &self.tasks {
             task.abort();
         }
+        self.connection.close(0, b"shutdown");
     }
 }
 

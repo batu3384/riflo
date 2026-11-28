@@ -5,16 +5,14 @@ sustained), `stats 60 fps · 466 kbps`. Smoke testine temiz-zincir fix'i eklendi
 connect tıklamadan önce `closeSession()` — açık session varken tıklama eski/yeni
 çakışması yaratıyordu (video-surekli fail artefaktı).
 
-**AÇIK BUG ADAYI — session churn birikimi**: uzun yaşayan exe'de ardışık
-connect/disconnect cycle'larından sonra video decode bir daha düzgün kurulamıyor
-(wire akıyor, 1.4Mbps bitrate geliyor, ama decode ~1fps) ve webui disconnect
-spam'i üretiyor (log'da ardışık düzinelerce `webui: disconnect` — stall watchdog
-reconnect loop'u çılgınca dönüyor). Şüpheliler: rust tarafında disconnect'in
-session'ı gerçekten öldürmemesi (ses frame'leri churn boyunca kesintisiz saymaya
-devam ediyordu — eski session zombi kalıyor olabilir), ya da watchdog'un
-document.hidden guard'ına rağmen reconnect storm. Exe restart her şeyi düzeltiyor.
-Repro: 5-10 connect/disconnect cycle sonrası smoke koştur. Öncelik: gerçek
-kullanıcı senaryosunda da birikebilir — orta-yüksek.
+**ÇÖZÜLDÜ — session churn zombi birikimi**: kök, webui disconnect handler'ının
+`active_session = None` yapıp session'ı KAPATMAMASIYDI — task'ler (reassembly,
+audio callback) ve QUIC connection yaşamaya devam ediyor, host'a zombi session
+birikiyordu (ses sayacının churn boyunca kesintisiz artması kanıttı). Fix:
+`ClientSession::shutdown`/`HostSession::shutdown` artık `&self` (Arc'ten
+çağrılabilir) + connection.close() içeriyor; webui disconnect `session.shutdown()`
+çağırıyor. Doğrulama: 8 connect/disconnect cycle sonrası 60fps PASS (churn-test
+protokolü: /tmp/churn-test.js kalıbı), smoke 6/6 yeşil.
 
 ## Asimetrik trust deadlock — GERÇEK ÇÖZÜM e2e kanıtlı (2026-11-28 gece, push faa7954) — EN GÜNCEL
 
