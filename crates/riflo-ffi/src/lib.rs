@@ -13,7 +13,9 @@ use riflo_protocol::InputMessage;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
 
-const VIDEO_CHANNEL_CAPACITY: usize = 256;
+// 60fps burst'lerde ~600-1800 fragment/sn — 256 kapasite ~0.25sn tampon, consumer
+// jitter'inda try_send drop'lari fragment (ve dolayisiyla tum frame) kaybi uretiyordu
+const VIDEO_CHANNEL_CAPACITY: usize = 1024;
 
 /// SECURITY.md §7: kullanıcı yalnızca yerel ağdan bağlantıya izin verebilir —
 /// LanOnly relay/holepunching'i kapatır, yalnızca doğrudan LAN path'i kalır.

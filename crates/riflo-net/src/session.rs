@@ -321,6 +321,16 @@ impl ClientSession {
             audio_pcm_callback,
             mut monitor_list_callback,
         } = pipeline;
+        // fragment wire boyutu (1100 payload + 24 header) negotiated datagram limitini
+        // asarsa video sessiz blackhole'a duser — session start'ta gorunur log birak
+        if let Some(max_size) = connection.max_datagram_size() {
+            let wire_size = 1100 + 24;
+            if max_size < wire_size {
+                eprintln!(
+                    "riflo-net: UYARI negotiated max datagram {max_size} < fragment wire {wire_size} — video delivery imkansız"
+                );
+            }
+        }
         let (control_send, mut control_recv) =
             connection.open_bi_stream(StreamKind::Control).await?;
         let (input_send, mut input_recv) = connection.open_bi_stream(StreamKind::Input).await?;
@@ -343,14 +353,27 @@ impl ClientSession {
                         datagram = video_rx.recv() => {
                             let Some(datagram) = datagram else { break };
                             let now = now_ns();
-                            if let Ok(Some(slot)) = receiver.process_datagram(&datagram, now) {
-                                if let (Ok(meta), Ok(bytes)) = (
-                                    receiver.completed_frame(slot),
-                                    receiver.frame_bytes(slot),
-                                ) {
-                                    frame_callback(meta, bytes);
+                            match receiver.process_datagram(&datagram, now) {
+                                Ok(Some(slot)) => {
+                                    if let (Ok(meta), Ok(bytes)) = (
+                                        receiver.completed_frame(slot),
+                                        receiver.frame_bytes(slot),
+                                    ) {
+                                        frame_callback(meta, bytes);
+                                    }
+                                    let _ = receiver.release_slot(slot);
                                 }
-                                let _ = receiver.release_slot(slot);
+                                Ok(None) => {}
+                                // parse/validation hatalari sessizce yutuluyordu — header mismatch
+                                // veya slot exhaustion total frame loss uretirken hic iz birakmiyordu
+                                Err(err) => {
+                                    static PARSE_ERR_COUNT: std::sync::atomic::AtomicU64 =
+                                        std::sync::atomic::AtomicU64::new(0);
+                                    let n = PARSE_ERR_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    if n < 10 || n % 1000 == 0 {
+                                        eprintln!("riflo-net: video fragment reassembly hatası #{n}: {err}");
+                                    }
+                                }
                             }
                         }
                         _ = expired_check.tick() => {
