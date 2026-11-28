@@ -90,7 +90,13 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    let config = EndpointConfig::new(identity.clone(), NetworkMode::Internet, policy);
+    // yalnizca yerel ag ayari — degisiklik yeniden baslatmada gecerli (macos parity)
+    let mode = if crate::settings::get_bool("lan_only", false) {
+        NetworkMode::LanOnly
+    } else {
+        NetworkMode::Internet
+    };
+    let config = EndpointConfig::new(identity.clone(), mode, policy);
     let config = EndpointConfig {
         relay_url: std::env::var("RIFLO_RELAY_URL").ok().filter(|v| !v.is_empty()),
         ..config

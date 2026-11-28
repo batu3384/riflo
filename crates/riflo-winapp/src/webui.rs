@@ -423,6 +423,12 @@ pub fn run() -> ! {
                             crate::l10n::save_preference(lang);
                         }
                     }
+                    if key == "clipboard_sync" || key == "lan_only" {
+                        if let Some(on) = value.as_bool() {
+                            crate::settings::set_bool(&key, on);
+                            uilog(&format!("webui: ayar {key}={on} kaydedildi"));
+                        }
+                    }
                     if key == "remote_access" {
                         if let Some(host) = crate::host::HOST_STATE.get() {
                             let on = value.as_bool().unwrap_or(true);
@@ -647,6 +653,11 @@ pub fn run() -> ! {
                     }
                 }
                 payload["lang"] = serde_json::Value::String(crate::l10n::preference());
+                payload["settings"] = serde_json::json!({
+                    "clipboard_sync": crate::settings::get_bool("clipboard_sync", true),
+                    "lan_only": crate::settings::get_bool("lan_only", false),
+                    "remote_access": crate::host::HOST_STATE.get().map(|h| h.remote_access.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(true),
+                });
                 match &guard.pair_code {
                     Some(pin) => payload["pair_code"] = serde_json::Value::String(pin.clone()),
                     None => payload["pair_code"] = serde_json::Value::Null,

@@ -42,6 +42,17 @@ fn runtime() -> &'static Runtime {
     })
 }
 
+/// Runtime icinden (or. session callback'i icinden) cagrilinca reentrant panic
+/// olmamasi icin block_in_place kullanir; disaridan cagri dogrudan block_on.
+/// multi-thread runtime'da block_in_place guvenli.
+fn block_on_anywhere<F: std::future::Future>(fut: F) -> F::Output {
+    if tokio::runtime::Handle::try_current().is_ok() {
+        tokio::task::block_in_place(|| runtime().block_on(fut))
+    } else {
+        runtime().block_on(fut)
+    }
+}
+
 #[unsafe(no_mangle)]
 /// SECURITY.md §7 politika kontrolü: nonzero = yalnızca yerel ağ, 0 = internet (relay dahil).
 /// Host/client create'ten ÖNCE çağrılmalı.
@@ -2085,8 +2096,8 @@ pub unsafe extern "C" fn riflo_session_send_chat(
         Err(_) => return -2,
     };
     let result = match guard.as_ref() {
-        Some(SessionKind::Host(host)) => runtime().block_on(host.send_chat(text)),
-        Some(SessionKind::Client(client)) => runtime().block_on(client.send_chat(text)),
+        Some(SessionKind::Host(host)) => block_on_anywhere(host.send_chat(text)),
+        Some(SessionKind::Client(client)) => block_on_anywhere(client.send_chat(text)),
         None => return -4,
     };
     match result {

@@ -884,14 +884,17 @@ pub fn connect_shared(peer: PeerId, tx: std_mpsc::Sender<crate::app::UiEvent>) {
                                     let _ = sync.apply_remote(&content);
                                 }
                             }
-                            // yerel değişimi uzağa gönder
+                            // yerel değişimi uzağa gönder — pano paylasim ayari kapaliysa gonderilmez
+                            // (macos "Panoyu paylaş" semantigi: kopyaladiginiz karşıya GIDER)
                             if let Some(content) = sync.poll_local_change() {
-                                use riflo_protocol::ClipboardMessage as CM;
-                                let message = match content {
-                                    riflo_host_win::ClipboardContent::Text(t) => CM::Text(t),
-                                    riflo_host_win::ClipboardContent::Png(b) => CM::ImagePng(b),
-                                };
-                                let _ = clip_tx.send(message);
+                                if crate::settings::get_bool("clipboard_sync", true) {
+                                    use riflo_protocol::ClipboardMessage as CM;
+                                    let message = match content {
+                                        riflo_host_win::ClipboardContent::Text(t) => CM::Text(t),
+                                        riflo_host_win::ClipboardContent::Png(b) => CM::ImagePng(b),
+                                    };
+                                    let _ = clip_tx.send(message);
+                                }
                             }
                             std::thread::sleep(std::time::Duration::from_millis(350));
                         }

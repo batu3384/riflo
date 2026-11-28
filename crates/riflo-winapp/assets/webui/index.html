@@ -910,7 +910,7 @@ function render() {
           <div class="pill-name">${esc(d.name || 'İsimsiz cihaz')}</div>
           <div class="pill-sub">${esc(platformLabel(d.platform))} · ${T("yerel ağ")}</div>
         </div>
-        <button class="pill-pair" data-pair="${esc(d.peer_id)}">${T("Eşleş")}</button>
+        <button class="pill-pair" data-pair="${esc(d.peer_id)}" aria-label="${T('Eşleş')}-${esc(d.name)}-${d.peer_id.slice(0,8)}">${T("Eşleş")}</button>
       </div>`).join('');
   } else { nsec.style.display = 'none'; nrow.innerHTML = ''; }
 
@@ -1027,6 +1027,15 @@ function rifloUpdate(json) {
   }
   if (data.files) {
     FilesPanel.render(data.files);
+  }
+  if (data.settings) {
+    const s = data.settings;
+    const ct = document.getElementById('clipboard-toggle');
+    const lt = document.getElementById('lanonly-toggle');
+    const rt = document.getElementById('remote-toggle');
+    if (ct) ct.classList.toggle('on', !!s.clipboard_sync);
+    if (lt) lt.classList.toggle('on', !!s.lan_only);
+    if (rt) rt.classList.toggle('on', !!s.remote_access);
   }
   if (data.session) {
     if (data.session.state === 'paired') {
@@ -1638,6 +1647,16 @@ document.getElementById('chat-input').addEventListener('keydown', e => {
 });
 
 // frameless pencere kontrolleri
+document.getElementById('clipboard-toggle').addEventListener('click', function() {
+  const on = !this.classList.contains('on');
+  this.classList.toggle('on', on);
+  sendCmd({ cmd: 'setting', key: 'clipboard_sync', value: on });
+});
+document.getElementById('lanonly-toggle').addEventListener('click', function() {
+  const on = !this.classList.contains('on');
+  this.classList.toggle('on', on);
+  sendCmd({ cmd: 'setting', key: 'lan_only', value: on });
+});
 document.getElementById('remote-toggle').addEventListener('click', function() {
   const on = !this.classList.contains('on');
   this.classList.toggle('on', on);

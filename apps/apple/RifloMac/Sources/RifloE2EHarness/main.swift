@@ -300,6 +300,17 @@ func advertiseOnlyMain() {
                 )
                 print("advertise-only: oturum kabul edildi — sentetik video akışı başlıyor")
                 fflush(stdout)
+                // chat echo testi: gelen mesaj loglanir ve geri yankilanir —
+                // boylece client→host ve host→client yonleri tek testte dogrulanir
+                session.setChatHandler { text in
+                    let line = "chat:\(text)\n"
+                    if let handle = FileHandle(forWritingAtPath: "/tmp/riflo-host-input.log") {
+                        handle.seekToEndOfFile()
+                        handle.write(Data(line.utf8))
+                        try? handle.close()
+                    }
+                    try? session.sendChat("echo: \(text)")
+                }
                 // PIN single-use: oturum kurulduysa pairing tüketildi demektir — yeniden
                 // arm edip dosyayı tazele, yoksa ardışık test koşuları ölü PIN ile fail eder
                 Thread.detachNewThread {

@@ -24,6 +24,7 @@ mod shield;
 #[cfg(windows)]
 mod tray;
 mod l10n;
+mod settings;
 
 #[cfg(windows)]
 fn main() {
