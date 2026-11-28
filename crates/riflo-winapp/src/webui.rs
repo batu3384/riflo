@@ -166,6 +166,8 @@ const WIRE_RING_CAP: usize = 48;
 
 static WIRE_STORE: std::sync::OnceLock<Arc<Mutex<WireRing>>> = std::sync::OnceLock::new();
 
+static HVCC_STORE: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
 pub fn run() -> ! {
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
     use tao::window::WindowBuilder;
@@ -186,15 +188,30 @@ pub fn run() -> ! {
     {
         let wire_store = Arc::clone(&wire_store);
         let _ = crate::client::WIRE_TAP.set(Arc::new(move |codec: u8, keyframe: bool, bytes: &[u8]| {
-            let annexb = riflo_host_win::wire::length_prefixed_to_annexb(bytes);
-            if annexb.is_empty() {
+            // wire'in length-prefixed hali saklanir — webcodecs spec: description'li
+            // (hvcc) hevc decode'da chunk data length-prefixed OLMALI (iso14496-15
+            // canonical); annexb yalnizca descriptionsuz fallback'te kullanilir.
+            // annexb conversion'i js tarafinda fallback olarak yapiliyor.
+            let wire_lp = bytes.to_vec();
+            if wire_lp.is_empty() {
                 return;
+            }
+            // hevc keyframe'lerde hvcc description'i rust tarafinda kur — windows mf
+            // hardware decode yalnizca description'li config ile calisiyor. js tarafindaki
+            // build denemesi emulation-prevention/parse tuzaklariyla hata uretiyordu
+            // (decoder fatal 'Decoder error'); rust builder birim testli.
+            if keyframe && codec != 3 {
+                if let Some(hvcc) = riflo_host_win::wire::build_hvcc_from_length_prefixed(bytes) {
+                    if let Ok(mut slot) = HVCC_STORE.lock() {
+                        *slot = Some(hvcc);
+                    }
+                }
             }
             if let Ok(mut ring) = wire_store.lock() {
                 ring.next_seq += 1;
                 let seq = ring.next_seq;
-                let len = annexb.len();
-                ring.frames.push_back(WireSlot { seq, codec, keyframe, data: annexb });
+                let len = wire_lp.len();
+                ring.frames.push_back(WireSlot { seq, codec, keyframe, data: wire_lp });
                 while ring.frames.len() > WIRE_RING_CAP {
                     ring.frames.pop_front();
                 }
@@ -323,6 +340,20 @@ pub fn run() -> ! {
                     .status(200)
                     .header("content-type", "text/html; charset=utf-8")
                     .body(std::borrow::Cow::Owned(html_bytes.clone()))
+                    .unwrap();
+            }
+            if path == "/hvcc" {
+                let data = HVCC_STORE.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
+                if data.is_empty() {
+                    return wry::http::Response::builder()
+                        .status(204)
+                        .body(std::borrow::Cow::Owned(Vec::new()))
+                        .unwrap();
+                }
+                return wry::http::Response::builder()
+                    .status(200)
+                    .header("content-type", "application/octet-stream")
+                    .body(std::borrow::Cow::Owned(data))
                     .unwrap();
             }
             if path == "/video" {

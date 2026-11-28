@@ -23,6 +23,96 @@ pub fn length_prefixed_to_annexb(data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Emulation prevention strip: ebsp -> rbsp (00 00 03 -> 00 00).
+fn strip_emulation_prevention(nal: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(nal.len());
+    let mut i = 0;
+    while i < nal.len() {
+        if i >= 2 && nal[i] == 3 && nal[i - 1] == 0 && nal[i - 2] == 0 {
+            i += 1;
+            continue;
+        }
+        out.push(nal[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Length-prefixed keyframe bitstream'inden VPS/SPS/PPS extract edip
+/// HEVCDecoderConfigurationRecord (hvcC) uretir — WebCodecs `description` olarak
+/// kullanilir. Windows MF hardware HEVC decode ancak bu description ile calisiyor;
+/// annexb stream'de decoder kareleri sessizce yutuyordu (PC'de kanitlandi).
+pub fn build_hvcc_from_length_prefixed(data: &[u8]) -> Option<Vec<u8>> {
+    // nal'lari length-prefixed formattan cikar
+    let mut vps: Vec<&[u8]> = Vec::new();
+    let mut sps: Vec<&[u8]> = Vec::new();
+    let mut pps: Vec<&[u8]> = Vec::new();
+    let mut cursor = 0_usize;
+    while cursor + 4 <= data.len() {
+        let len = u32::from_be_bytes([
+            data[cursor], data[cursor + 1], data[cursor + 2], data[cursor + 3],
+        ]) as usize;
+        cursor += 4;
+        if len == 0 || cursor + len > data.len() {
+            break;
+        }
+        let nal = &data[cursor..cursor + len];
+        let nal_type = (nal[0] >> 1) & 0x3f;
+        match nal_type {
+            32 => vps.push(nal),
+            33 => sps.push(nal),
+            34 => pps.push(nal),
+            _ => {}
+        }
+        cursor += len;
+    }
+    if vps.is_empty() || sps.is_empty() || pps.is_empty() {
+        return None;
+    }
+    // sps profile_tier_level: nal header 2 byte + sps header 1 byte sonrasi
+    let sps_rbsp = strip_emulation_prevention(sps[0]);
+    if sps_rbsp.len() < 15 {
+        return None;
+    }
+    let ptl = 3_usize;
+    let profile_byte = sps_rbsp[ptl];
+    let compat = &sps_rbsp[ptl + 1..ptl + 5];
+    let constraint = &sps_rbsp[ptl + 5..ptl + 11];
+    let level = sps_rbsp[ptl + 11];
+
+    let arrays: [(u8, &[&[u8]]); 3] = [(32, &vps), (33, &sps), (34, &pps)];
+    let mut size = 23_usize;
+    for (_, nals) in &arrays {
+        size += 3;
+        for n in *nals {
+            size += 2 + n.len();
+        }
+    }
+    let mut out = Vec::with_capacity(size);
+    out.push(1u8); // configurationVersion
+    out.push(profile_byte);
+    out.extend_from_slice(compat);
+    out.extend_from_slice(constraint);
+    out.push(level);
+    out.extend_from_slice(&0xf000u16.to_be_bytes()); // min_spatial_segmentation unknown
+    out.push(0xfc); // parallelismType unknown
+    out.push(0xfc | 1); // chromaFormat 4:2:0
+    out.push(0xf8); // bitDepthLumaMinus8 = 0
+    out.push(0xf8); // bitDepthChromaMinus8 = 0
+    out.extend_from_slice(&0u16.to_be_bytes()); // avgFrameRate unknown
+    out.push(0x0f); // numTemporalLayers=1, lengthSizeMinusOne=3
+    out.push(arrays.len() as u8);
+    for (nal_type, nals) in &arrays {
+        out.push(0x80 | nal_type); // array_completeness=1 + type
+        out.extend_from_slice(&(nals.len() as u16).to_be_bytes());
+        for n in *nals {
+            out.extend_from_slice(&(n.len() as u16).to_be_bytes());
+            out.extend_from_slice(n);
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::length_prefixed_to_annexb;
@@ -47,5 +137,37 @@ mod tests {
     #[test]
     fn length_prefixed_empty_input_is_empty() {
         assert!(length_prefixed_to_annexb(&[]).is_empty());
+    }
+
+    #[test]
+    fn hvcc_builds_valid_record() {
+        use super::build_hvcc_from_length_prefixed;
+        // vps(type 32), sps(type 33, 15+ byte), pps(type 34) length-prefixed
+        let vps = [0x40u8, 0x01, 0x0c, 0x01];
+        let mut sps = vec![0x42u8, 0x01, 0x01]; // nal header + sps header
+        sps.extend_from_slice(&[0x01, 0x60, 0x00, 0x00, 0x03, 0x00, 0x90, 0x00, 0x00, 0x03, 0x00, 0x00, 0x5d, 0x99]); // ptl + padding (emulation prevention icerir)
+        let pps = [0x44u8, 0x01, 0xc0];
+        let mut wire = Vec::new();
+        for nal in [&vps[..], &sps[..], &pps[..]] {
+            wire.extend_from_slice(&(nal.len() as u32).to_be_bytes());
+            wire.extend_from_slice(nal);
+        }
+        let hvcc = build_hvcc_from_length_prefixed(&wire).expect("hvcc kurulmali");
+        assert_eq!(hvcc[0], 1, "configurationVersion");
+        assert_eq!(hvcc[1], 0x01, "profile byte (rbsp strip sonrasi offset)");
+        assert_eq!(hvcc[22], 3, "numOfArrays");
+        // vps array header: completeness bit + type 32
+        assert_eq!(hvcc[23], 0x80 | 32, "vps array header");
+    }
+
+    #[test]
+    fn hvcc_returns_none_without_parameter_sets() {
+        use super::build_hvcc_from_length_prefixed;
+        // sadece slice nal (type 1) — parameter set yok
+        let slice = [0x02u8, 0x01, 0xaa];
+        let mut wire = Vec::new();
+        wire.extend_from_slice(&(slice.len() as u32).to_be_bytes());
+        wire.extend_from_slice(&slice);
+        assert!(build_hvcc_from_length_prefixed(&wire).is_none());
     }
 }

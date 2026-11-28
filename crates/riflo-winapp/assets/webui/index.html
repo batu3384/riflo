@@ -1407,15 +1407,28 @@ function parseHevcNals(annexb) {
 }
 
 function buildHvccDescription(vps, sps, pps) {
+  // vps/sps/pps array-of-nal — profile parse icin ilk sps nal'i kullanilir.
   // SPS profile_tier_level parse: nal header 2 byte, sonra sps_video_parameter_set_id(4bit)
   // + max_sub_layers_minus1(3bit) + reserved(1bit) = 1 byte; ardindan profile_tier_level:
   // profile_space(2)+tier(1)+profile_idc(5) = 1 byte, compat 4 byte, constraint 6 byte, level 1 byte
-  if (sps.length < 15) return null;
+  // emulation prevention strip: ebsp->rbsp — 00 00 03 sequence'lerindeki 03
+  // byte'i atlanir, yoksa ptl offset'leri kayar ve hvcc corrupt olur (decoder
+  // 'Decoder error' ile fatal dusuyordu)
+  const stripEp = (nal) => {
+    const out = [];
+    for (let i = 0; i < nal.length; i++) {
+      if (i >= 2 && nal[i] === 3 && nal[i - 1] === 0 && nal[i - 2] === 0) continue;
+      out.push(nal[i]);
+    }
+    return Uint8Array.from(out);
+  };
+  const spsNal = stripEp(sps[0] || new Uint8Array(0));
+  if (spsNal.length < 15) return null;
   const ptl = 3; // nal header(2) + sps header byte(1)
-  const profileIdc = sps[ptl] & 0x1f;
-  const compat = sps.slice(ptl + 1, ptl + 5);
-  const constraint = sps.slice(ptl + 5, ptl + 11);
-  const levelIdc = sps[ptl + 11];
+  const profileIdc = spsNal[ptl] & 0x1f;
+  const compat = spsNal.slice(ptl + 1, ptl + 5);
+  const constraint = spsNal.slice(ptl + 5, ptl + 11);
+  const levelIdc = spsNal[ptl + 11];
   const arrays = [
     [32, vps], [33, sps], [34, pps],
   ];
@@ -1425,8 +1438,8 @@ function buildHvccDescription(vps, sps, pps) {
   const dv = new DataView(out.buffer);
   let p = 0;
   out[p++] = 1; // configurationVersion
-  out[p++] = profileIdc; // profile_space/tier/profile_idc (space=0 tier=0 yaklasimi — sps ustu byte'i korur)
-  out[p - 1] = sps[ptl]; // tam byte'i koru (space+tier+idc)
+  out[p++] = profileIdc; // profile_space/tier/profile_idc
+  out[p - 1] = spsNal[ptl]; // tam byte'i koru (space+tier+idc)
   out.set(compat, p); p += 4;
   out.set(constraint, p); p += 6;
   out[p++] = levelIdc;
@@ -1467,7 +1480,12 @@ const VideoPlayer = {
     this.running = true;
     this.lastSeq = 0;
     this.frames = 0;
+    this._keySeen = false;
     this._lastFrameAt = Date.now();
+    // ring buffer keyframe icermeyebilir (cap 48 < keyframe interval ~112 kare) —
+    // decoder'in acilmasi icin host'tan taze keyframe iste. macos RemoteSession
+    // connect'te ayni istegi yapiyor (parity)
+    sendCmd({ cmd: 'keyframe' });
     // stall watchdog: 5sn frame gelmezse ag kopmasi say — reconnect tetikle.
     // (quic idle timeout 30sn+; hard-kill'de fin gitmez, muadiller heartbeat ile
     // 3-5sn'de tespit eder — bizim client-side esdegeri bu)
@@ -1520,7 +1538,23 @@ const VideoPlayer = {
       try { this.decoder.close(); } catch (_) {}
     }
     // annexb akis — description yok, parameter setler stream icinde (avc/hevc)
-    const codecStr = codec === 3 ? 'avc1.640033' : 'hev1.1.6.L150.90';
+    // hevc codec string hvcc'den turetilir: encoder'in gercek level'i (videotoolbox
+    // 0x5d=93 kullaniyor) hardcoded L150 ile mismatch edip decoder fatal error
+    // veriyordu. compat: en yuksek set bit'in pozisyonu (spec boyle tanimliyor)
+    let codecStr = codec === 3 ? 'avc1.640033' : 'hev1.1.6.L150.90';
+    if (codec !== 3 && this._hvcc && this._hvcc.length > 14) {
+      const h = this._hvcc;
+      const idc = h[1] & 0x1f;
+      let compat = 0;
+      for (let i = 0; i < 32; i++) {
+        if (h[2 + (i >> 3)] & (0x80 >> (i & 7))) { compat = i; break; }
+      }
+      // compat bit sirasi: byte0 msb = bit0..bit7, yani ilk set bit'in index'i hex digit
+      const level = h[12];
+      const constraintHex = Array.from(h.slice(6, 12)).map(b => b.toString(16).padStart(2, '0')).join('').replace(/0+$/, '').toUpperCase() || '0';
+      codecStr = 'hev1.' + idc + '.' + compat.toString(16).toUpperCase() + '.L' + level + '.' + constraintHex;
+      jslog('hevc codec string hvccden: ' + codecStr);
+    }
     if (window.VideoDecoder && VideoDecoder.isConfigSupported) {
       VideoDecoder.isConfigSupported({ codec: codecStr, hardwareAcceleration: 'prefer-hardware' }).then(r => {
         jslog('isConfigSupported ' + codecStr + ' = ' + (r && r.supported));
@@ -1602,6 +1636,15 @@ const VideoPlayer = {
               this._keySeen = true;
               // hevc hardware decode icin hvcc description — ilk keyframe'den extract
               if (codec !== 3 && !this._hvcc) {
+                // rust tarafi birim-testli builder'dan — /hvcc endpoint binary verir.
+                // js parse zinciri emulation-prevention tuzagiyla corrupt hvcc uretiyordu
+                fetch('https://riflo.localhost/hvcc').then(r => r.status === 200 ? r.arrayBuffer() : null).then(buf => {
+                  if (buf && !this._hvcc) {
+                    this._hvcc = new Uint8Array(buf);
+                    if (this.decoder) { try { this.decoder.close(); } catch (_) {} this.decoder = null; this.codec = 0; }
+                    jslog('hvcc endpoint yuklendi len=' + buf.byteLength);
+                  }
+                }).catch(() => {});
                 const nals = parseHevcNals(payload);
                 const vps = [], sps = [], pps = [];
                 for (const n of nals) {
@@ -1624,10 +1667,14 @@ const VideoPlayer = {
               // timestamp: seq*spacing degil monotonic sayac — wire 126fps akarken
               // 33ms spacing absurt degerler uretiyordu, decoder drop'unun suphelisi
               this._tsCounter = (this._tsCounter || 0) + 16666; // 60fps spacing us
+              // spec (w3c hevc registration): description'li hevc decode'da chunk
+              // length-prefixed canonical format olmali; annexb yalniz descriptionsuz.
+              // wire zaten length-prefixed — hvcc varken dokunma, yoksa annexb cevir
+              const chunkData = (codec !== 3 && this._hvcc) ? payload : toAnnexB(payload);
               this.decoder.decode(new EncodedVideoChunk({
                 type: keyframe ? 'key' : 'delta',
                 timestamp: this._tsCounter,
-                data: toAnnexB(payload),
+                data: chunkData,
               }));
               } catch (decErr) { console.error('decode-chunk', decErr && decErr.message ? decErr.message : decErr); }
               // decoder queue tasmasin — derinlik yuksekse biraz bekle
