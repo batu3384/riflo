@@ -282,6 +282,32 @@ async fn run_inner() -> Result<(), Box<dyn std::error::Error>> {
                 if candidate.is_closed() {
                     continue;
                 }
+                // ters asimetri: host client'i trusted biliyor ama client host'u
+                // unutmus — pairing niyetiyle gelmis olabilir. ilk stream kind'ina
+                // bak; Pairing ise pairing akisina, degilse pushback ile session'a.
+                // ffi accept loop ile ayni mantik (lib.rs is_trusted branch'i).
+                let probe = tokio::time::timeout(
+                    std::time::Duration::from_millis(2000),
+                    candidate.accept_bi_stream(),
+                )
+                .await;
+                if let Ok(Ok((kind, send, recv))) = probe {
+                    if kind == riflo_protocol::StreamKind::Pairing {
+                        // armed degilse verify_pairing reject doner — dogru davranis
+                        let _ = riflo_net::handle_pairing_stream(
+                            &candidate,
+                            &accept_state.pairing,
+                            &accept_trusted,
+                            &host_pub,
+                            &accept_name,
+                            send,
+                            recv,
+                        )
+                        .await;
+                        continue;
+                    }
+                    candidate.pushback_bi_stream(kind, send, recv).await;
+                }
                 if accept_state.require_approval.load(Ordering::Relaxed) {
                     // SECURITY.md §7: bağlanan cihazın kayıtlı adı varsa diyalogda göster
                     let label = trusted_key

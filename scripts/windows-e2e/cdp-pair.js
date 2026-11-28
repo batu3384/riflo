@@ -24,7 +24,8 @@ async function main() {
   const forgotten = await evl(`(() => {
     let n = 0;
     for (const d of Object.values(state.devices)) {
-      if (!d.online && d.trusted && /riflo-e2e/.test(d.name)) { sendCmd({ cmd: 'forget', peer: d.peer_id }); n++; }
+      const isCurrent = d.peer_id.startsWith('${peerId.slice(0, 12)}');
+      if (!isCurrent && d.trusted && /riflo-e2e/.test(d.name)) { sendCmd({ cmd: 'forget', peer: d.peer_id }); n++; }
     }
     return n;
   })()`);
@@ -59,7 +60,7 @@ async function main() {
   // 4) 8sn icinde trusted+online gorundu mu
   for (let i = 0; i < 15; i++) {
     await new Promise(r => setTimeout(r, 1000));
-    const ok = await evl(`Object.values(state.devices).some(d => d.online && d.trusted && /riflo-e2e/.test(d.name))`);
+    const ok = await evl(`Object.values(state.devices).some(d => d.online && d.trusted && d.peer_id.startsWith('${peerId.slice(0, 12)}'))`);
     if (ok) { console.log('PASS pair — harness trusted+online'); ws.close(); process.exit(0); }
   }
   console.log('FAIL pair — 15sn icinde trusted gorunmedi');

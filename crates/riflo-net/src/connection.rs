@@ -22,6 +22,11 @@ pub struct RifloConnection {
     inner: Connection,
     remote_peer: PeerId,
     rtt_measurement_lock: Arc<tokio::sync::Mutex<()>>,
+    // accept edilip yanlış path'te olduğu anlaşılan stream'lerin geri konduğu
+    // kuyruk — asimetrik trust senaryosunda accept loop pairing niyetini ancak
+    // ilk stream'i accept ederek ayırt edebilir; session stream'i çıkarsa buraya
+    // geri konur ve HostSession'ın accept'i şeffaf biçimde kuyruktan okur
+    pushback: Arc<tokio::sync::Mutex<Vec<(StreamKind, SendStream, RecvStream)>>>,
 }
 
 impl RifloConnection {
@@ -30,7 +35,15 @@ impl RifloConnection {
             inner,
             remote_peer,
             rtt_measurement_lock: Arc::new(tokio::sync::Mutex::new(())),
+            pushback: Arc::new(tokio::sync::Mutex::new(Vec::new())),
         }
+    }
+
+    /// Accept edilmiş bir bi-stream'i kuyruğa geri koyar — sonraki
+    /// `accept_bi_stream` çağrısı bunu döndürür. Yalnızca accept loop'unun
+    /// niyet ayırt etmesi (pairing vs session) için kullanılmalı.
+    pub async fn pushback_bi_stream(&self, kind: StreamKind, send: SendStream, recv: RecvStream) {
+        self.pushback.lock().await.push((kind, send, recv));
     }
 
     pub const fn remote_peer(&self) -> PeerId {
@@ -52,6 +65,9 @@ impl RifloConnection {
     }
 
     pub async fn accept_bi_stream(&self) -> Result<(StreamKind, SendStream, RecvStream)> {
+        if let Some(pushed) = self.pushback.lock().await.pop() {
+            return Ok(pushed);
+        }
         let (send, mut recv) = self
             .inner
             .accept_bi()

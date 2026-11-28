@@ -114,7 +114,7 @@ pub async fn handle_pairing_connection(
     host_identity_pub: &[u8; 32],
     host_name: &str,
 ) -> Result<bool> {
-    let (kind, mut send, mut recv) = connection.accept_bi_stream().await?;
+    let (kind, send, recv) = connection.accept_bi_stream().await?;
     if kind != StreamKind::Pairing {
         // asimetrik trust deadlock çözümü: pairing-armed host'a untrusted client
         // session stream'i açtıysa client kendini trusted sanıyor demektir — sessiz
@@ -125,6 +125,20 @@ pub async fn handle_pairing_connection(
         connection.close(crate::CONNECTION_CLOSE_AUTH_FAILURE, b"untrusted peer");
         return Ok(false);
     }
+    handle_pairing_stream(connection, state, trusted, host_identity_pub, host_name, send, recv).await
+}
+
+/// Accept edilmiş pairing stream'ini işler — accept loop'unun niyet ayırt
+/// etmesiyle (is_trusted branch'inde ilk stream probe'u) kullanılır.
+pub async fn handle_pairing_stream(
+    connection: &RifloConnection,
+    state: &PairingState,
+    trusted: &TrustedPeers,
+    host_identity_pub: &[u8; 32],
+    host_name: &str,
+    mut send: iroh::endpoint::SendStream,
+    mut recv: iroh::endpoint::RecvStream,
+) -> Result<bool> {
     let mut scratch = Vec::new();
     let header = crate::read_frame_into(&mut recv, &mut scratch).await?;
     let request = decode_pairing_request(&scratch[..header.payload_len])?;

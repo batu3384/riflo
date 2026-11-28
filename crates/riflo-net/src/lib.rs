@@ -35,7 +35,7 @@ pub use file_transfer::{
     sanitize_file_name, send_file, send_file_into,
 };
 pub use media::{MediaReceiver, MediaSender};
-pub use pairing::{PairingState, client_pair, handle_pairing_connection, PairingPinStatus};
+pub use pairing::{PairingState, client_pair, handle_pairing_connection, handle_pairing_stream, PairingPinStatus};
 pub use peer::{DiscoveredPeer, PEER_ID_LEN, PeerId};
 pub use session::{
     ClientMediaPipeline, ClientSession, ClipboardCallback, FrameCallback, HostSession,

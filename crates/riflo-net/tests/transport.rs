@@ -2146,3 +2146,165 @@ async fn internet_mode_remote_peer_connects_without_direct_addresses() {
     client.close().await;
     host.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reverse_asymmetry_trusted_client_can_still_pair() {
+    // ters asimetri regression testi: host client'i trusted biliyor ama client
+    // host'u unutmus ve pairing istiyor. accept loop'un probe mantigi (ffi/winapp
+    // ile birebir ayni) pairing stream'ini session path'inden ayirt edip pairing
+    // handler'a yonlendirmeli; session path'i probe'dan etkilenmemeli (pushback).
+    use riflo_net::{PairingState, client_pair, handle_pairing_stream};
+
+    let host_identity = DeviceIdentity::generate().expect("generate host identity");
+    let client_identity = DeviceIdentity::generate().expect("generate client identity");
+    let host_pub = *host_identity.public_key().as_bytes();
+
+    // TERS ASIMETRI: host client'a guveniyor, client host'a guvenmiyor.
+    let host_peers = Arc::new(TrustedPeers::new());
+    host_peers
+        .trust(client_identity.public_key())
+        .expect("trust client");
+    let pairing = Arc::new(PairingState::new());
+
+    let host_policy: Arc<dyn TrustPolicy> = Arc::new({
+        let trusted = Arc::clone(&host_peers);
+        let pairing = Arc::clone(&pairing);
+        move |peer: &PeerId| {
+            riflo_net::TrustPolicy::is_trusted(trusted.as_ref(), peer) || pairing.is_armed()
+        }
+    });
+    let client_pairing = Arc::new(PairingState::new());
+    client_pairing.set_open(true);
+    let client_policy: Arc<dyn TrustPolicy> = Arc::new({
+        let open = Arc::clone(&client_pairing);
+        move |_peer: &PeerId| open.is_armed()
+    });
+
+    let host = RifloEndpoint::bind(
+        EndpointConfig::new(host_identity, NetworkMode::LanOnly, host_policy)
+            .with_bind_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)),
+    )
+    .await
+    .expect("bind host");
+    let client = RifloEndpoint::bind(
+        EndpointConfig::new(client_identity.clone(), NetworkMode::LanOnly, client_policy)
+            .with_bind_addr(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)),
+    )
+    .await
+    .expect("bind client");
+
+    let pin = pairing.arm(120).expect("arm pairing");
+    let host_port = host.primary_udp_port().expect("host port");
+    let host_peer = DiscoveredPeer::lan(
+        host.local_peer(),
+        vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), host_port)],
+    )
+    .expect("host peer");
+
+    // accept loop probe mantigi — ffi lib.rs / winapp host.rs is_trusted branch'i
+    // ile birebir ayni akis: trusted peer icin ilk stream kind probe edilir,
+    // Pairing ise pairing handler'a, degilse pushback ile session'a birakilir.
+    let host_accept = tokio::spawn({
+        let pairing = Arc::clone(&pairing);
+        let host_peers = Arc::clone(&host_peers);
+        async move {
+            let conn = host.accept().await.expect("accept conn");
+            let peer = conn.remote_peer();
+            let is_trusted = riflo_crypto::DevicePublicKey::from_bytes(peer.as_bytes())
+                .map(|key| host_peers.contains(&key))
+                .unwrap_or(false);
+            assert!(is_trusted, "senaryo geregi host client'i trusted bilmeli");
+            let probe = timeout(
+                Duration::from_millis(2000),
+                conn.accept_bi_stream(),
+            )
+            .await;
+            match probe {
+                Ok(Ok((StreamKind::Pairing, send, recv))) => {
+                    handle_pairing_stream(
+                        &conn, &pairing, &host_peers, &host_pub, "test-host", send, recv,
+                    )
+                    .await
+                    .expect("handle pairing stream")
+                }
+                Ok(Ok((kind, send, recv))) => {
+                    conn.pushback_bi_stream(kind, send, recv).await;
+                    panic!("pairing senaryosunda session stream'i gelmemeli");
+                }
+                other => panic!("probe beklenmedik sonuc: {:?}", other.is_err()),
+            }
+        }
+    });
+
+    let conn = timeout(Duration::from_secs(5), client.connect(&host_peer))
+        .await
+        .expect("connect timeout")
+        .expect("connect pairing");
+    let accepted = timeout(
+        Duration::from_secs(5),
+        client_pair(&conn, &client_identity, &pin, "test-client"),
+    )
+    .await
+    .expect("pair timeout")
+    .expect("pair exchange");
+    assert!(
+        accepted.accepted,
+        "ters asimetride dogru pin kabul edilmeli — fix oncesi stream finished early ile kilitlenirdi"
+    );
+
+    let host_outcome = timeout(Duration::from_secs(5), host_accept)
+        .await
+        .expect("host accept timeout")
+        .expect("join");
+    assert!(host_outcome, "host pairing'i kabul etmeli");
+    assert!(
+        host_peers.records().expect("records").iter()
+            .any(|rec| rec.public_key == client_identity.public_key()
+                && rec.metadata.name == "test-client"),
+        "pairing ismi trust kaydina yazilmali"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pushback_stream_survives_to_session_accept() {
+    // pushback seffafligi: probe'da accept edilen session stream'i geri konunca
+    // sonraki accept_bi_stream cagrisi onu aynen dondurmeli — preamble yeniden
+    // okunmaya calisilmaz (preamble probe'da consume edildi).
+    let pair = endpoint_pair().await;
+    // host endpoint clone'lanir — spawn task'e move edilen tek sahip olursa task
+    // bitiminde endpoint drop olur ve accept edilen conn "closed" duser
+    let accept_host = pair_host_clone(&pair.host);
+    let accept_task = tokio::spawn(async move { accept_host.accept().await });
+    let conn = timeout(Duration::from_secs(5), pair.client.connect(&pair.host_peer))
+        .await
+        .expect("connect timeout")
+        .expect("connect");
+
+    let host_conn = timeout(Duration::from_secs(5), accept_task)
+        .await
+        .expect("accept timeout")
+        .expect("join")
+        .expect("accept conn");
+
+    let (_send, _recv) = conn
+        .open_bi_stream(StreamKind::Control)
+        .await
+        .expect("open control");
+
+    // probe: accept et, geri koy, tekrar accept et — ayni stream donmeli
+    let (kind, send, recv) = timeout(Duration::from_secs(5), host_conn.accept_bi_stream())
+        .await
+        .expect("probe accept timeout")
+        .expect("probe accept");
+    assert_eq!(kind, StreamKind::Control);
+    host_conn.pushback_bi_stream(kind, send, recv).await;
+
+    let (kind2, mut send2, _recv2) = timeout(Duration::from_secs(5), host_conn.accept_bi_stream())
+        .await
+        .expect("reaccept timeout")
+        .expect("reaccept");
+    assert_eq!(kind2, StreamKind::Control, "pushback stream ayni kind ile donmeli");
+    // stream canli mi — client tarafina frame yazilabilmeli
+    write_frame(&mut send2, 1, 0, b"ping").await.expect("write");
+    let _ = send2.finish();
+}

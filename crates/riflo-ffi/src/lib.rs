@@ -462,6 +462,32 @@ pub unsafe extern "C" fn riflo_host_create(out_host: *mut *mut RifloHost) -> i32
                             .map(|key| trusted.contains(&key))
                             .unwrap_or(false);
                         if is_trusted {
+                            // ters asimetri: host client'i trusted biliyor ama client host'u
+                            // unutmus/yeniden kurmus ve pairing niyetiyle gelmis olabilir —
+                            // session path'ine dalsaydik pairing stream'i parse edilemez ve
+                            // kullanici kilitlenirdi (iki tarafi da unutturmadan kurtulamaz).
+                            // client connect'te ilk stream'i hemen acar; kind Pairing ise
+                            // pairing akisina yonlendir, degilse pushback ile session'a birak.
+                            let probe = tokio::time::timeout(
+                                std::time::Duration::from_millis(2000),
+                                candidate.accept_bi_stream(),
+                            )
+                            .await;
+                            if let Ok(Ok((kind, send, recv))) = probe {
+                                if kind == riflo_protocol::StreamKind::Pairing {
+                                    let name = device_name
+                                        .read()
+                                        .map(|guard| guard.clone())
+                                        .unwrap_or_default();
+                                    // armed degilse verify_pairing reject doner — dogru davranis
+                                    let _ = riflo_net::handle_pairing_stream(
+                                        &candidate, &pairing, &trusted, &host_pub, &name, send, recv,
+                                    )
+                                    .await;
+                                    continue;
+                                }
+                                candidate.pushback_bi_stream(kind, send, recv).await;
+                            }
                             // SECURITY.md §7: require-approval politikası — kullanıcı onayı beklenir
                             let approved = {
                                 let needs_approval = approval
