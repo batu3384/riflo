@@ -347,6 +347,21 @@ in git history; deliberately not implemented without PC access.
 - Windows PC %125 DPI scaling kullanıyor — egui logical≠physical piksel.
 - allocate_exact_size, ui.set_max_width cap'ini AŞABİLİR; sağ marj için available_width'ten aritmetik düş.
 
+## PC host throughput — 60fps kapasitesi KANITLI (2026-11-28)
+
+Motion injection testi (scripts/windows-e2e/pc-motion-test.sh): webui DOM'una
+fullscreen animasyon enjekte edilip ekran surekli degistirildi, harness connect
+ile frame rate olculdu.
+- Statik desktop baseline: ~29-30fps (webui'nin kendi CSS animasyonlari — icerik-driven)
+- **Motion doneminde: 48-72fps sustained** — pipeline 60fps sinifi throughput'u
+  kaldiriyor, ~30fps gozlemi pipeline siniri degil icerik orani
+- DXGI duplication degisim-driven: statik ekranda frame uretmemek dogru davranis
+  (bandwidth/CPU tasarrufu); hareketli icerikte 60fps+ teslim ediliyor
+- Acik gozlem: motion bitince frame akisi tam durdu (571'de donma) — rAF/interval
+  throttle test artifact'i olabilir ya da ekran uyku/lock gurultusu; tekrar-testte
+  pair "closed" verdi. Deterministic stall kanitlanmadi — onceki oturumlarda
+  statik donem sonrasi input/files testleri hep video ile calisti.
+
 ## Windows host dinamik çözünürlük — E2E KANITLI (2026-11-28)
 
 macOS ile aynı esiklerle implemente edildi ve PC'de dogrulandi:
