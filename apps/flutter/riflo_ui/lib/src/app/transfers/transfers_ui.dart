@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../data/session_bridge.dart';
 import '../../theme/riflo_theme.dart';
+import '../riflo_strings.dart';
 import '../riflo_widgets.dart';
 import 'file_transfer_controller.dart';
 
@@ -145,7 +146,7 @@ class TransferToast extends StatelessWidget {
 
   Future<void> _accept(BuildContext context, FileTransferItem item) async {
     final directory = await getDirectoryPath(
-      confirmButtonText: 'Buraya kaydet',
+      confirmButtonText: S.saveHere,
     );
     if (directory == null) return;
     await controller.acceptOffer(item.id, joinLocalPath(directory, item.name));
@@ -230,7 +231,7 @@ class _RemoteFileBrowserState extends State<RemoteFileBrowser> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      _path.isEmpty ? 'Uzak ana klasör' : _path,
+                      _path.isEmpty ? S.remoteHomeFolder : _path,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: RifloTypography.calloutSemibold,
@@ -245,7 +246,7 @@ class _RemoteFileBrowserState extends State<RemoteFileBrowser> {
                   ),
                   const SizedBox(width: 8),
                   RifloButton(
-                    label: 'Buraya yükle',
+                    label: S.uploadHere,
                     onPressed: () async {
                       final paths = await pickLocalFiles();
                       if (paths.isNotEmpty) {

@@ -30,13 +30,15 @@ DevicePlatform parseDevicePlatform(String? txt, String name) {
 }
 
 extension DevicePlatformX on DevicePlatform {
+  /// Platform adlari iki dilde de ayni (ozel isim); yalnizca "bilinmeyen"
+  /// genel etiketi dile bagli.
   String get label => switch (this) {
     DevicePlatform.mac => 'Mac',
     DevicePlatform.windows => 'Windows',
     DevicePlatform.iphone => 'iPhone',
     DevicePlatform.ipad => 'iPad',
     DevicePlatform.linux => 'Linux',
-    DevicePlatform.unknown => 'Computer',
+    DevicePlatform.unknown => S.computer,
   };
 
   IconData icon(String deviceName) {
@@ -85,7 +87,7 @@ class RifloDevice {
 
   String get statusText {
     if (isOnline) return isPaired ? S.readyLocalNetwork : S.nearbyNotPaired;
-    if (lastUsedUnix > 0) return 'Last connected ${relativeTime(lastUsedUnix)}';
+    if (lastUsedUnix > 0) return S.lastConnected(relativeTime(lastUsedUnix));
     return S.overInternet;
   }
 
@@ -111,19 +113,21 @@ class RifloDevice {
   }
 }
 
+/// Goreli zaman — apple RelativeDateTimeFormatter(tr/en) parity'si. Turkce
+/// cogul ek gerektirmez; Ingilizce tekil/cogul ayrimi key dallanmasiyla.
 String relativeTime(int unixSeconds) {
   final seconds = DateTime.now().millisecondsSinceEpoch ~/ 1000 - unixSeconds;
-  if (seconds < 60) return 'just now';
+  if (seconds < 60) return S.justNow;
   final minutes = seconds ~/ 60;
-  if (minutes < 60) return '$minutes minute${minutes == 1 ? '' : 's'} ago';
+  if (minutes < 60) return minutes == 1 ? S.minuteOne : S.minutesMany(minutes);
   final hours = minutes ~/ 60;
-  if (hours < 24) return '$hours hour${hours == 1 ? '' : 's'} ago';
+  if (hours < 24) return hours == 1 ? S.hourOne : S.hoursMany(hours);
   final days = hours ~/ 24;
-  if (days < 30) return '$days day${days == 1 ? '' : 's'} ago';
+  if (days < 30) return days == 1 ? S.dayOne : S.daysMany(days);
   final months = days ~/ 30;
-  if (months < 12) return '$months month${months == 1 ? '' : 's'} ago';
+  if (months < 12) return months == 1 ? S.monthOne : S.monthsMany(months);
   final years = months ~/ 12;
-  return '$years year${years == 1 ? '' : 's'} ago';
+  return years == 1 ? S.yearOne : S.yearsMany(years);
 }
 
 class TrustedPeerInfo {

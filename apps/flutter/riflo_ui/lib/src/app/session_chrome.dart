@@ -185,7 +185,11 @@ class QualitySelector extends StatelessWidget {
 
   final SessionController controller;
 
-  static const _labels = [S.qualitySmooth, S.qualityBalanced, S.qualitySharp];
+  static List<String> get _labels => [
+    S.qualitySmooth,
+    S.qualityBalanced,
+    S.qualitySharp,
+  ];
 
   @override
   Widget build(BuildContext context) {
@@ -335,7 +339,7 @@ class SessionStatusOverlay extends StatelessWidget {
                   ),
                   const SizedBox(height: 14),
                   Text(
-                    '${S.connectingTo} $deviceName…',
+                    S.connectingTo(deviceName),
                     style: RifloTypography.callout.copyWith(
                       color: RifloColors.textSecondary,
                     ),

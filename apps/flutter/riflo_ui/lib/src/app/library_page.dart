@@ -22,7 +22,7 @@ class LibraryPage extends StatefulWidget {
 }
 
 class _LibraryPageState extends State<LibraryPage> {
-  String _filter = 'All';
+  String _filter = 'all';
 
   Future<void> _open(RifloDevice device) async {
     if (!device.isPaired) {
@@ -37,12 +37,14 @@ class _LibraryPageState extends State<LibraryPage> {
     try {
       await widget.directory.wake(device);
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Wake packet sent')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(S.wakePacketSent)));
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Wake unavailable: $error')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(S.wakeUnavailable(error))));
     }
   }
 
@@ -61,12 +63,12 @@ class _LibraryPageState extends State<LibraryPage> {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text(S.cancel),
+            child: Text(S.cancel),
           ),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: RifloColors.danger),
             onPressed: () => Navigator.pop(context, true),
-            child: const Text(S.forget),
+            child: Text(S.forget),
           ),
         ],
       ),
@@ -78,9 +80,9 @@ class _LibraryPageState extends State<LibraryPage> {
     return input
         .where(
           (device) => switch (_filter) {
-            'Online' => device.isOnline,
-            'Mac' => device.platform == DevicePlatform.mac,
-            'Windows' => device.platform == DevicePlatform.windows,
+            'online' => device.isOnline,
+            'mac' => device.platform == DevicePlatform.mac,
+            'windows' => device.platform == DevicePlatform.windows,
             _ => true,
           },
         )
@@ -132,17 +134,43 @@ class _LibraryPageState extends State<LibraryPage> {
                             : RifloTypography.pageTitle,
                       ),
                       const SizedBox(height: RifloSpacingX.x6),
-                      Text(
-                        allEmpty
-                            ? S.scanningNetwork
-                            : S.deviceSummary(
-                                widget.directory.devices.length,
-                                onlineCount,
+                      // macOS LibraryView header parity: ozet satirindan once
+                      // durum noktasi (online varsa yesil nefesli).
+                      Row(
+                        children: [
+                          StatusDot(
+                            size: 8,
+                            pulsing: onlineCount > 0,
+                            color: onlineCount > 0
+                                ? RifloColors.online
+                                : RifloColors.statusOff,
+                          ),
+                          const SizedBox(width: RifloSpacingX.x8),
+                          Flexible(
+                            child: Text(
+                              allEmpty
+                                  ? S.scanningNetwork
+                                  : S.deviceSummary(
+                                      widget.directory.devices.length,
+                                      onlineCount,
+                                    ),
+                              style: RifloTypography.body.copyWith(
+                                color: RifloColors.textSecondary,
                               ),
-                        style: RifloTypography.body.copyWith(
-                          color: RifloColors.textSecondary,
-                        ),
+                            ),
+                          ),
+                        ],
                       ),
+                      // macOS LibraryView siralama parity: header → paylasim
+                      // banner'i → remote entry → icerik. Banner sayfanin
+                      // sonunda degil, baslik altinda gorunur.
+                      if (!widget.directory.localInfo.sharingEnabled) ...[
+                        const SizedBox(height: RifloSpacingX.x18),
+                        SharingPromptCard(
+                          onPressed: () =>
+                              widget.directory.setSharingEnabled(true),
+                        ),
+                      ],
                       const SizedBox(height: RifloSpacingX.x18),
                       RemoteEntryCard(
                         onPressed: () => showConnectByIdentitySheet(
@@ -153,11 +181,6 @@ class _LibraryPageState extends State<LibraryPage> {
                       const SizedBox(
                         height: RifloSpacing.librarySectionSpacing,
                       ),
-                      if (!allEmpty)
-                        FilterBar(
-                          selected: _filter,
-                          onChanged: (value) => setState(() => _filter = value),
-                        ),
                       if (allEmpty)
                         const Padding(
                           padding: EdgeInsets.only(top: 38),
@@ -166,7 +189,7 @@ class _LibraryPageState extends State<LibraryPage> {
                       else ...[
                         if (nearby.isNotEmpty) ...[
                           const SizedBox(height: RifloSpacingX.x18),
-                          const SectionHeader(
+                          SectionHeader(
                             title: S.foundNearby,
                             detail: S.tapToPair,
                           ),
@@ -187,12 +210,27 @@ class _LibraryPageState extends State<LibraryPage> {
                           const SizedBox(
                             height: RifloSpacing.librarySectionSpacing,
                           ),
-                          SectionHeader(
-                            title: S.savedDevices,
-                            detail: S.deviceSummary(
-                              paired.length,
-                              paired.where((d) => d.isOnline).length,
-                            ),
+                          // macOS LibraryView parity: filtre chipleri
+                          // "Kayıtlı cihazlar" baslik satirinin icinde,
+                          // dar duzende alta kayar.
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.center,
+                            children: [
+                              Expanded(
+                                child: SectionHeader(
+                                  title: S.savedDevices,
+                                  detail: S.deviceSummary(
+                                    paired.length,
+                                    paired.where((d) => d.isOnline).length,
+                                  ),
+                                ),
+                              ),
+                              FilterBar(
+                                selected: _filter,
+                                onChanged: (value) =>
+                                    setState(() => _filter = value),
+                              ),
+                            ],
                           ),
                           const SizedBox(height: RifloSpacingX.x14),
                           _DeviceGrid(
@@ -218,22 +256,13 @@ class _LibraryPageState extends State<LibraryPage> {
                                   ),
                                   TextButton(
                                     onPressed: () =>
-                                        setState(() => _filter = 'All'),
-                                    child: const Text(S.showAllDevices),
+                                        setState(() => _filter = 'all'),
+                                    child: Text(S.showAllDevices),
                                   ),
                                 ],
                               ),
                             ),
                           ),
-                      ],
-                      if (!widget.directory.localInfo.sharingEnabled) ...[
-                        const SizedBox(
-                          height: RifloSpacing.librarySectionSpacing,
-                        ),
-                        SharingPromptCard(
-                          onPressed: () =>
-                              widget.directory.setSharingEnabled(true),
-                        ),
                       ],
                     ],
                   ),
@@ -291,35 +320,42 @@ class _DeviceGrid extends StatelessWidget {
       builder: (context, constraints) {
         final width = constraints.maxWidth;
         final spacing = RifloSpacing.gridSpacing;
-        var columns =
+        final columns =
             ((width + spacing) / (RifloSpacing.gridMinCardWidth + spacing))
                 .floor()
                 .clamp(1, 6);
-        while (columns > 1 &&
-            (width - (columns - 1) * spacing) / columns >
-                RifloSpacing.gridMaxCardWidth) {
-          columns++;
-        }
-        final cardWidth = (width - (columns - 1) * spacing) / columns;
+        // macOS LazyVGrid adaptive(270...380) parity: kart genisligi
+        // maksimumu asmaz — tek kart satiri komple esnetilmez.
+        final cardWidth = ((width - (columns - 1) * spacing) / columns).clamp(
+          0.0,
+          RifloSpacing.gridMaxCardWidth,
+        );
         final cardHeight = cardWidth / RifloSpacingX.previewAspect;
-        return GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          itemCount: devices.length,
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: columns,
-            mainAxisSpacing: spacing,
-            crossAxisSpacing: spacing,
-            childAspectRatio: cardWidth / cardHeight,
+        // Grid hucreleri cross-axis'i doldurur — kart genisligi cap'lenmis
+        // oldugunda grid'in kendisi daraltilir, boylece hucre olcusu kart
+        // olcusune esitlenir (macOS adaptive grid sola yasli).
+        final gridWidth = columns * cardWidth + (columns - 1) * spacing;
+        return SizedBox(
+          width: gridWidth,
+          child: GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: devices.length,
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: columns,
+              mainAxisSpacing: spacing,
+              crossAxisSpacing: spacing,
+              childAspectRatio: cardWidth / cardHeight,
+            ),
+            itemBuilder: (context, index) {
+              final device = devices[index];
+              return DeviceCard(
+                device: device,
+                onPressed: () => onOpen(device),
+                onForget: device.isPaired ? () => onForget(device) : null,
+              );
+            },
           ),
-          itemBuilder: (context, index) {
-            final device = devices[index];
-            return DeviceCard(
-              device: device,
-              onPressed: () => onOpen(device),
-              onForget: device.isPaired ? () => onForget(device) : null,
-            );
-          },
         );
       },
     );

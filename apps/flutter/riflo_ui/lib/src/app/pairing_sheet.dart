@@ -109,7 +109,7 @@ class _PairingSheetState extends State<PairingSheet> {
               ),
               const SizedBox(height: RifloSpacingX.x8),
               Text(
-                '${S.pairWith(widget.device.displayName)} ',
+                S.pairWith(widget.device.displayName),
                 style: RifloTypographyX.title2Semibold,
                 textAlign: TextAlign.center,
               ),

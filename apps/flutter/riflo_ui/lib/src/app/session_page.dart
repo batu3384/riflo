@@ -84,7 +84,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   int _seqGaps = 0;
   Rect _fitted = Rect.zero;
   Size _surfaceSize = Size.zero;
-  String _status = S.connectingTo;
+  String _status = '';
   bool _failed = false;
   bool _started = false;
   bool _closing = false;
@@ -130,7 +130,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
           setState(() {
             _failed = true;
             _status = kind == ReconnectFailureKind.untrusted
-                ? '${S.connectionFailed}: host bu cihaza güvenmiyor — yeniden eşleştirin'
+                ? '${S.connectionFailed}: ${S.untrustedHost}'
                 : S.connectionFailed;
           });
         }
@@ -142,7 +142,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   Future<void> _connect() async {
     _connectStartedAt = DateTime.now();
     _lastWireAt = DateTime.fromMillisecondsSinceEpoch(0);
-    setState(() => _status = '${S.connectingTo} ${widget.device.displayName}…');
+    setState(() => _status = S.connectingTo(widget.device.displayName));
     _controller.reset();
     _sampler.reset();
     _wireCount = 0;

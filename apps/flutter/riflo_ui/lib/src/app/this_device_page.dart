@@ -80,7 +80,7 @@ class _ThisDevicePageState extends State<ThisDevicePage> {
     await Clipboard.setData(ClipboardData(text: value));
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text(S.copied), duration: Duration(seconds: 1)),
+        SnackBar(content: Text(S.copied), duration: const Duration(seconds: 1)),
       );
     }
   }
@@ -182,11 +182,12 @@ class _HeroCard extends StatelessWidget {
       decoration: ShapeDecoration(
         shape: RifloRadius.shape(RifloRadius.hero)
             .copyWith(side: const BorderSide(color: RifloColors.glassBorder)),
+        // macOS ThisMacView hero parity: accent ust-soldan beyaza dogru
+        // (ters yon degil) — [accent 0.22/0.06, white 0.03] topLeading→bottomTrailing.
         gradient: LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: [
-            Colors.white.withValues(alpha: RifloOpacityX.heroFillWhite),
             enabled
                 ? RifloColors.accent.withValues(
                     alpha: RifloOpacityX.heroAccentRunning,
@@ -194,6 +195,7 @@ class _HeroCard extends StatelessWidget {
                 : RifloColors.accent.withValues(
                     alpha: RifloOpacityX.heroAccentStopped,
                   ),
+            Colors.white.withValues(alpha: RifloOpacityX.heroFillWhite),
           ],
         ),
       ),
@@ -243,17 +245,8 @@ class _HeroCard extends StatelessWidget {
               ],
             ),
           ),
-          Column(
-            children: [
-              Text(
-                S.remoteAccess,
-                style: RifloTypography.caption.copyWith(
-                  color: RifloColors.textSecondary,
-                ),
-              ),
-              RifloToggle(value: enabled, onChanged: onChanged),
-            ],
-          ),
+          // macOS parity: buyuk labelsHidden toggle — ustunde etiket yok.
+          RifloToggle(value: enabled, onChanged: onChanged),
         ],
       ),
     );
@@ -280,58 +273,68 @@ class _PairingCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          RifloButton(
-            label: visible ? S.cancel : S.showPairingCode,
-            prominent: !visible,
-            onPressed: onToggle,
-          ),
+          if (!visible)
+            RifloButton(
+              label: S.showPairingCode,
+              prominent: true,
+              onPressed: onToggle,
+            ),
           if (visible) ...[
             const SizedBox(height: RifloSpacingX.x18),
-            Center(
-              child: Column(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(RifloSpacingX.qrPadding),
-                    decoration: ShapeDecoration(
-                      shape: RifloRadius.shape(RifloRadius.qrBox),
-                      color: RifloColorsX.qrBackground,
-                    ),
-                    child: qrPayload.isEmpty
-                        ? const SizedBox(
-                            width: RifloSpacingX.qrImageSize,
-                            height: RifloSpacingX.qrImageSize,
-                            child: Center(child: CircularProgressIndicator()),
-                          )
-                        : QrImageView(
-                            data: qrPayload,
-                            size: RifloSpacingX.qrImageSize,
-                            eyeStyle: const QrEyeStyle(
-                              eyeShape: QrEyeShape.square,
-                              color: RifloColorsX.qrForeground,
-                            ),
-                            dataModuleStyle: const QrDataModuleStyle(
-                              dataModuleShape: QrDataModuleShape.square,
-                              color: RifloColorsX.qrForeground,
-                            ),
+            // macOS ThisMacView pairing parity: QR solda, kod + aciklama
+            // + kapatma aksiyonu sagda hizalanir (ortalanmis sutun degil).
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(RifloSpacingX.qrPadding),
+                  decoration: ShapeDecoration(
+                    shape: RifloRadius.shape(RifloRadius.qrBox),
+                    color: RifloColorsX.qrBackground,
+                  ),
+                  child: qrPayload.isEmpty
+                      ? const SizedBox(
+                          width: RifloSpacingX.qrImageSize,
+                          height: RifloSpacingX.qrImageSize,
+                          child: Center(child: CircularProgressIndicator()),
+                        )
+                      : QrImageView(
+                          data: qrPayload,
+                          size: RifloSpacingX.qrImageSize,
+                          eyeStyle: const QrEyeStyle(
+                            eyeShape: QrEyeShape.square,
+                            color: RifloColorsX.qrForeground,
                           ),
+                          dataModuleStyle: const QrDataModuleStyle(
+                            dataModuleShape: QrDataModuleShape.square,
+                            color: RifloColorsX.qrForeground,
+                          ),
+                        ),
+                ),
+                const SizedBox(width: RifloSpacingX.x26),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        pin.isEmpty ? '······' : pin,
+                        style: RifloTypography.pairingCode.copyWith(
+                          letterSpacing: 8,
+                        ),
+                      ),
+                      const SizedBox(height: RifloSpacingX.x12),
+                      Text(
+                        S.pairingCodeRenewal,
+                        style: RifloTypography.callout.copyWith(
+                          color: RifloColors.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: RifloSpacingX.x12),
+                      RifloButton(label: S.done, onPressed: onToggle),
+                    ],
                   ),
-                  const SizedBox(height: RifloSpacingX.pairingCodeSpacing),
-                  Text(
-                    pin.isEmpty ? '······' : pin,
-                    style: RifloTypography.pairingCode.copyWith(
-                      letterSpacing: 8,
-                    ),
-                  ),
-                  const SizedBox(height: RifloSpacingX.x8),
-                  Text(
-                    S.pairingCodeRenewal,
-                    style: RifloTypography.caption.copyWith(
-                      color: RifloColors.textSecondary,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                ],
-              ),
+                ),
+              ],
             ),
           ],
         ],

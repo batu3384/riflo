@@ -1,179 +1,200 @@
-/// Centralized user-facing strings. l10n architecture arrives in a later slice;
-/// keys already follow the macOS English copy in RifloKit/L10n.swift.
+import 'riflo_l10n.dart';
+
+/// Merkezi kullanici-string yuzeyi. Her uye [RifloL10n] uzerinden aktif dilde
+/// cozulur — lookup'lar build sirasinda okundugu icin dil degisimi tum agaci
+/// yeniden kurunca otomatik tazelenir (apple L10n.s/L10n.f parity'si).
+/// Uye adlari her iki dil tablosundaki key'lerle birebir aynidir; yeni string
+/// eklerken once `riflo_l10n.dart` tablolarina EN+TR girdisi eklenir.
 abstract final class S {
-  static const cancel = 'Cancel';
-  static const ok = 'OK';
-  static const connect = 'Connect';
-  static const close = 'Close';
-  static const copy = 'Copy';
-  static const copied = 'Copied';
-  static const copyIdentity = 'Copy identity';
-  static const forget = 'Forget';
-  static const pair = 'Pair';
-  static const pairAndConnect = 'Pair and connect';
-  static const done = 'Done';
+  static String get cancel => RifloL10n.t('cancel');
+  static String get ok => RifloL10n.t('ok');
+  static String get connect => RifloL10n.t('connect');
+  static String get close => RifloL10n.t('close');
+  static String get copy => RifloL10n.t('copy');
+  static String get copied => RifloL10n.t('copied');
+  static String get copyIdentity => RifloL10n.t('copyIdentity');
+  static String get forget => RifloL10n.t('forget');
+  static String get pair => RifloL10n.t('pair');
+  static String get pairAndConnect => RifloL10n.t('pairAndConnect');
+  static String get done => RifloL10n.t('done');
+  static String get wake => RifloL10n.t('wake');
 
-  static const navDevices = 'Devices';
-  static const navThisMac = 'This Mac';
-  static const navSettings = 'Settings';
-  static const remoteDesktop = 'Remote desktop';
-  static const thisMacShared = 'This Mac is being shared';
+  static String get navDevices => RifloL10n.t('navDevices');
+  static String get navThisMac => RifloL10n.t('navThisMac');
+  static String get navSettings => RifloL10n.t('navSettings');
+  static String get remoteDesktop => RifloL10n.t('remoteDesktop');
+  static String get thisMacShared => RifloL10n.t('thisMacShared');
 
-  static const yourDevices = 'Your devices';
-  static const scanningNetwork = 'Scanning the network';
-  static String devicesFoundNearby(int count) => '$count devices found nearby';
+  static String get yourDevices => RifloL10n.t('yourDevices');
+  static String get scanningNetwork => RifloL10n.t('scanningNetwork');
+  static String devicesFoundNearby(int count) =>
+      RifloL10n.f('devicesFoundNearby', {'count': count});
   static String deviceSummary(int total, int online) =>
-      '$total devices · $online online';
-  static const connectOtherNetwork = 'Connect to a device on another network';
-  static const connectOtherNetworkDetail =
-      'Away from home or on cellular — via QR or identity, end-to-end encrypted';
-  static const foundNearby = 'Found nearby';
-  static const tapToPair = 'Tap to pair';
-  static const savedDevices = 'Saved devices';
-  static const filterAll = 'All';
-  static const filterOnline = 'Online';
-  static const noDevicesInFilter = 'No devices in this filter.';
-  static const showAllDevices = 'Show all devices';
-  static const online = 'Online';
-  static const active = 'Active';
-  static const localNetwork = 'local network';
-  static const readyLocalNetwork = 'Ready · Local network';
-  static const nearbyNotPaired = 'Nearby · not paired';
-  static const overInternet = 'Over the internet';
-  static const offline = 'Offline';
-  static const forgetDevice = 'Forget device';
-  static const forgetDeviceTitle = 'Forget this device?';
+      RifloL10n.f('deviceSummary', {'total': total, 'online': online});
+  static String get connectOtherNetwork => RifloL10n.t('connectOtherNetwork');
+  static String get connectOtherNetworkDetail =>
+      RifloL10n.t('connectOtherNetworkDetail');
+  static String get foundNearby => RifloL10n.t('foundNearby');
+  static String get tapToPair => RifloL10n.t('tapToPair');
+  static String get savedDevices => RifloL10n.t('savedDevices');
+  static String get filterAll => RifloL10n.t('filterAll');
+  static String get filterOnline => RifloL10n.t('filterOnline');
+  static String get noDevicesInFilter => RifloL10n.t('noDevicesInFilter');
+  static String get showAllDevices => RifloL10n.t('showAllDevices');
+  static String get online => RifloL10n.t('online');
+  static String get active => RifloL10n.t('active');
+  static String get nearby => RifloL10n.t('nearby');
+  static String get localNetwork => RifloL10n.t('localNetwork');
+  static String get readyLocalNetwork => RifloL10n.t('readyLocalNetwork');
+  static String get nearbyNotPaired => RifloL10n.t('nearbyNotPaired');
+  static String get overInternet => RifloL10n.t('overInternet');
+  static String get offline => RifloL10n.t('offline');
+  static String get forgetDevice => RifloL10n.t('forgetDevice');
+  static String get deviceActions => RifloL10n.t('deviceActions');
+  static String get forgetDeviceTitle => RifloL10n.t('forgetDeviceTitle');
   static String forgetDeviceMessage(String name) =>
-      'The pairing with $name will be removed. Reconnecting requires a new pairing code on the other device.';
-  static const rifloStarting = 'Riflo is starting…';
-  static const rifloCouldNotStart = 'Riflo could not start';
-  static const searchingForDevices = 'Searching for devices';
-  static const emptyLibraryHint =
-      'Open Riflo on the computer you want to control and enable remote access. If you are on the same network it will appear here automatically.';
-  static const emptyStep1 = 'On the computer, open Riflo › Remote access';
-  static const emptyStep2 = 'Show the pairing code';
-  static const emptyStep3 = 'Tap the device here and enter the code';
-  static const sharingPromptTitle = 'Control this Mac from your iPhone';
-  static const sharingPromptDetail =
-      'Remote access is off — iPhones and other devices cannot see this Mac. When you turn it on, only paired devices can connect.';
-  static const turnOnRemoteAccess = 'Turn on remote access';
+      RifloL10n.f('forgetDeviceMessage', {'name': name});
+  static String get rifloStarting => RifloL10n.t('rifloStarting');
+  static String get rifloCouldNotStart => RifloL10n.t('rifloCouldNotStart');
+  static String get searchingForDevices => RifloL10n.t('searchingForDevices');
+  static String get emptyLibraryHint => RifloL10n.t('emptyLibraryHint');
+  static String get emptyStep1 => RifloL10n.t('emptyStep1');
+  static String get emptyStep2 => RifloL10n.t('emptyStep2');
+  static String get emptyStep3 => RifloL10n.t('emptyStep3');
+  static String get sharingPromptTitle => RifloL10n.t('sharingPromptTitle');
+  static String get sharingPromptDetail => RifloL10n.t('sharingPromptDetail');
+  static String get turnOnRemoteAccess => RifloL10n.t('turnOnRemoteAccess');
+  static String get wakePacketSent => RifloL10n.t('wakePacketSent');
+  static String wakeUnavailable(Object error) =>
+      RifloL10n.f('wakeUnavailable', {'error': error});
+  static String lastConnected(String when) =>
+      RifloL10n.f('lastConnected', {'when': when});
 
-  static String pairWith(String name) => 'Pair with $name';
-  static const pairingInstructions =
-      'Enter the 6-digit pairing code shown in Riflo on that device.';
-  static const wrongOrExpiredCode =
-      'Wrong or expired code. Enter the current code shown on the other device.';
-  static const deviceUnreachable =
-      'The device could not be reached. Make sure you are on the same network and Riflo is open.';
-  static const pairingFailed = 'Pairing failed.';
-  static const paired = 'Paired';
-  static const connectRemoteDevice = 'Connect to a remote device';
-  static const connectRemoteDetail =
-      'For devices on other networks — end-to-end encrypted';
-  static const remoteIdentityHelp =
-      'Paste the device identity shown in Riflo on the other computer. On the first connection also enter the pairing code shown there; later connections do not need a code.';
-  static const deviceIdentityLabel = 'Device identity (64 characters)';
-  static const pairingCodeLabel = 'Pairing code';
+  static String get justNow => RifloL10n.t('justNow');
+  static String get minuteOne => RifloL10n.t('minuteOne');
+  static String minutesMany(int count) =>
+      RifloL10n.f('minutesMany', {'count': count});
+  static String get hourOne => RifloL10n.t('hourOne');
+  static String hoursMany(int count) => RifloL10n.f('hoursMany', {'count': count});
+  static String get dayOne => RifloL10n.t('dayOne');
+  static String daysMany(int count) => RifloL10n.f('daysMany', {'count': count});
+  static String get monthOne => RifloL10n.t('monthOne');
+  static String monthsMany(int count) =>
+      RifloL10n.f('monthsMany', {'count': count});
+  static String get yearOne => RifloL10n.t('yearOne');
+  static String yearsMany(int count) => RifloL10n.f('yearsMany', {'count': count});
 
-  static const thisMac = 'This Mac';
-  static String devicesConnected(int count) => '$count devices connected';
-  static const remoteAccessOff = 'Remote access is off';
-  static const readyForConnections = 'Ready for connections';
-  static const remoteAccess = 'Remote access';
-  static const controlledRemotely =
-      'This Mac is currently being controlled remotely';
-  static const disconnectAll = 'Disconnect all';
-  static const addNewDevice = 'Add a new device';
-  static const addNewDeviceDetail =
-      'Open Riflo on an iPhone, iPad or another Mac, tap this Mac and enter the code. Each device pairs once.';
-  static const pairingCodeRenewal =
-      'The code is single-use; it renews when used or after 2 minutes.';
-  static const showPairingCode = 'Show pairing code';
-  static const connectFromOtherNetwork = 'Connecting from another network';
-  static const internetAccessDetail =
-      'End-to-end encrypted connection over the internet. If a direct connection cannot be established, an encrypted relay is used; the relay cannot see the content.';
-  static const remoteIdentityInstructions =
-      'On the other device: Riflo › Connect to a remote device › paste this identity. If you have not paired before, also enter the code above.';
-  static const devicesCanConnect = 'Devices that can connect to this Mac';
-  static const unnamedDevice = 'Unnamed device';
-  static const removeAccess = 'Remove access';
-  static const options = 'Options';
-  static const startAtBoot = 'Start Riflo when the Mac boots';
-  static const startAtBootDetail =
-      'Remote access turns itself on even after the Mac restarts.';
-  static const askApproval = 'Ask for approval on every connection';
-  static const askApprovalDetail =
-      'Even paired devices wait for approval here before connecting.';
-  static const lockOnSessionEnd = 'Lock the screen when the session ends';
-  static const blankDuringSessions = 'Blank the screen during sessions';
-  static const blankDuringSessionsDetail =
-      "The remote client keeps seeing the desktop; this Mac's screen shows only black";
-  static const keepAwake = 'Keep the Mac awake';
-  static const keepAwakeDetail =
-      'While remote access is on, the Mac does not sleep when idle; required for internet connections. The display still turns off.';
-  static const deviceIdentity = 'Device identity';
-  static const identityWhenEnabled = 'Created when remote access turns on';
+  static String pairWith(String name) => RifloL10n.f('pairWith', {'name': name});
+  static String get pairingInstructions => RifloL10n.t('pairingInstructions');
+  static String get wrongOrExpiredCode => RifloL10n.t('wrongOrExpiredCode');
+  static String get deviceUnreachable => RifloL10n.t('deviceUnreachable');
+  static String get pairingFailed => RifloL10n.t('pairingFailed');
+  static String get paired => RifloL10n.t('paired');
+  static String get connectRemoteDevice => RifloL10n.t('connectRemoteDevice');
+  static String get connectRemoteDetail => RifloL10n.t('connectRemoteDetail');
+  static String get remoteIdentityHelp => RifloL10n.t('remoteIdentityHelp');
+  static String get deviceIdentityLabel => RifloL10n.t('deviceIdentityLabel');
+  static String get pairingCodeLabel => RifloL10n.t('pairingCodeLabel');
 
-  static const settings = 'Settings';
-  static const language = 'Language';
-  static const appLanguage = 'App language';
-  static const system = 'System';
-  static const session = 'Session';
-  static const shareClipboard = 'Share clipboard';
-  static const shareClipboardDetail =
-      'Text and images you copy are sent to the remote device.';
-  static const network = 'Network';
-  static const lanOnlyDetail =
-      'When on, connections over the internet are disabled. The change takes effect after restarting the app.';
-  static const lanOnly = 'Local network only';
-  static const thisDevice = 'This device';
-  static const identitySecurityDetail =
-      'End-to-end encrypted. Only paired devices can connect; pairing is done once per device.';
-  static const noIdentityYet = 'No identity yet';
-  static const pairedDevices = 'Paired devices';
-  static const noPairedDevices = 'No paired devices yet.';
-  static const forgetClosesSession =
-      'Active sessions with a forgotten device are closed.';
-  static const pairedDevicesHint =
-      'Show the pairing code on the other device, then tap it in the list.';
+  static String get thisMac => RifloL10n.t('thisMac');
+  static String devicesConnected(int count) =>
+      RifloL10n.f('devicesConnected', {'count': count});
+  static String get remoteAccessOff => RifloL10n.t('remoteAccessOff');
+  static String get readyForConnections => RifloL10n.t('readyForConnections');
+  static String get remoteAccess => RifloL10n.t('remoteAccess');
+  static String get controlledRemotely => RifloL10n.t('controlledRemotely');
+  static String get disconnectAll => RifloL10n.t('disconnectAll');
+  static String get addNewDevice => RifloL10n.t('addNewDevice');
+  static String get addNewDeviceDetail => RifloL10n.t('addNewDeviceDetail');
+  static String get pairingCodeRenewal => RifloL10n.t('pairingCodeRenewal');
+  static String get showPairingCode => RifloL10n.t('showPairingCode');
+  static String get connectFromOtherNetwork =>
+      RifloL10n.t('connectFromOtherNetwork');
+  static String get internetAccessDetail =>
+      RifloL10n.t('internetAccessDetail');
+  static String get remoteIdentityInstructions =>
+      RifloL10n.t('remoteIdentityInstructions');
+  static String get devicesCanConnect => RifloL10n.t('devicesCanConnect');
+  static String get unnamedDevice => RifloL10n.t('unnamedDevice');
+  static String get removeAccess => RifloL10n.t('removeAccess');
+  static String get options => RifloL10n.t('options');
+  static String get startAtBoot => RifloL10n.t('startAtBoot');
+  static String get startAtBootDetail => RifloL10n.t('startAtBootDetail');
+  static String get askApproval => RifloL10n.t('askApproval');
+  static String get askApprovalDetail => RifloL10n.t('askApprovalDetail');
+  static String get lockOnSessionEnd => RifloL10n.t('lockOnSessionEnd');
+  static String get blankDuringSessions => RifloL10n.t('blankDuringSessions');
+  static String get blankDuringSessionsDetail =>
+      RifloL10n.t('blankDuringSessionsDetail');
+  static String get keepAwake => RifloL10n.t('keepAwake');
+  static String get keepAwakeDetail => RifloL10n.t('keepAwakeDetail');
+  static String get deviceIdentity => RifloL10n.t('deviceIdentity');
+  static String get identityWhenEnabled => RifloL10n.t('identityWhenEnabled');
+
+  static String get settings => RifloL10n.t('settings');
+  static String get language => RifloL10n.t('language');
+  static String get appLanguage => RifloL10n.t('appLanguage');
+  static String get system => RifloL10n.t('system');
+  static String get session => RifloL10n.t('session');
+  static String get shareClipboard => RifloL10n.t('shareClipboard');
+  static String get shareClipboardDetail =>
+      RifloL10n.t('shareClipboardDetail');
+  static String get network => RifloL10n.t('network');
+  static String get lanOnlyDetail => RifloL10n.t('lanOnlyDetail');
+  static String get lanOnly => RifloL10n.t('lanOnly');
+  static String get thisDevice => RifloL10n.t('thisDevice');
+  static String get identitySecurityDetail =>
+      RifloL10n.t('identitySecurityDetail');
+  static String get noIdentityYet => RifloL10n.t('noIdentityYet');
+  static String get pairedDevices => RifloL10n.t('pairedDevices');
+  static String get noPairedDevices => RifloL10n.t('noPairedDevices');
+  static String get forgetClosesSession => RifloL10n.t('forgetClosesSession');
+  static String get pairedDevicesHint => RifloL10n.t('pairedDevicesHint');
   static String forgetDeviceMessageSession(String name) =>
-      'The pairing with $name will be removed and any active session will close. Reconnecting requires a new pairing code on the other device.';
+      RifloL10n.f('forgetDeviceMessageSession', {'name': name});
 
-  static const connectingTo = 'Connecting to';
-  static const waitingForVideo = 'Waiting for video…';
-  static const connectionFailed = 'Connection failed';
-  static const tryAgain = 'Try again';
-
-  // --- Faz 3 slice B: session chrome / monitor / chat ---
-  static const disconnect = 'Disconnect';
-  static const reconnecting = 'Reconnecting…';
+  static String connectingTo(String name) =>
+      RifloL10n.f('connectingTo', {'name': name});
+  static String get waitingForVideo => RifloL10n.t('waitingForVideo');
+  static String get connectionFailed => RifloL10n.t('connectionFailed');
+  static String get tryAgain => RifloL10n.t('tryAgain');
+  static String get disconnect => RifloL10n.t('disconnect');
+  static String get reconnecting => RifloL10n.t('reconnecting');
   static String reconnectAttempt(int attempt) =>
-      'Attempt $attempt/4 · a network change or brief interruption is possible';
-  static const connectionLost = 'Connection lost.';
-  static const monitorAll = 'All';
-  static const monitorScreen = 'Display';
-  static const quality = 'Quality';
-  static const qualitySmooth = 'Smooth';
-  static const qualityBalanced = 'Balanced';
-  static const qualitySharp = 'Sharp';
-  static const qualitySmoothHint = 'Up to 8 Mb/s';
-  static const qualityBalancedHint = 'Up to 20 Mb/s · 60 fps';
-  static const qualitySharpHint = 'Unlimited bitrate · 30 fps';
-  static const chat = 'Chat';
-  static const chatEmptyTitle = 'Chat with the remote side';
-  static const chatEmptyDetail = 'Messages travel end-to-end encrypted.';
-  static const chatMessagePlaceholder = 'Message';
-  static const chatSend = 'Send';
-  static const chatSendFailed = 'Could not send';
-  static const connectionDetails = 'Connection details';
-  static const connection = 'Connection';
-  static const pathLabel = 'Path';
-  static const frameRate = 'Frame rate';
-  static const resolution = 'Resolution';
-  static const networkLatency = 'Network latency';
-  static const audioOn = 'On';
-  static const audio = 'Audio';
-  static const bitrate = 'Bitrate';
-  static const localNetworkPath = 'Local network';
-  static const internetPath = 'Internet';
+      RifloL10n.f('reconnectAttempt', {'attempt': attempt});
+  static String get connectionLost => RifloL10n.t('connectionLost');
+  static String get untrustedHost => RifloL10n.t('untrustedHost');
+  static String get monitorAll => RifloL10n.t('monitorAll');
+  static String get monitorScreen => RifloL10n.t('monitorScreen');
+  static String get quality => RifloL10n.t('quality');
+  static String get qualitySmooth => RifloL10n.t('qualitySmooth');
+  static String get qualityBalanced => RifloL10n.t('qualityBalanced');
+  static String get qualitySharp => RifloL10n.t('qualitySharp');
+  static String get qualitySmoothHint => RifloL10n.t('qualitySmoothHint');
+  static String get qualityBalancedHint => RifloL10n.t('qualityBalancedHint');
+  static String get qualitySharpHint => RifloL10n.t('qualitySharpHint');
+  static String get chat => RifloL10n.t('chat');
+  static String get chatEmptyTitle => RifloL10n.t('chatEmptyTitle');
+  static String get chatEmptyDetail => RifloL10n.t('chatEmptyDetail');
+  static String get chatMessagePlaceholder =>
+      RifloL10n.t('chatMessagePlaceholder');
+  static String get chatSend => RifloL10n.t('chatSend');
+  static String get chatSendFailed => RifloL10n.t('chatSendFailed');
+  static String get connectionDetails => RifloL10n.t('connectionDetails');
+  static String get connection => RifloL10n.t('connection');
+  static String get pathLabel => RifloL10n.t('pathLabel');
+  static String get frameRate => RifloL10n.t('frameRate');
+  static String get resolution => RifloL10n.t('resolution');
+  static String get networkLatency => RifloL10n.t('networkLatency');
+  static String get audioOn => RifloL10n.t('audioOn');
+  static String get audio => RifloL10n.t('audio');
+  static String get bitrate => RifloL10n.t('bitrate');
+  static String get localNetworkPath => RifloL10n.t('localNetworkPath');
+  static String get internetPath => RifloL10n.t('internetPath');
+
+  static String get saveHere => RifloL10n.t('saveHere');
+  static String get uploadHere => RifloL10n.t('uploadHere');
+  static String get remoteHomeFolder => RifloL10n.t('remoteHomeFolder');
+
+  static String get computer => RifloL10n.t('computer');
 }

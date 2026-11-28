@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../data/device_model.dart';
 import '../theme/riflo_theme.dart';
 import '../theme/riflo_theme_ext.dart';
+import 'riflo_strings.dart';
 
 double rifloHue(String id) {
   var sum = 0;
@@ -497,7 +498,7 @@ class _DeviceCardState extends State<DeviceCard> {
                               const Spacer(),
                               if (device.isOnline)
                                 GlassChip(
-                                  text: device.isPaired ? 'Online' : 'Nearby',
+                                  text: device.isPaired ? S.online : S.nearby,
                                   icon: Icons.circle,
                                   iconSize: 7,
                                   tint: device.isPaired
@@ -574,20 +575,20 @@ class _DeviceCardState extends State<DeviceCard> {
                                 Padding(
                                   padding: const EdgeInsets.only(left: 8),
                                   child: PopupMenuButton<String>(
-                                    tooltip: 'Device actions',
+                                    tooltip: S.deviceActions,
                                     color: const Color(0xEE161B24),
                                     shape: RifloRadius.shape(
                                       RifloRadius.control,
                                     ),
                                     itemBuilder: (context) => [
-                                      const PopupMenuItem(
+                                      PopupMenuItem(
                                         value: 'connect',
-                                        child: Text('Connect'),
+                                        child: Text(S.connect),
                                       ),
-                                      const PopupMenuItem(
+                                      PopupMenuItem(
                                         value: 'forget',
                                         child: Text(
-                                          'Forget device',
+                                          S.forgetDevice,
                                           style: TextStyle(
                                             color: RifloColors.danger,
                                           ),
@@ -653,8 +654,13 @@ class NearbyPill extends StatelessWidget {
               height: RifloSpacingX.nearbyIconCircle,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                gradient: const LinearGradient(
-                  colors: RifloColors.brandGradientColors,
+                // macOS NearbyPill parity: brand gradyan %25 — soluk tint,
+                // dolu gradyan degil.
+                gradient: LinearGradient(
+                  colors: [
+                    for (final color in RifloColors.brandGradientColors)
+                      color.withValues(alpha: 0.25),
+                  ],
                 ),
               ),
               child: Icon(
@@ -675,7 +681,7 @@ class NearbyPill extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                 ),
                 Text(
-                  '${device.platform.label} · local network',
+                  '${device.platform.label} · ${S.localNetwork}',
                   style: RifloTypography.caption.copyWith(
                     color: RifloColors.textSecondary,
                   ),
@@ -694,7 +700,7 @@ class NearbyPill extends StatelessWidget {
                   colors: RifloColors.brandGradientColors,
                 ),
               ),
-              child: Text('Pair', style: RifloTypography.calloutSemibold),
+              child: Text(S.pair, style: RifloTypography.calloutSemibold),
             ),
           ],
         ),
@@ -789,13 +795,10 @@ class EmptyLibraryState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const steps = [
-      (
-        Icons.desktop_mac_outlined,
-        'On the computer, open Riflo › Remote access',
-      ),
-      (Icons.pin_outlined, 'Show the pairing code'),
-      (Icons.touch_app_outlined, 'Tap the device here and enter the code'),
+    final steps = [
+      (Icons.desktop_mac_outlined, S.emptyStep1),
+      (Icons.pin_outlined, S.emptyStep2),
+      (Icons.touch_app_outlined, S.emptyStep3),
     ];
     return Center(
       child: Column(
@@ -803,12 +806,12 @@ class EmptyLibraryState extends StatelessWidget {
         children: [
           const RadarIcon(icon: Icons.desktop_windows_outlined),
           const SizedBox(height: 8),
-          Text('Searching for devices', style: RifloTypographyX.title2Semibold),
+          Text(S.searchingForDevices, style: RifloTypographyX.title2Semibold),
           const SizedBox(height: RifloSpacingX.x8),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 470),
             child: Text(
-              'Open Riflo on the computer you want to control and enable remote access. If you are on the same network it will appear here automatically.',
+              S.emptyLibraryHint,
               textAlign: TextAlign.center,
               style: RifloTypography.body.copyWith(
                 color: RifloColors.textSecondary,
@@ -864,12 +867,19 @@ class FilterBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const filters = ['All', 'Online', 'Mac', 'Windows'];
+    // Filtre id'leri stabil; etiketler build sirasinda aktif dilde cozulur.
+    // mac/windows platform adlari iki dilde de ayni oldugundan tabloya girmedi.
+    final labels = {
+      'all': S.filterAll,
+      'online': S.filterOnline,
+      'mac': 'Mac',
+      'windows': 'Windows',
+    };
     return Wrap(
       spacing: RifloSpacing.filterBarSpacing,
       runSpacing: RifloSpacing.filterBarSpacing,
       children: [
-        for (final filter in filters)
+        for (final filter in labels.keys)
           Pressable(
             onPressed: () => onChanged(filter),
             child: GlassSurface(
@@ -880,7 +890,10 @@ class FilterBar extends StatelessWidget {
                 horizontal: RifloSpacing.filterChipPaddingH,
                 vertical: RifloSpacing.filterChipPaddingV,
               ),
-              child: Text(filter, style: RifloTypography.captionSemibold),
+              child: Text(
+                labels[filter]!,
+                style: RifloTypography.captionSemibold,
+              ),
             ),
           ),
       ],

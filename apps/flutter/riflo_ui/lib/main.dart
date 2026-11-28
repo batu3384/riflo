@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'src/app/riflo_l10n.dart';
 import 'src/app/riflo_shell.dart';
 import 'src/data/device_directory.dart';
 import 'src/data/device_model.dart';
@@ -15,6 +16,7 @@ import 'src/theme/riflo_theme.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await RustLib.init();
+  await RifloL10n.instance.load();
   final directory = RifloDirectory(
     backend: const FrbRifloBackend(),
     deviceName: Platform.localHostname.isEmpty
@@ -33,11 +35,16 @@ class RifloApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Riflo',
-      debugShowCheckedModeBanner: false,
-      theme: buildRifloTheme(),
-      home: RifloShell(directory: directory),
+    // Dil degisimi tum agaci yeniden kurar — S lookup'lari build sirasinda
+    // aktif dilde tekrar okunur (apple @AppStorage invalidation parity'si).
+    return AnimatedBuilder(
+      animation: RifloL10n.instance,
+      builder: (context, _) => MaterialApp(
+        title: 'Riflo',
+        debugShowCheckedModeBanner: false,
+        theme: buildRifloTheme(),
+        home: RifloShell(directory: directory),
+      ),
     );
   }
 }

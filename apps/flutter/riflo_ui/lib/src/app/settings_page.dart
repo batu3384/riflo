@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../data/device_directory.dart';
 import '../theme/riflo_theme.dart';
 import '../theme/riflo_theme_ext.dart';
+import 'riflo_l10n.dart';
 import 'riflo_strings.dart';
 import 'riflo_widgets.dart';
 
@@ -18,17 +19,18 @@ class SettingsPage extends StatefulWidget {
 class _SettingsPageState extends State<SettingsPage> {
   bool _clipboard = true;
   bool _lanOnly = false;
-  String _language = 'system';
+  bool _copied = false;
 
   Future<void> _copyIdentity() async {
     await Clipboard.setData(
       ClipboardData(text: widget.directory.localInfo.peerId),
     );
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text(S.copied), duration: Duration(seconds: 1)),
-      );
-    }
+    if (!mounted) return;
+    setState(() => _copied = true);
+    // macOS parity: buton etiketi 1.6sn "Kopyalandı" kalir, sonra geri doner.
+    Future<void>.delayed(const Duration(milliseconds: 1600), () {
+      if (mounted) setState(() => _copied = false);
+    });
   }
 
   @override
@@ -60,7 +62,6 @@ class _SettingsPageState extends State<SettingsPage> {
                   const SizedBox(height: RifloSpacing.thisMacSectionSpacing),
                   SettingsCard(
                     title: S.language,
-                    icon: Icons.translate,
                     child: Row(
                       children: [
                         Expanded(
@@ -69,26 +70,43 @@ class _SettingsPageState extends State<SettingsPage> {
                             style: RifloTypography.body,
                           ),
                         ),
-                        DropdownButton<String>(
-                          value: _language,
-                          dropdownColor: const Color(0xFF181D26),
-                          underline: const SizedBox.shrink(),
-                          items: const [
-                            DropdownMenuItem(
-                              value: 'system',
-                              child: Text('System'),
+                        // macOS `.menu` picker parity — secim hemen uygulanir
+                        // ve ui-settings.json'a yazilir; kok AnimatedBuilder
+                        // tum agaci yeni dilde yeniden kurar.
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          decoration: ShapeDecoration(
+                            shape: RifloRadius.shape(RifloRadius.control),
+                            color: RifloColors.inputFill,
+                          ),
+                          child: DropdownButton<String>(
+                            value: RifloL10n.instance.preference,
+                            dropdownColor: const Color(0xFF181D26),
+                            underline: const SizedBox.shrink(),
+                            isDense: true,
+                            borderRadius: BorderRadius.circular(
+                              RifloRadius.control,
                             ),
-                            DropdownMenuItem(
-                              value: 'en',
-                              child: Text('English'),
-                            ),
-                            DropdownMenuItem(
-                              value: 'tr',
-                              child: Text('Türkçe'),
-                            ),
-                          ],
-                          onChanged: (value) =>
-                              setState(() => _language = value ?? 'system'),
+                            items: [
+                              DropdownMenuItem(
+                                value: 'system',
+                                child: Text(S.system),
+                              ),
+                              const DropdownMenuItem(
+                                value: 'tr',
+                                child: Text('Türkçe'),
+                              ),
+                              const DropdownMenuItem(
+                                value: 'en',
+                                child: Text('English'),
+                              ),
+                            ],
+                            onChanged: (value) {
+                              if (value != null) {
+                                RifloL10n.instance.setPreference(value);
+                              }
+                            },
+                          ),
                         ),
                       ],
                     ),
@@ -96,7 +114,6 @@ class _SettingsPageState extends State<SettingsPage> {
                   const SizedBox(height: RifloSpacingX.settingsSectionSpacing),
                   SettingsCard(
                     title: S.session,
-                    icon: Icons.desktop_windows_outlined,
                     child: _toggleRow(
                       S.shareClipboard,
                       S.shareClipboardDetail,
@@ -107,7 +124,6 @@ class _SettingsPageState extends State<SettingsPage> {
                   const SizedBox(height: RifloSpacingX.settingsSectionSpacing),
                   SettingsCard(
                     title: S.network,
-                    icon: Icons.wifi,
                     child: _toggleRow(
                       S.lanOnly,
                       S.lanOnlyDetail,
@@ -118,7 +134,6 @@ class _SettingsPageState extends State<SettingsPage> {
                   const SizedBox(height: RifloSpacingX.settingsSectionSpacing),
                   SettingsCard(
                     title: S.thisDevice,
-                    icon: Icons.desktop_mac_outlined,
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -143,12 +158,13 @@ class _SettingsPageState extends State<SettingsPage> {
                                 ),
                               ),
                             ),
-                            IconButton(
+                            // macOS SettingsView parity: ikon degil cam
+                            // etiketli buton — kopyalama sonrasi "Kopyalandı".
+                            RifloButton(
+                              label: _copied ? S.copied : S.copyIdentity,
                               onPressed: local.peerId.isEmpty
                                   ? null
                                   : _copyIdentity,
-                              icon: const Icon(Icons.copy_rounded, size: 18),
-                              color: RifloColors.textSecondary,
                             ),
                           ],
                         ),
@@ -158,7 +174,6 @@ class _SettingsPageState extends State<SettingsPage> {
                   const SizedBox(height: RifloSpacingX.settingsSectionSpacing),
                   SettingsCard(
                     title: S.pairedDevices,
-                    icon: Icons.link,
                     detail: paired.isEmpty
                         ? S.noPairedDevices
                         : S.forgetClosesSession,
@@ -205,9 +220,9 @@ class _SettingsPageState extends State<SettingsPage> {
                                       TextButton(
                                         onPressed: () =>
                                             widget.directory.forget(device),
-                                        child: const Text(
+                                        child: Text(
                                           S.forget,
-                                          style: TextStyle(
+                                          style: const TextStyle(
                                             color: RifloColors.danger,
                                           ),
                                         ),
@@ -260,12 +275,10 @@ class SettingsCard extends StatelessWidget {
   const SettingsCard({
     super.key,
     required this.title,
-    required this.icon,
     required this.child,
     this.detail,
   });
   final String title;
-  final IconData icon;
   final Widget child;
   final String? detail;
 
@@ -282,13 +295,7 @@ class SettingsCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Icon(icon, color: RifloColors.accent, size: 17),
-              const SizedBox(width: RifloSpacingX.x8),
-              Text(title, style: RifloTypography.sectionHeader),
-            ],
-          ),
+          Text(title, style: RifloTypography.sectionHeader),
           if (detail != null) ...[
             const SizedBox(height: RifloSpacingX.x6),
             Text(

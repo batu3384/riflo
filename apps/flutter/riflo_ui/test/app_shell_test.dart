@@ -129,7 +129,9 @@ void main() {
     expect(find.text('Your devices'), findsOneWidget);
     await tester.tap(find.text('This Mac'));
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.text('Remote access'), findsWidgets);
+    // Hero durum satiri — macOS fidelity geregi toggle ustu "Remote access"
+    // etiketi kaldirildi; sayfa kaniti hero durum metni.
+    expect(find.text('Remote access is off'), findsOneWidget);
     await tester.tap(find.text('Settings'));
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('Paired devices'), findsOneWidget);

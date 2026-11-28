@@ -146,6 +146,7 @@ class RifloSidebar extends StatelessWidget {
                     index: 0,
                     selected: selected,
                     icon: Icons.devices_other,
+                    selectedIcon: Icons.devices_other,
                     title: S.navDevices,
                     onSelected: onSelected,
                   ),
@@ -154,41 +155,27 @@ class RifloSidebar extends StatelessWidget {
                     index: 1,
                     selected: selected,
                     icon: Icons.desktop_mac,
+                    selectedIcon: Icons.desktop_mac,
                     title: S.navThisMac,
                     onSelected: onSelected,
+                    // macOS MainWindow parity: host durum noktasi Bu Mac
+                    // satirinin trailing'inde — ayri alt durum cubugu yok.
+                    trailingDot: active > 0
+                        ? RifloColors.warning
+                        : sharing
+                        ? RifloColors.online
+                        : RifloColors.statusOffDim,
                   ),
                   const SizedBox(height: RifloSpacing.sidebarSectionSpacing),
                   SidebarItem(
                     index: 2,
                     selected: selected,
                     icon: Icons.settings_outlined,
+                    selectedIcon: Icons.settings,
                     title: S.navSettings,
                     onSelected: onSelected,
                   ),
                   const Spacer(),
-                  Row(
-                    children: [
-                      StatusDot(
-                        size: RifloSpacingX.sidebarHostDot,
-                        pulsing: sharing,
-                        color: sharing
-                            ? RifloColors.online
-                            : RifloColors.statusOffDim,
-                      ),
-                      const SizedBox(width: RifloSpacingX.x8),
-                      Expanded(
-                        child: Text(
-                          active > 0
-                              ? S.devicesConnected(active)
-                              : sharing
-                              ? S.online
-                              : S.offline,
-                          style: RifloTypography.caption2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  ),
                   const SizedBox(height: 14),
                 ],
               ),
@@ -208,12 +195,20 @@ class SidebarItem extends StatefulWidget {
     required this.icon,
     required this.title,
     required this.onSelected,
+    this.selectedIcon,
+    this.trailingDot,
   });
   final int index;
   final int selected;
   final IconData icon;
+
+  /// macOS `.fill` symbol varyanti parity'si — seciliyken dolgulu ikon.
+  final IconData? selectedIcon;
   final String title;
   final ValueChanged<int> onSelected;
+
+  /// macOS Bu Mac satiri trailing host durum noktasi.
+  final Color? trailingDot;
 
   @override
   State<SidebarItem> createState() => _SidebarItemState();
@@ -228,6 +223,9 @@ class _SidebarItemState extends State<SidebarItem> {
     final color = isSelected
         ? RifloColors.textBright
         : RifloColors.sidebarIdleText;
+    // macOS MainWindow sidebarButton: secili kapsul accent 0.22 dolgu +
+    /// accent→cyan gradyan hairline kenarlik; metin callout medium/semibold.
+    final shape = RifloRadius.shape(RifloRadius.control);
     return MouseRegion(
       onEnter: (_) => setState(() => _hovering = true),
       onExit: (_) => setState(() => _hovering = false),
@@ -242,7 +240,15 @@ class _SidebarItemState extends State<SidebarItem> {
             horizontal: RifloSpacing.sidebarItemPaddingH,
           ),
           decoration: ShapeDecoration(
-            shape: RifloRadius.shape(RifloRadius.control),
+            shape: isSelected
+                ? shape.copyWith(
+                    side: BorderSide(
+                      color: RifloColors.accent.withValues(
+                        alpha: RifloOpacityX.sidebarSelectionEdgeA,
+                      ),
+                    ),
+                  )
+                : shape,
             color: isSelected
                 ? RifloColors.accent.withValues(
                     alpha: RifloOpacityX.sidebarSelectionFill,
@@ -254,21 +260,38 @@ class _SidebarItemState extends State<SidebarItem> {
           child: Row(
             children: [
               Icon(
-                widget.icon,
-                size: 17,
+                isSelected ? (widget.selectedIcon ?? widget.icon) : widget.icon,
+                size: 15,
                 color: isSelected ? RifloColors.accent : color,
               ),
               const SizedBox(width: RifloSpacing.sidebarItemSpacing),
               Expanded(
                 child: Text(
                   widget.title,
-                  style: RifloTypography.body.copyWith(
+                  style: RifloTypography.callout.copyWith(
                     color: color,
-                    fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
+                    fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
                   ),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+              if (widget.trailingDot != null)
+                Container(
+                  width: RifloSpacingX.sidebarHostDot,
+                  height: RifloSpacingX.sidebarHostDot,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: widget.trailingDot,
+                    boxShadow: widget.trailingDot == RifloColors.online
+                        ? [
+                            BoxShadow(
+                              color: RifloColors.online.withValues(alpha: 0.7),
+                              blurRadius: 4,
+                            ),
+                          ]
+                        : null,
+                  ),
+                ),
             ],
           ),
         ),
