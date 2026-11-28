@@ -1,12 +1,14 @@
-use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use crate::frb_generated::StreamSink;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
 
 // Dahili medya koprusu dart'a acilmaz — ignore olmadan codegen pub(super)
 // tipleri opaque wrapper'lara donusturup bozuk binding uretir.
 #[flutter_rust_bridge::frb(ignore)]
 mod host_media;
+#[flutter_rust_bridge::frb(ignore)]
+mod settings;
 
 /// FRB 2.11.1'in Dart tarafinda cancellation bildirimi yok; iptal edilen
 /// async-generator ancak porta yeni bir mesaj gelince uyanir. Seyrek event'li
@@ -87,7 +89,10 @@ fn peer_debug_hex(peer: &riflo_net::PeerId) -> String {
 }
 
 fn local_peer_hex_or_empty() -> String {
-    spike_state().lock().expect("state").as_ref()
+    spike_state()
+        .lock()
+        .expect("state")
+        .as_ref()
         .map(|state| peer_debug_hex(&state.endpoint.local_peer()))
         .unwrap_or_default()
 }
@@ -96,11 +101,16 @@ fn local_peer_hex_or_empty() -> String {
 /// cihaz kimligi kullanilir. Bu API yalniz spike harness'lerinde kaldi —
 /// production shell kind alanli watch_device_events'i kullanir.
 fn legacy_device_keepalive() -> DeviceDto {
-    let (name, platform) = spike_state().lock().expect("state").as_ref()
-        .map(|state| (
-            state.device_name.lock().expect("device-name").clone(),
-            std::env::consts::OS.to_string(),
-        ))
+    let (name, platform) = spike_state()
+        .lock()
+        .expect("state")
+        .as_ref()
+        .map(|state| {
+            (
+                state.device_name.lock().expect("device-name").clone(),
+                std::env::consts::OS.to_string(),
+            )
+        })
         .unwrap_or_else(|| (String::new(), String::new()));
     DeviceDto {
         peer_id_hex: local_peer_hex_or_empty(),
@@ -165,6 +175,8 @@ struct HostEvent {
     name: String,
     /// Yalniz `chat` kind'i tasir; diger kind'lerde bos.
     text: String,
+    /// Yalniz `approval_request` icin gecerli korelasyon id'si.
+    approval_id: u32,
 }
 
 struct SpikeState {
@@ -185,6 +197,16 @@ struct SpikeState {
     /// PairingState PIN'i guvenlik geregi geri okutamaz; yalnizca UI'da gostermek
     /// icin arm aninda uretilen kopya burada tutulur. Kullanilinca/disarm'da silinir.
     pairing_pin: StdMutex<Option<String>>,
+    settings_store: settings::HostSettingsStore,
+    require_approval: AtomicBool,
+    privacy_shield: AtomicBool,
+    keep_awake: AtomicBool,
+    clipboard_sync: Arc<AtomicBool>,
+    next_approval_id: AtomicU32,
+    approval_waiters: StdMutex<HashMap<u32, tokio::sync::oneshot::Sender<bool>>>,
+    /// Broadcast stream'e henüz abone olmayan UI'nin kaçırmaması gereken açık
+    /// approval request metadata'sı. watch_host_events abonelikte replay eder.
+    approval_requests: StdMutex<HashMap<u32, (String, String)>>,
 }
 
 /// Dart tarafina giden kesif event'i — found/lost ayrimi offline state icin sart.
@@ -242,6 +264,8 @@ pub struct HostEventDto {
     pub name: String,
     /// Yalniz `chat` kind'inda uzak client'in mesaji; diger kind'lerde bos.
     pub text: String,
+    /// `approval_request` icin resolve cagrisinin korelasyon id'si.
+    pub approval_id: u32,
 }
 
 fn spike_state() -> &'static StdMutex<Option<Arc<SpikeState>>> {
@@ -271,7 +295,10 @@ fn app_data_dir() -> PathBuf {
     }
     #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
     if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home).join(".local").join("share").join("riflo-flutter");
+        return PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("riflo-flutter");
     }
     std::env::temp_dir().join("riflo-flutter")
 }
@@ -292,7 +319,11 @@ fn trust_path() -> PathBuf {
 
 fn sanitized_device_name(name: &str) -> String {
     let trimmed = name.trim();
-    let fallback = if trimmed.is_empty() { "Riflo device" } else { trimmed };
+    let fallback = if trimmed.is_empty() {
+        "Riflo device"
+    } else {
+        trimmed
+    };
     let mut end = fallback.len().min(riflo_protocol::MAX_DEVICE_NAME_LEN);
     while !fallback.is_char_boundary(end) {
         end -= 1;
@@ -308,11 +339,36 @@ async fn ensure_spike_state(device_name: Option<String>) -> anyhow::Result<Arc<S
         return Ok(Arc::clone(existing));
     }
 
+    // Flutter kimliği henüz yoksa legacy winapp'in kimlik+trust state'ini bir kez
+    // taşı. Explicit RIFLO_*_FILE harness override'ları varken production path'ler
+    // bilinçli olarak izole sayılır ve migration atlanır.
+    #[cfg(target_os = "windows")]
+    if settings::migration_is_supported_for_current_paths() {
+        match settings::migrate_legacy_state(
+            &settings::legacy_data_dir(),
+            &identity_path(),
+            &trust_path(),
+        ) {
+            Ok(outcome) if outcome.identity_copied => dbglog(&format!(
+                "migration: legacy identity+trust tasindi ({} trust kaydi)",
+                outcome.trust_records
+            )),
+            Ok(_) => {}
+            Err(err) => dbglog(&format!("migration: legacy state tasima hatasi: {err}")),
+        }
+    }
+
+    let settings_path = app_data_dir().join("ui-settings.json");
+    let settings_store = settings::HostSettingsStore::new(settings_path);
+    let persisted_settings = settings_store.load();
+
     let store = riflo_crypto::FileIdentityStore::new(identity_path());
     let identity = riflo_crypto::IdentityStore::load_or_create(&store)
         .map_err(|e| anyhow::anyhow!("identity: {e}"))?;
     let trusted = Arc::new(riflo_crypto::TrustedPeers::persistent_file(trust_path()));
-    trusted.load().map_err(|e| anyhow::anyhow!("trust load: {e}"))?;
+    trusted
+        .load()
+        .map_err(|e| anyhow::anyhow!("trust load: {e}"))?;
     let pairing = Arc::new(riflo_net::PairingState::new());
     let trusted_policy = Arc::clone(&trusted);
     let pairing_policy = Arc::clone(&pairing);
@@ -323,11 +379,12 @@ async fn ensure_spike_state(device_name: Option<String>) -> anyhow::Result<Arc<S
                 Err(_) => false,
             }
     });
-    let config = riflo_net::EndpointConfig::new(
-        identity.clone(),
-        riflo_net::NetworkMode::Internet,
-        policy,
-    );
+    let network_mode = if persisted_settings.lan_only {
+        riflo_net::NetworkMode::LanOnly
+    } else {
+        riflo_net::NetworkMode::Internet
+    };
+    let config = riflo_net::EndpointConfig::new(identity.clone(), network_mode, policy);
     let endpoint = riflo_net::RifloEndpoint::bind(config).await?;
     let peer_hex = peer_debug_hex(&endpoint.local_peer());
     let (host_events, _) = tokio::sync::broadcast::channel(64);
@@ -348,9 +405,33 @@ async fn ensure_spike_state(device_name: Option<String>) -> anyhow::Result<Arc<S
         host_media: host_media::HostMediaState::new(),
         host_events,
         pairing_pin: StdMutex::new(None),
+        settings_store,
+        require_approval: AtomicBool::new(persisted_settings.require_approval),
+        privacy_shield: AtomicBool::new(persisted_settings.privacy_shield),
+        keep_awake: AtomicBool::new(persisted_settings.keep_awake),
+        clipboard_sync: Arc::new(AtomicBool::new(persisted_settings.clipboard_sync)),
+        next_approval_id: AtomicU32::new(1),
+        approval_waiters: StdMutex::new(HashMap::new()),
+        approval_requests: StdMutex::new(HashMap::new()),
     });
+    state
+        .host_media
+        .set_clipboard_sync(persisted_settings.clipboard_sync);
     *spike_state().lock().expect("state") = Some(Arc::clone(&state));
     dbglog(&format!("init_spike: endpoint kuruldu {peer_hex}"));
+    if persisted_settings.sharing_enabled {
+        if let Err(err) = set_sharing_enabled(true).await {
+            dbglog(&format!("settings: persisted sharing acilamadi: {err}"));
+        }
+    }
+    // Registry kendisi kalıcıdır; bu bootstrap yalnızca executable path'i reinstall/
+    // update ile değiştiyse kullanıcının kayıtlı tercihini güncel exe'ye onarır.
+    #[cfg(target_os = "windows")]
+    if persisted_settings.start_at_boot && !riflo_host_win::autostart_is_enabled() {
+        if let Err(err) = riflo_host_win::autostart_set_enabled(true) {
+            dbglog(&format!("settings: autostart bootstrap hatasi: {err}"));
+        }
+    }
     Ok(state)
 }
 
@@ -382,7 +463,11 @@ pub fn watch_devices_registered(sink: StreamSink<DeviceDto>) {
                 Ok(Ok(peer)) => {
                     let hex = peer_debug_hex(&peer.peer_id);
                     if let Some(state) = spike_state().lock().expect("state").as_ref() {
-                        state.discovered.lock().expect("disc").insert(hex.clone(), peer.clone());
+                        state
+                            .discovered
+                            .lock()
+                            .expect("disc")
+                            .insert(hex.clone(), peer.clone());
                     }
                     let dto = DeviceDto {
                         peer_id_hex: hex,
@@ -419,31 +504,43 @@ pub fn watch_device_events(sink: StreamSink<DeviceEventDto>) {
             }
         };
         loop {
-            let event = match tokio::time::timeout(STREAM_LIVENESS_INTERVAL, browser.next_event()).await {
-                Ok(Ok(event)) => event,
-                Ok(Err(e)) => {
-                    dbglog(&format!("watch-events: next_event HATA {:?}", e));
-                    break;
-                }
-                Err(_) => {
-                    if sink.add(device_event_keepalive()).is_err() {
+            let event =
+                match tokio::time::timeout(STREAM_LIVENESS_INTERVAL, browser.next_event()).await {
+                    Ok(Ok(event)) => event,
+                    Ok(Err(e)) => {
+                        dbglog(&format!("watch-events: next_event HATA {:?}", e));
                         break;
                     }
-                    continue;
-                }
-            };
+                    Err(_) => {
+                        if sink.add(device_event_keepalive()).is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                };
             let dto = match event {
                 riflo_net::BrowseEvent::Found(peer) => {
                     let hex = peer_debug_hex(&peer.peer_id);
-                    let addrs: Vec<String> = peer.direct_addrs.iter().map(|a| a.to_string()).collect();
-                    let mac_hex: String = peer.mac.map(|mac| mac.iter().map(|b| format!("{b:02x}")).collect()).unwrap_or_default();
+                    let addrs: Vec<String> =
+                        peer.direct_addrs.iter().map(|a| a.to_string()).collect();
+                    let mac_hex: String = peer
+                        .mac
+                        .map(|mac| mac.iter().map(|b| format!("{b:02x}")).collect())
+                        .unwrap_or_default();
                     if !mac_hex.is_empty() {
                         remember_wol_candidate(&hex, &mac_hex, &addrs);
                     }
                     if let Some(state) = spike_state().lock().expect("state").as_ref() {
-                        state.discovered.lock().expect("disc").insert(hex.clone(), peer.clone());
+                        state
+                            .discovered
+                            .lock()
+                            .expect("disc")
+                            .insert(hex.clone(), peer.clone());
                         if let Some(service) = &peer.service_name {
-                            state.service_peers.lock().expect("service-peers")
+                            state
+                                .service_peers
+                                .lock()
+                                .expect("service-peers")
                                 .insert(service.clone(), hex.clone());
                         }
                     }
@@ -457,13 +554,22 @@ pub fn watch_device_events(sink: StreamSink<DeviceEventDto>) {
                     }
                 }
                 riflo_net::BrowseEvent::Lost(fullname) => {
-                    let peer_hex = spike_state().lock().expect("state").as_ref().and_then(|state| {
-                        let hex = state.service_peers.lock().expect("service-peers").remove(&fullname);
-                        if let Some(hex) = &hex {
-                            state.discovered.lock().expect("disc").remove(hex);
-                        }
-                        hex
-                    });
+                    let peer_hex =
+                        spike_state()
+                            .lock()
+                            .expect("state")
+                            .as_ref()
+                            .and_then(|state| {
+                                let hex = state
+                                    .service_peers
+                                    .lock()
+                                    .expect("service-peers")
+                                    .remove(&fullname);
+                                if let Some(hex) = &hex {
+                                    state.discovered.lock().expect("disc").remove(hex);
+                                }
+                                hex
+                            });
                     let Some(peer_hex) = peer_hex else { continue };
                     DeviceEventDto {
                         kind: "lost".to_string(),
@@ -482,7 +588,11 @@ pub fn watch_device_events(sink: StreamSink<DeviceEventDto>) {
     });
 }
 
-async fn pair_peer(state: Arc<SpikeState>, peer: riflo_net::DiscoveredPeer, pin: String) -> anyhow::Result<String> {
+async fn pair_peer(
+    state: Arc<SpikeState>,
+    peer: riflo_net::DiscoveredPeer,
+    pin: String,
+) -> anyhow::Result<String> {
     state.pairing.set_open(true);
     let connection = state.endpoint.connect(&peer).await;
     if connection.is_err() {
@@ -495,9 +605,15 @@ async fn pair_peer(state: Arc<SpikeState>, peer: riflo_net::DiscoveredPeer, pin:
     let outcome = outcome.map_err(|e| anyhow::anyhow!("pair: {e}"))?;
     dbglog(&format!("pair_device: accepted={}", outcome.accepted));
     if outcome.accepted {
-        if let Ok(key) = riflo_crypto::DevicePublicKey::from_bytes(connection.remote_peer().as_bytes()) {
+        if let Ok(key) =
+            riflo_crypto::DevicePublicKey::from_bytes(connection.remote_peer().as_bytes())
+        {
             let fallback = peer.device_name.clone().unwrap_or_default();
-            let name = if outcome.host_name.is_empty() { fallback } else { outcome.host_name.clone() };
+            let name = if outcome.host_name.is_empty() {
+                fallback
+            } else {
+                outcome.host_name.clone()
+            };
             let _ = state.trusted.trust_with_name(key, &name);
         }
         Ok(format!("accepted:{}", outcome.host_name))
@@ -508,20 +624,38 @@ async fn pair_peer(state: Arc<SpikeState>, peer: riflo_net::DiscoveredPeer, pin:
 
 /// Pairing: kesfedilmis peer'a connect + client_pair + trust kaydi.
 pub async fn pair_device(peer_hex: String, pin: String) -> anyhow::Result<String> {
-    let state = spike_state().lock().expect("state").clone()
+    let state = spike_state()
+        .lock()
+        .expect("state")
+        .clone()
         .ok_or_else(|| anyhow::anyhow!("init_spike once cagirilmali"))?;
-    let peer = state.discovered.lock().expect("disc").get(&peer_hex).cloned()
+    let peer = state
+        .discovered
+        .lock()
+        .expect("disc")
+        .get(&peer_hex)
+        .cloned()
         .ok_or_else(|| anyhow::anyhow!("peer kesfedilmedi: {peer_hex}"))?;
     pair_peer(state, peer, pin).await
 }
 
 /// Internet yoluyla pairing — direct adres yok; iroh discovery/relay peer id'den cozer.
 pub async fn pair_remote_device(peer_hex: String, pin: String) -> anyhow::Result<String> {
-    let state = spike_state().lock().expect("state").clone()
+    let state = spike_state()
+        .lock()
+        .expect("state")
+        .clone()
         .ok_or_else(|| anyhow::anyhow!("init_spike once cagirilmali"))?;
-    let peer_id: riflo_net::PeerId = peer_hex.trim().parse()
+    let peer_id: riflo_net::PeerId = peer_hex
+        .trim()
+        .parse()
         .map_err(|e| anyhow::anyhow!("gecersiz peer id: {e}"))?;
-    let peer = state.discovered.lock().expect("disc").get(&peer_hex).cloned()
+    let peer = state
+        .discovered
+        .lock()
+        .expect("disc")
+        .get(&peer_hex)
+        .cloned()
         .unwrap_or_else(|| riflo_net::DiscoveredPeer::remote(peer_id));
     pair_peer(state, peer, pin).await
 }
@@ -580,7 +714,10 @@ pub fn video_frame_count() -> u32 {
 /// Trusted peer'a baglanir, video frame'lerini sink'e aktarir.
 /// Her frame ham HEVC bitstream (annexb) — decode dart tarafinda degil
 /// ileride native texture ile yapilacak; bu spike'ta akis kaniti.
-pub async fn connect_device(peer_hex: String, sink: StreamSink<FrameDto>) -> anyhow::Result<String> {
+pub async fn connect_device(
+    peer_hex: String,
+    sink: StreamSink<FrameDto>,
+) -> anyhow::Result<String> {
     *connect_error_slot().lock().expect("connect-error") = None;
     let result = connect_device_inner(peer_hex, sink).await;
     if let Err(error) = &result {
@@ -589,13 +726,33 @@ pub async fn connect_device(peer_hex: String, sink: StreamSink<FrameDto>) -> any
     result
 }
 
-async fn connect_device_inner(peer_hex: String, sink: StreamSink<FrameDto>) -> anyhow::Result<String> {
-    let state = spike_state().lock().expect("state").clone()
+async fn connect_device_inner(
+    peer_hex: String,
+    sink: StreamSink<FrameDto>,
+) -> anyhow::Result<String> {
+    let state = spike_state()
+        .lock()
+        .expect("state")
+        .clone()
         .ok_or_else(|| anyhow::anyhow!("init_spike once cagirilmali"))?;
-    let peer = state.discovered.lock().expect("disc").get(&peer_hex).cloned()
-        .or_else(|| peer_hex.trim().parse::<riflo_net::PeerId>().ok().map(riflo_net::DiscoveredPeer::remote))
+    let peer = state
+        .discovered
+        .lock()
+        .expect("disc")
+        .get(&peer_hex)
+        .cloned()
+        .or_else(|| {
+            peer_hex
+                .trim()
+                .parse::<riflo_net::PeerId>()
+                .ok()
+                .map(riflo_net::DiscoveredPeer::remote)
+        })
         .ok_or_else(|| anyhow::anyhow!("peer kesfedilmedi ve kimlik gecersiz"))?;
-    let connection = state.endpoint.connect(&peer).await
+    let connection = state
+        .endpoint
+        .connect(&peer)
+        .await
         .map_err(|e| anyhow::anyhow!("connect: {e}"))?;
     dbglog("connect_device: baglanti kuruldu");
 
@@ -620,11 +777,14 @@ async fn connect_device_inner(peer_hex: String, sink: StreamSink<FrameDto>) -> a
             if !sink_open.load(Ordering::Relaxed) {
                 return;
             }
-            if sink.add(FrameDto {
-                data: bytes.to_vec(),
-                keyframe: meta.keyframe,
-                seq: meta.frame_seq,
-            }).is_err() {
+            if sink
+                .add(FrameDto {
+                    data: bytes.to_vec(),
+                    keyframe: meta.keyframe,
+                    seq: meta.frame_seq,
+                })
+                .is_err()
+            {
                 sink_open.store(false, Ordering::Relaxed);
             }
         })
@@ -632,14 +792,12 @@ async fn connect_device_inner(peer_hex: String, sink: StreamSink<FrameDto>) -> a
 
     // SLICE-B: monitor listesi + pano host->client event bus'a baglanir.
     // cursor callback video slice'inin konusu — dokunulmadi.
-    let clipboard_cb: riflo_net::ClipboardCallback = Box::new(move |message| {
-        match message {
-            riflo_protocol::ClipboardMessage::Text(text) => {
-                emit_session_event(SessionEventDto::clipboard_text(text));
-            }
-            riflo_protocol::ClipboardMessage::ImagePng(png) => {
-                emit_session_event(SessionEventDto::clipboard_png(png));
-            }
+    let clipboard_cb: riflo_net::ClipboardCallback = Box::new(move |message| match message {
+        riflo_protocol::ClipboardMessage::Text(text) => {
+            emit_session_event(SessionEventDto::clipboard_text(text));
+        }
+        riflo_protocol::ClipboardMessage::ImagePng(png) => {
+            emit_session_event(SessionEventDto::clipboard_png(png));
         }
     });
     let monitor_cb: riflo_net::MonitorListCallback = Box::new(move |monitors| {
@@ -662,8 +820,17 @@ async fn connect_device_inner(peer_hex: String, sink: StreamSink<FrameDto>) -> a
                     InputMessage::CursorShapeRef { hash } => {
                         emit_session_event(SessionEventDto::cursor_shape(hash));
                     }
-                    InputMessage::CursorBitmap { hash, hotspot_x, hotspot_y, width, height, rgba } => {
-                        emit_session_event(SessionEventDto::cursor_bitmap(hash, hotspot_x, hotspot_y, width, height, rgba));
+                    InputMessage::CursorBitmap {
+                        hash,
+                        hotspot_x,
+                        hotspot_y,
+                        width,
+                        height,
+                        rgba,
+                    } => {
+                        emit_session_event(SessionEventDto::cursor_bitmap(
+                            hash, hotspot_x, hotspot_y, width, height, rgba,
+                        ));
                     }
                     _ => {}
                 }
@@ -680,15 +847,13 @@ async fn connect_device_inner(peer_hex: String, sink: StreamSink<FrameDto>) -> a
     .await
     .map_err(|e| anyhow::anyhow!("session: {e}"))?;
     dbglog("connect_device: session kuruldu");
-    if let Ok(key) = riflo_crypto::DevicePublicKey::from_bytes(session.connection().remote_peer().as_bytes()) {
+    if let Ok(key) =
+        riflo_crypto::DevicePublicKey::from_bytes(session.connection().remote_peer().as_bytes())
+    {
         let _ = state.trusted.touch(&key);
     }
     let session = Arc::new(session);
-    spawn_frame_stream_guard(
-        Arc::clone(&session),
-        sink_open,
-        last_frame_ns,
-    );
+    spawn_frame_stream_guard(Arc::clone(&session), sink_open, last_frame_ns);
     setup_file_receiver(session.connection());
     // SLICE-B: chat host->client; input sirali kanal drain'i bu oturuma baglanir
     session.set_chat_callback(Box::new(move |text| {
@@ -722,9 +887,14 @@ pub async fn disconnect_device() -> anyhow::Result<()> {
 /// bu cagri host'un keyframe'i hemen uretmesini saglar — periyodik keyframe
 /// interval'i 2sn'ye cikabildiginden recovery latency'sini bu istek belirler.
 pub async fn request_keyframe() -> anyhow::Result<()> {
-    let session = session_slot().lock().expect("l").clone()
+    let session = session_slot()
+        .lock()
+        .expect("l")
+        .clone()
         .ok_or_else(|| anyhow::anyhow!("aktif oturum yok"))?;
-    session.request_keyframe().await
+    session
+        .request_keyframe()
+        .await
         .map_err(|e| anyhow::anyhow!("request_keyframe: {e}"))
 }
 
@@ -737,40 +907,84 @@ fn session_slot() -> &'static StdMutex<Option<Arc<riflo_net::ClientSession>>> {
 /// Aktif oturuma input gonder — koordinatlar host video piksel uzayinda.
 /// action: 0=press, 1=release, 2=move (mouse button icin press/release)
 pub async fn send_mouse_input(x: i32, y: i32, kind: String) -> anyhow::Result<()> {
-    let session = session_slot().lock().expect("l").clone()
+    let session = session_slot()
+        .lock()
+        .expect("l")
+        .clone()
         .ok_or_else(|| anyhow::anyhow!("aktif oturum yok"))?;
     use riflo_protocol::{InputMessage, KeyAction, MouseButton, MouseMoveMode};
     let messages: Vec<InputMessage> = match kind.as_str() {
-        "move" => vec![InputMessage::MouseMove { mode: MouseMoveMode::Absolute, x, y }],
+        "move" => vec![InputMessage::MouseMove {
+            mode: MouseMoveMode::Absolute,
+            x,
+            y,
+        }],
         "left_down" => vec![
-            InputMessage::MouseMove { mode: MouseMoveMode::Absolute, x, y },
-            InputMessage::MouseButton { button: MouseButton::Left, action: KeyAction::Down },
+            InputMessage::MouseMove {
+                mode: MouseMoveMode::Absolute,
+                x,
+                y,
+            },
+            InputMessage::MouseButton {
+                button: MouseButton::Left,
+                action: KeyAction::Down,
+            },
         ],
         "left_up" => vec![
-            InputMessage::MouseMove { mode: MouseMoveMode::Absolute, x, y },
-            InputMessage::MouseButton { button: MouseButton::Left, action: KeyAction::Up },
+            InputMessage::MouseMove {
+                mode: MouseMoveMode::Absolute,
+                x,
+                y,
+            },
+            InputMessage::MouseButton {
+                button: MouseButton::Left,
+                action: KeyAction::Up,
+            },
         ],
         "right_down" => vec![
-            InputMessage::MouseMove { mode: MouseMoveMode::Absolute, x, y },
-            InputMessage::MouseButton { button: MouseButton::Right, action: KeyAction::Down },
+            InputMessage::MouseMove {
+                mode: MouseMoveMode::Absolute,
+                x,
+                y,
+            },
+            InputMessage::MouseButton {
+                button: MouseButton::Right,
+                action: KeyAction::Down,
+            },
         ],
         "right_up" => vec![
-            InputMessage::MouseMove { mode: MouseMoveMode::Absolute, x, y },
-            InputMessage::MouseButton { button: MouseButton::Right, action: KeyAction::Up },
+            InputMessage::MouseMove {
+                mode: MouseMoveMode::Absolute,
+                x,
+                y,
+            },
+            InputMessage::MouseButton {
+                button: MouseButton::Right,
+                action: KeyAction::Up,
+            },
         ],
         _ => return Err(anyhow::anyhow!("bilinmeyen input kind: {kind}")),
     };
     for message in messages {
-        session.send_input(message).await.map_err(|e| anyhow::anyhow!("send_input: {e}"))?;
+        session
+            .send_input(message)
+            .await
+            .map_err(|e| anyhow::anyhow!("send_input: {e}"))?;
     }
     Ok(())
 }
 
 pub async fn send_scroll_input(dx: i32, dy: i32) -> anyhow::Result<()> {
-    let session = session_slot().lock().expect("l").clone()
+    let session = session_slot()
+        .lock()
+        .expect("l")
+        .clone()
         .ok_or_else(|| anyhow::anyhow!("aktif oturum yok"))?;
     session
-        .send_input(riflo_protocol::InputMessage::Scroll { dx: dx as i16, dy: dy as i16 })
+        .send_input(riflo_protocol::InputMessage::Scroll {
+            dx: dx as i16,
+            dy: dy as i16,
+        })
         .await
         .map_err(|e| anyhow::anyhow!("send_input: {e}"))
 }
@@ -804,7 +1018,11 @@ pub struct InputEventDto {
 impl InputEventDto {
     fn to_wire(&self) -> Option<riflo_protocol::InputMessage> {
         use riflo_protocol::{InputMessage, KeyAction, MouseButton, MouseMoveMode};
-        let action = if self.down { KeyAction::Down } else { KeyAction::Up };
+        let action = if self.down {
+            KeyAction::Down
+        } else {
+            KeyAction::Up
+        };
         match self.kind.as_str() {
             "move" => Some(InputMessage::MouseMove {
                 mode: MouseMoveMode::Absolute,
@@ -838,9 +1056,12 @@ impl InputEventDto {
 /// Sirali input kanalinin gonderici ucu — connect_device her oturumda yeniler.
 /// Kanal FIFO: dart tarafi zincirleme (chained) gonderimle cagri sirasini korur,
 /// kanal icinde de batch sirasi korunur — uctan uca input ordering garantisi.
-fn input_tx_slot() -> &'static StdMutex<Option<tokio::sync::mpsc::UnboundedSender<riflo_protocol::InputMessage>>> {
+fn input_tx_slot(
+) -> &'static StdMutex<Option<tokio::sync::mpsc::UnboundedSender<riflo_protocol::InputMessage>>> {
     use std::sync::OnceLock;
-    static TX: OnceLock<StdMutex<Option<tokio::sync::mpsc::UnboundedSender<riflo_protocol::InputMessage>>>> = OnceLock::new();
+    static TX: OnceLock<
+        StdMutex<Option<tokio::sync::mpsc::UnboundedSender<riflo_protocol::InputMessage>>>,
+    > = OnceLock::new();
     TX.get_or_init(|| StdMutex::new(None))
 }
 
@@ -872,26 +1093,43 @@ fn spawn_input_drain(
     spike_runtime().spawn(async move {
         'outer: while let Some(mut msg) = rx.recv().await {
             loop {
-                let is_move = matches!(msg, InputMessage::MouseMove { mode: MouseMoveMode::Absolute, .. });
+                let is_move = matches!(
+                    msg,
+                    InputMessage::MouseMove {
+                        mode: MouseMoveMode::Absolute,
+                        ..
+                    }
+                );
                 if is_move {
                     match rx.try_recv() {
-                        Ok(next @ InputMessage::MouseMove { mode: MouseMoveMode::Absolute, .. }) => {
+                        Ok(
+                            next @ InputMessage::MouseMove {
+                                mode: MouseMoveMode::Absolute,
+                                ..
+                            },
+                        ) => {
                             // daha guncel hareket var — bayat olani dus
                             msg = next;
                             continue;
                         }
                         Ok(next) => {
-                            if session.send_input(msg).await.is_err() { break 'outer; }
+                            if session.send_input(msg).await.is_err() {
+                                break 'outer;
+                            }
                             msg = next;
                             continue;
                         }
                         Err(_) => {
-                            if session.send_input(msg).await.is_err() { break 'outer; }
+                            if session.send_input(msg).await.is_err() {
+                                break 'outer;
+                            }
                             break;
                         }
                     }
                 } else {
-                    if session.send_input(msg).await.is_err() { break 'outer; }
+                    if session.send_input(msg).await.is_err() {
+                        break 'outer;
+                    }
                     break;
                 }
             }
@@ -1051,7 +1289,14 @@ impl SessionEventDto {
         event.hash = hash;
         event
     }
-    fn cursor_bitmap(hash: u64, hotspot_x: i16, hotspot_y: i16, width: u16, height: u16, rgba: Vec<u8>) -> Self {
+    fn cursor_bitmap(
+        hash: u64,
+        hotspot_x: i16,
+        hotspot_y: i16,
+        width: u16,
+        height: u16,
+        rgba: Vec<u8>,
+    ) -> Self {
         let mut event = Self::blank("cursor_bitmap");
         event.hash = hash;
         event.hotspot_x = i32::from(hotspot_x);
@@ -1098,7 +1343,9 @@ fn audio_pcm_bus() -> &'static tokio::sync::broadcast::Sender<AudioPcmDto> {
 fn emit_audio_pcm(pcm: &[i16]) {
     // alici yoksa send hata doner — session sayfasi kapaliyken playout duser;
     // maliyet yalnizca kisa bir vec kopyasi
-    let _ = audio_pcm_bus().send(AudioPcmDto { samples: pcm.to_vec() });
+    let _ = audio_pcm_bus().send(AudioPcmDto {
+        samples: pcm.to_vec(),
+    });
 }
 
 /// Decode edilmis uzak ses akisi — dart tarafi oturum sayfasi acilirken
@@ -1120,7 +1367,12 @@ pub fn watch_audio_pcm(sink: StreamSink<AudioPcmDto>) {
                 Err(_) => {
                     // cancellation uyandirma — gercek frame hic bos olmadigindan
                     // bos vec dart tarafinda no-op sayilir
-                    if sink.add(AudioPcmDto { samples: Vec::new() }).is_err() {
+                    if sink
+                        .add(AudioPcmDto {
+                            samples: Vec::new(),
+                        })
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -1167,8 +1419,13 @@ fn dispatcher_slot() -> &'static StdMutex<Option<Arc<riflo_net::DatagramDispatch
 /// ping atar); saniyede bir ekstra olcum cagrisi ihmal edilebilir yuk.
 pub async fn session_measure_rtt_ms() -> f64 {
     let dispatcher = dispatcher_slot().lock().expect("disp").clone();
-    let Some(dispatcher) = dispatcher else { return -1.0 };
-    match dispatcher.measure_rtt(std::time::Duration::from_millis(800)).await {
+    let Some(dispatcher) = dispatcher else {
+        return -1.0;
+    };
+    match dispatcher
+        .measure_rtt(std::time::Duration::from_millis(800))
+        .await
+    {
         Ok(rtt) => rtt.as_secs_f64() * 1000.0,
         Err(_) => -1.0,
     }
@@ -1177,7 +1434,10 @@ pub async fn session_measure_rtt_ms() -> f64 {
 // --- control-plane API'leri: monitor secimi, kalite, chat, pano ---
 
 fn require_session() -> anyhow::Result<Arc<riflo_net::ClientSession>> {
-    session_slot().lock().expect("l").clone()
+    session_slot()
+        .lock()
+        .expect("l")
+        .clone()
         .ok_or_else(|| anyhow::anyhow!("aktif oturum yok"))
 }
 
@@ -1185,8 +1445,11 @@ fn require_session() -> anyhow::Result<Arc<riflo_net::ClientSession>> {
 /// hostlarda anlamli (Windows host span desteklemez — dart tarafi gizler).
 pub async fn session_select_monitor(monitor_id: u32) -> anyhow::Result<()> {
     let session = require_session()?;
-    let id = u8::try_from(monitor_id).map_err(|_| anyhow::anyhow!("monitor id aralik disi: {monitor_id}"))?;
-    session.select_monitor(id).await
+    let id = u8::try_from(monitor_id)
+        .map_err(|_| anyhow::anyhow!("monitor id aralik disi: {monitor_id}"))?;
+    session
+        .select_monitor(id)
+        .await
         .map_err(|e| anyhow::anyhow!("select_monitor: {e}"))
 }
 
@@ -1199,7 +1462,9 @@ pub async fn session_set_quality(profile: u32) -> anyhow::Result<()> {
         2 => riflo_protocol::Quality::Sharp,
         other => return Err(anyhow::anyhow!("bilinmeyen kalite profili: {other}")),
     };
-    session.send_quality_profile(quality).await
+    session
+        .send_quality_profile(quality)
+        .await
         .map_err(|e| anyhow::anyhow!("quality: {e}"))
 }
 
@@ -1207,21 +1472,28 @@ pub async fn session_set_quality(profile: u32) -> anyhow::Result<()> {
 /// (apple client'in try? ile yuttugu hata sinifi; slice B yuzeyler).
 pub async fn session_send_chat(text: String) -> anyhow::Result<()> {
     let session = require_session()?;
-    session.send_chat(text).await
+    session
+        .send_chat(text)
+        .await
         .map_err(|e| anyhow::anyhow!("chat: {e}"))
 }
 
 /// Metin panosu client -> host. Imaj (PNG) v1 kapsam disi — protokol hazir.
 pub async fn session_send_clipboard_text(text: String) -> anyhow::Result<()> {
     let session = require_session()?;
-    session.send_clipboard(&riflo_protocol::ClipboardMessage::Text(text)).await
+    session
+        .send_clipboard(&riflo_protocol::ClipboardMessage::Text(text))
+        .await
         .map_err(|e| anyhow::anyhow!("clipboard: {e}"))
 }
 
 // --- Faz 2 slice 2: production shell state, trust ve inbound pairing host'u ---
 
 fn require_state() -> anyhow::Result<Arc<SpikeState>> {
-    spike_state().lock().expect("state").clone()
+    spike_state()
+        .lock()
+        .expect("state")
+        .clone()
         .ok_or_else(|| anyhow::anyhow!("init_device/init_spike once cagirilmali"))
 }
 
@@ -1241,12 +1513,269 @@ fn active_host_session_count(state: &SpikeState) -> u32 {
     sessions.len() as u32
 }
 
+/// Aktif istemci sayısı değişiminde veya ilgili ayarlar güncellendiğinde
+/// windows-only yerel etkileri tek noktadan uygular.
+fn sync_host_presence(state: &SpikeState) {
+    let count = active_host_session_count(state) as usize;
+    state.host_media.sync_presence(
+        count,
+        state.privacy_shield.load(Ordering::Relaxed),
+        state.keep_awake.load(Ordering::Relaxed),
+    );
+}
+
+/// Host davranış ayarlarının Dart'a taşınan anlık görüntüsü.
+pub struct HostSettingsDto {
+    pub sharing_enabled: bool,
+    pub clipboard_sync: bool,
+    pub lan_only: bool,
+    pub require_approval: bool,
+    pub privacy_shield: bool,
+    pub keep_awake: bool,
+    pub start_at_boot: bool,
+}
+
+fn persist_host_bool(state: &SpikeState, key: &str, enabled: bool) -> anyhow::Result<()> {
+    state
+        .settings_store
+        .set_bool(key, enabled)
+        .map_err(|err| anyhow::anyhow!("ayar kaydedilemedi ({key}): {err}"))
+}
+
+pub fn host_settings() -> anyhow::Result<HostSettingsDto> {
+    let state = require_state()?;
+    #[cfg(target_os = "windows")]
+    let start_at_boot = riflo_host_win::autostart_is_enabled();
+    #[cfg(not(target_os = "windows"))]
+    let start_at_boot = false;
+    Ok(HostSettingsDto {
+        sharing_enabled: state.host_enabled.load(Ordering::Relaxed),
+        clipboard_sync: state.clipboard_sync.load(Ordering::Relaxed),
+        lan_only: state.settings_store.load().lan_only,
+        require_approval: state.require_approval.load(Ordering::Relaxed),
+        privacy_shield: state.privacy_shield.load(Ordering::Relaxed),
+        keep_awake: state.keep_awake.load(Ordering::Relaxed),
+        start_at_boot,
+    })
+}
+
+pub async fn set_host_clipboard_sync(enabled: bool) -> anyhow::Result<()> {
+    let state = require_state()?;
+    persist_host_bool(&state, "clipboard_sync", enabled)?;
+    state.clipboard_sync.store(enabled, Ordering::Relaxed);
+    state.host_media.set_clipboard_sync(enabled);
+    Ok(())
+}
+
+pub async fn set_host_lan_only(enabled: bool) -> anyhow::Result<()> {
+    let state = require_state()?;
+    // Endpoint socket/relay topology'si bind anında kurulur; legacy ayardaki
+    // gibi değişiklik persist edilir ve yeniden başlatmada geçerli olur.
+    persist_host_bool(&state, "lan_only", enabled)
+}
+
+pub async fn set_host_require_approval(enabled: bool) -> anyhow::Result<()> {
+    let state = require_state()?;
+    persist_host_bool(&state, "require_approval", enabled)?;
+    state.require_approval.store(enabled, Ordering::Relaxed);
+    Ok(())
+}
+
+pub async fn set_host_privacy_shield(enabled: bool) -> anyhow::Result<()> {
+    let state = require_state()?;
+    persist_host_bool(&state, "privacy_shield", enabled)?;
+    state.privacy_shield.store(enabled, Ordering::Relaxed);
+    sync_host_presence(&state);
+    Ok(())
+}
+
+pub async fn set_host_keep_awake(enabled: bool) -> anyhow::Result<()> {
+    let state = require_state()?;
+    persist_host_bool(&state, "keep_awake", enabled)?;
+    state.keep_awake.store(enabled, Ordering::Relaxed);
+    sync_host_presence(&state);
+    Ok(())
+}
+
+pub async fn set_host_start_at_boot(enabled: bool) -> anyhow::Result<()> {
+    let state = require_state()?;
+    #[cfg(target_os = "windows")]
+    {
+        let previous = riflo_host_win::autostart_is_enabled();
+        riflo_host_win::autostart_set_enabled(enabled)
+            .map_err(|err| anyhow::anyhow!("autostart registry: {err}"))?;
+        if let Err(err) = persist_host_bool(&state, "start_at_boot", enabled) {
+            // Registry ve JSON yarım uygulanmış state'te kalmasın: persistence
+            // başarısızsa registry'yi eski değerine döndürmeyi deneriz. Rollback
+            // da fail ederse bir sonraki host_settings registry gerçeğini gösterir;
+            // sessizce yanlış persistence vaadi vermeyiz.
+            let _ = riflo_host_win::autostart_set_enabled(previous);
+            return Err(err);
+        }
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if enabled {
+            return Err(anyhow::anyhow!(
+                "otomatik başlatma yalnızca Windows host'ta destekleniyor"
+            ));
+        }
+        persist_host_bool(&state, "start_at_boot", enabled)
+    }
+}
+
+/// UI'daki onay kararını bekleyen accept pipeline'ına iletir. Bilinmeyen id
+/// (timeout sonrası geç cevap) sessizce false döner; sessiz kabul asla yok.
+pub fn resolve_host_approval(approval_id: u32, approved: bool) -> bool {
+    let Ok(state) = require_state() else {
+        return false;
+    };
+    let sender = state
+        .approval_waiters
+        .lock()
+        .expect("approval-waiters")
+        .remove(&approval_id);
+    sender.is_some_and(|sender| sender.send(approved).is_ok())
+}
+
+const APPROVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Sharing kapanması/trust revoke sırasında cevapsız prompt'ları güvenlik
+/// varsayılanıyla reddeder. Aksi halde kullanıcı sharing'i kapattıktan sonra
+/// eski prompt'a İzin vererek yeni oturum açabilirdi.
+fn close_pending_approvals(state: &SpikeState, peer_filter: Option<riflo_net::PeerId>) {
+    let ids: Vec<u32> = state
+        .approval_requests
+        .lock()
+        .expect("approval-requests")
+        .iter()
+        .filter_map(|(id, (peer_hex, _))| {
+            if let Some(peer) = peer_filter {
+                (peer_debug_hex(&peer) == *peer_hex).then_some(*id)
+            } else {
+                Some(*id)
+            }
+        })
+        .collect();
+    for id in ids {
+        state
+            .approval_requests
+            .lock()
+            .expect("approval-requests")
+            .remove(&id);
+        if let Some(sender) = state
+            .approval_waiters
+            .lock()
+            .expect("approval-waiters")
+            .remove(&id)
+        {
+            let _ = sender.send(false);
+        }
+        let _ = state.host_events.send(HostEvent {
+            kind: "approval_closed",
+            peer_id_hex: String::new(),
+            name: String::new(),
+            text: String::new(),
+            approval_id: id,
+        });
+    }
+}
+
+/// Close-to-background sırasında approval overlay'i görünmez kalmasın diye
+/// runner'ın mevcut ana penceresini geri açar. Runner C++ tarafına dokunmaz;
+/// legacy tray/messagebox akışındaki "kullanıcı prompt'u mutlaka görür" gereksinimini
+/// Flutter tarafında karşılar.
+#[cfg(target_os = "windows")]
+fn reveal_main_window_for_approval() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, FindWindowW, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
+        SW_SHOW,
+    };
+    let title: Vec<u16> = "Riflo".encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let Some(hwnd) = FindWindowW(None, windows::core::PCWSTR(title.as_ptr()))
+            .ok()
+            .filter(|hwnd| hwnd.0 != std::ptr::null_mut())
+        else {
+            return;
+        };
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn reveal_main_window_for_approval() {}
+
+async fn wait_for_host_approval(state: &Arc<SpikeState>, peer: riflo_net::PeerId) -> bool {
+    if !state.require_approval.load(Ordering::Relaxed) {
+        return true;
+    }
+    let approval_id = state.next_approval_id.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    state
+        .approval_waiters
+        .lock()
+        .expect("approval-waiters")
+        .insert(approval_id, tx);
+    let peer_id_hex = peer_debug_hex(&peer);
+    let name = state
+        .trusted
+        .records()
+        .ok()
+        .and_then(|records| {
+            records.into_iter().find_map(|record| {
+                (record.public_key.as_bytes() == peer.as_bytes()).then_some(record.metadata.name)
+            })
+        })
+        .unwrap_or_default();
+    state
+        .approval_requests
+        .lock()
+        .expect("approval-requests")
+        .insert(approval_id, (peer_id_hex.clone(), name.clone()));
+    reveal_main_window_for_approval();
+    let _ = state.host_events.send(HostEvent {
+        kind: "approval_request",
+        peer_id_hex,
+        name,
+        text: String::new(),
+        approval_id,
+    });
+    let approved = match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
+        Ok(Ok(approved)) => approved,
+        // Timeout veya UI drop = reddet. Güvenlik-varsayılanı kapalıdır.
+        _ => false,
+    };
+    state
+        .approval_waiters
+        .lock()
+        .expect("approval-waiters")
+        .remove(&approval_id);
+    state
+        .approval_requests
+        .lock()
+        .expect("approval-requests")
+        .remove(&approval_id);
+    approved
+}
+
 /// Yerel cihaz ve host durumu — ThisDevice ekrani bunu poll/stream ile tazeler.
 pub fn local_device_info() -> anyhow::Result<LocalDeviceDto> {
     let state = require_state()?;
     let pairing_status = pin_status_text(state.pairing.pin_status()).to_string();
     let pin = if pairing_status == "valid" {
-        state.pairing_pin.lock().expect("pairing-pin").clone().unwrap_or_default()
+        state
+            .pairing_pin
+            .lock()
+            .expect("pairing-pin")
+            .clone()
+            .unwrap_or_default()
     } else {
         String::new()
     };
@@ -1265,26 +1794,35 @@ pub fn local_device_info() -> anyhow::Result<LocalDeviceDto> {
 /// Kalici trust kayitlari. Revoke edilmis kayitlar da tasinar; UI filtreler.
 pub fn trusted_peer_list() -> anyhow::Result<Vec<TrustedPeerDto>> {
     let state = require_state()?;
-    let mut records = state.trusted.records()
+    let mut records = state
+        .trusted
+        .records()
         .map_err(|e| anyhow::anyhow!("trust records: {e}"))?;
     records.sort_by_key(|record| record.public_key.to_hex());
-    Ok(records.into_iter().map(|record| TrustedPeerDto {
-        peer_id_hex: record.public_key.to_hex(),
-        name: record.metadata.name,
-        paired_at_unix: record.metadata.paired_at as i64,
-        last_used_unix: record.metadata.last_used as i64,
-        revoked: record.metadata.revoked,
-    }).collect())
+    Ok(records
+        .into_iter()
+        .map(|record| TrustedPeerDto {
+            peer_id_hex: record.public_key.to_hex(),
+            name: record.metadata.name,
+            paired_at_unix: record.metadata.paired_at as i64,
+            last_used_unix: record.metadata.last_used as i64,
+            revoked: record.metadata.revoked,
+        })
+        .collect())
 }
 
 /// Trust kaydini siler ve o peer'in iki yonlu acik oturumlarini kapatir.
 pub async fn revoke_trusted_peer(peer_hex: String) -> anyhow::Result<bool> {
     let state = require_state()?;
-    let peer_id: riflo_net::PeerId = peer_hex.trim().parse()
+    let peer_id: riflo_net::PeerId = peer_hex
+        .trim()
+        .parse()
         .map_err(|e| anyhow::anyhow!("gecersiz peer id: {e}"))?;
     let key = riflo_crypto::DevicePublicKey::from_bytes(peer_id.as_bytes())
         .map_err(|e| anyhow::anyhow!("gecersiz peer key: {e}"))?;
-    let removed = state.trusted.revoke(&key)
+    let removed = state
+        .trusted
+        .revoke(&key)
         .map_err(|e| anyhow::anyhow!("trust revoke: {e}"))?;
 
     if let Some(session) = session_slot().lock().expect("l").clone() {
@@ -1298,23 +1836,36 @@ pub async fn revoke_trusted_peer(peer_hex: String) -> anyhow::Result<bool> {
             session.shutdown();
         }
     }
+    close_pending_approvals(&state, Some(peer_id));
     let _ = state.host_events.send(HostEvent {
         kind: "trust_changed",
         peer_id_hex: peer_hex,
         name: String::new(),
         text: String::new(),
+        approval_id: 0,
     });
     Ok(removed)
 }
 
 fn emit_host_event(state: &SpikeState, kind: &'static str, peer: riflo_net::PeerId) {
     let peer_id_hex = peer_debug_hex(&peer);
-    let name = state.trusted.records().ok()
-        .and_then(|records| records.into_iter().find_map(|record| {
-            (record.public_key.as_bytes() == peer.as_bytes()).then_some(record.metadata.name)
-        }))
+    let name = state
+        .trusted
+        .records()
+        .ok()
+        .and_then(|records| {
+            records.into_iter().find_map(|record| {
+                (record.public_key.as_bytes() == peer.as_bytes()).then_some(record.metadata.name)
+            })
+        })
         .unwrap_or_default();
-    let _ = state.host_events.send(HostEvent { kind, peer_id_hex, name, text: String::new() });
+    let _ = state.host_events.send(HostEvent {
+        kind,
+        peer_id_hex,
+        name,
+        text: String::new(),
+        approval_id: 0,
+    });
 }
 
 /// Host tarafinda uzak client'tan gelen sohbet mesaji — apple HostService
@@ -1322,12 +1873,23 @@ fn emit_host_event(state: &SpikeState, kind: &'static str, peer: riflo_net::Peer
 /// host sohbet panelini besler.
 fn emit_host_chat(state: &SpikeState, peer: riflo_net::PeerId, text: String) {
     let peer_id_hex = peer_debug_hex(&peer);
-    let name = state.trusted.records().ok()
-        .and_then(|records| records.into_iter().find_map(|record| {
-            (record.public_key.as_bytes() == peer.as_bytes()).then_some(record.metadata.name)
-        }))
+    let name = state
+        .trusted
+        .records()
+        .ok()
+        .and_then(|records| {
+            records.into_iter().find_map(|record| {
+                (record.public_key.as_bytes() == peer.as_bytes()).then_some(record.metadata.name)
+            })
+        })
         .unwrap_or_default();
-    let _ = state.host_events.send(HostEvent { kind: "chat", peer_id_hex, name, text });
+    let _ = state.host_events.send(HostEvent {
+        kind: "chat",
+        peer_id_hex,
+        name,
+        text,
+        approval_id: 0,
+    });
 }
 
 /// Inbound pairing/session degisimleri — shell trust listesini ve host kartini tazeler.
@@ -1335,15 +1897,43 @@ pub fn watch_host_events(sink: StreamSink<HostEventDto>) {
     let Ok(state) = require_state() else { return };
     let mut rx = state.host_events.subscribe();
     spike_runtime().spawn(async move {
+        // Subscription öncesi gelen istekleri replay et. Broadcast yalnızca gelecek
+        // event'leri taşır; persist-sharing bootstrap'ında accept loop UI abonesinden
+        // önce aktif olabilir. Dart tarafı aynı id'yi dedupe eder.
+        let pending: Vec<(u32, String, String)> = state
+            .approval_requests
+            .lock()
+            .expect("approval-requests")
+            .iter()
+            .map(|(id, (peer, name))| (*id, peer.clone(), name.clone()))
+            .collect();
+        for (approval_id, peer_id_hex, name) in pending {
+            if sink
+                .add(HostEventDto {
+                    kind: "approval_request".to_string(),
+                    peer_id_hex,
+                    name,
+                    text: String::new(),
+                    approval_id,
+                })
+                .is_err()
+            {
+                return;
+            }
+        }
         loop {
             match tokio::time::timeout(HOST_STREAM_LIVENESS_INTERVAL, rx.recv()).await {
                 Ok(Ok(event)) => {
-                    if sink.add(HostEventDto {
-                        kind: event.kind.to_string(),
-                        peer_id_hex: event.peer_id_hex,
-                        name: event.name,
-                        text: event.text,
-                    }).is_err() {
+                    if sink
+                        .add(HostEventDto {
+                            kind: event.kind.to_string(),
+                            peer_id_hex: event.peer_id_hex,
+                            name: event.name,
+                            text: event.text,
+                            approval_id: event.approval_id,
+                        })
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -1354,12 +1944,16 @@ pub fn watch_host_events(sink: StreamSink<HostEventDto>) {
                     // keepalive ucuz bir trust/local-info tazelemesi uretir.
                     // Veri kalitesi degismez; mesaj yalniz FRB cancellation'in
                     // uyandirilmasi ve task'in kapali portu gormesi icindir.
-                    if sink.add(HostEventDto {
-                        kind: "keepalive".to_string(),
-                        peer_id_hex: local_peer_hex_or_empty(),
-                        name: String::new(),
-                        text: String::new(),
-                    }).is_err() {
+                    if sink
+                        .add(HostEventDto {
+                            kind: "keepalive".to_string(),
+                            peer_id_hex: local_peer_hex_or_empty(),
+                            name: String::new(),
+                            text: String::new(),
+                            approval_id: 0,
+                        })
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -1372,6 +1966,16 @@ fn spawn_inbound_host_session(connection: riflo_net::RifloConnection, state: Arc
     let peer = connection.remote_peer();
     let device_name = state.device_name.lock().expect("device-name").clone();
     spike_runtime().spawn(async move {
+        // Require-approval trusted peer için bile geçerlidir (legacy winapp/macOS
+        // parity). Timeout/Hayır sessiz kabul değil auth-failure close'dur.
+        if !wait_for_host_approval(&state, peer).await {
+            connection.close(5, b"user rejected");
+            return;
+        }
+        if !state.host_enabled.load(Ordering::Relaxed) {
+            connection.close(6, b"remote access disabled");
+            return;
+        }
         // Windows'ta gercek DXGI/MFT host medya motoru; diger platformlarda host_media
         // transport-only fallback uretir ve mevcut macOS derleme/davranisi korunur.
         let hooks = state.host_media.session_hooks();
@@ -1383,7 +1987,8 @@ fn spawn_inbound_host_session(connection: riflo_net::RifloConnection, state: Arc
             1100,
             hooks.monitor,
             &device_name,
-        ).await;
+        )
+        .await;
         let session = match session {
             Ok(session) => Arc::new(session),
             Err(e) => {
@@ -1402,7 +2007,12 @@ fn spawn_inbound_host_session(connection: riflo_net::RifloConnection, state: Arc
                 emit_host_chat(&chat_state, peer, text);
             }));
         }
-        state.host_sessions.lock().expect("host-sessions").push(Arc::clone(&session));
+        state
+            .host_sessions
+            .lock()
+            .expect("host-sessions")
+            .push(Arc::clone(&session));
+        sync_host_presence(&state);
         let media_stop = state.host_media.register_session(&session);
         emit_host_event(&state, "session_started", peer);
         while !session.connection().is_closed() {
@@ -1410,8 +2020,12 @@ fn spawn_inbound_host_session(connection: riflo_net::RifloConnection, state: Arc
         }
         session.shutdown();
         media_stop.store(true, Ordering::Relaxed);
-        state.host_sessions.lock().expect("host-sessions")
+        state
+            .host_sessions
+            .lock()
+            .expect("host-sessions")
             .retain(|item| !Arc::ptr_eq(item, &session));
+        sync_host_presence(&state);
         emit_host_event(&state, "session_ended", peer);
     });
 }
@@ -1433,7 +2047,9 @@ fn host_accept_loop(state: Arc<SpikeState>) -> tokio::task::JoinHandle<()> {
             }
             let peer = candidate.remote_peer();
             let trusted_key = riflo_crypto::DevicePublicKey::from_bytes(peer.as_bytes()).ok();
-            let is_trusted = trusted_key.as_ref().is_some_and(|key| state.trusted.contains(key));
+            let is_trusted = trusted_key
+                .as_ref()
+                .is_some_and(|key| state.trusted.contains(key));
             let host_name = state.device_name.lock().expect("device-name").clone();
 
             if is_trusted {
@@ -1445,7 +2061,8 @@ fn host_accept_loop(state: Arc<SpikeState>) -> tokio::task::JoinHandle<()> {
                 let probe = tokio::time::timeout(
                     std::time::Duration::from_millis(2000),
                     candidate.accept_bi_stream(),
-                ).await;
+                )
+                .await;
                 match probe {
                     Ok(Ok((kind, send, recv))) => {
                         if kind == riflo_protocol::StreamKind::Pairing {
@@ -1457,7 +2074,9 @@ fn host_accept_loop(state: Arc<SpikeState>) -> tokio::task::JoinHandle<()> {
                                 &host_name,
                                 send,
                                 recv,
-                            ).await.unwrap_or(false);
+                            )
+                            .await
+                            .unwrap_or(false);
                             if paired {
                                 *state.pairing_pin.lock().expect("pairing-pin") = None;
                                 emit_host_event(&state, "paired", peer);
@@ -1480,7 +2099,9 @@ fn host_accept_loop(state: Arc<SpikeState>) -> tokio::task::JoinHandle<()> {
                     &state.trusted,
                     &host_pub,
                     &host_name,
-                ).await.unwrap_or(false);
+                )
+                .await
+                .unwrap_or(false);
                 if paired {
                     *state.pairing_pin.lock().expect("pairing-pin") = None;
                     emit_host_event(&state, "paired", peer);
@@ -1511,7 +2132,9 @@ pub async fn set_sharing_enabled(enabled: bool) -> anyhow::Result<()> {
         if state.host_enabled.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let ports = state.endpoint.socket_ports()
+        let ports = state
+            .endpoint
+            .socket_ports()
             .ok_or_else(|| anyhow::anyhow!("endpoint socket portu yok"))?;
         let device_name = state.device_name.lock().expect("device-name").clone();
         let advertiser = riflo_net::MdnsAdvertiser::start(
@@ -1519,11 +2142,15 @@ pub async fn set_sharing_enabled(enabled: bool) -> anyhow::Result<()> {
             ports,
             &device_name,
             None,
-        ).map_err(|e| anyhow::anyhow!("mdns advertise: {e}"))?;
+        )
+        .map_err(|e| anyhow::anyhow!("mdns advertise: {e}"))?;
         *state.advertiser.lock().expect("advertiser") = Some(advertiser);
         state.host_enabled.store(true, Ordering::Relaxed);
         state.host_media.ensure_started();
         ensure_host_accept_loop(&state);
+        if let Err(err) = persist_host_bool(&state, "sharing_enabled", true) {
+            dbglog(&format!("settings: sharing_enabled kaydedilemedi: {err}"));
+        }
         dbglog("host: sharing acildi");
         return Ok(());
     }
@@ -1538,6 +2165,11 @@ pub async fn set_sharing_enabled(enabled: bool) -> anyhow::Result<()> {
     }
     state.pairing.disarm();
     *state.pairing_pin.lock().expect("pairing-pin") = None;
+    close_pending_approvals(&state, None);
+    sync_host_presence(&state);
+    if let Err(err) = persist_host_bool(&state, "sharing_enabled", false) {
+        dbglog(&format!("settings: sharing_enabled kaydedilemedi: {err}"));
+    }
     dbglog("host: sharing kapandi");
     Ok(())
 }
@@ -1548,7 +2180,9 @@ pub fn begin_pairing() -> anyhow::Result<String> {
     if !state.host_enabled.load(Ordering::Relaxed) {
         return Err(anyhow::anyhow!("uzaktan erisim kapali"));
     }
-    let pin = state.pairing.arm(120)
+    let pin = state
+        .pairing
+        .arm(120)
         .map_err(|e| anyhow::anyhow!("pairing arm: {e}"))?;
     *state.pairing_pin.lock().expect("pairing-pin") = Some(pin.clone());
     Ok(pin)
@@ -1569,7 +2203,11 @@ pub fn pairing_status() -> anyhow::Result<String> {
 /// QR payload — LAN ip/port alanlari native host'a ozgu; id+pin internet yolunu acar.
 pub fn pairing_qr_payload() -> anyhow::Result<String> {
     let state = require_state()?;
-    let pin = state.pairing_pin.lock().expect("pairing-pin").clone()
+    let pin = state
+        .pairing_pin
+        .lock()
+        .expect("pairing-pin")
+        .clone()
         .ok_or_else(|| anyhow::anyhow!("aktif pairing kodu yok"))?;
     Ok(format!(
         "riflo://pair?v=1&id={}&pin={}",
@@ -1584,8 +2222,10 @@ pub fn pairing_qr_payload() -> anyhow::Result<String> {
 /// (sessiz kayip yok sozlesmesi).
 pub async fn host_send_chat(text: String) -> anyhow::Result<()> {
     let state = require_state()?;
-    let sessions: Vec<Arc<riflo_net::HostSession>> = state.host_sessions
-        .lock().expect("host-sessions")
+    let sessions: Vec<Arc<riflo_net::HostSession>> = state
+        .host_sessions
+        .lock()
+        .expect("host-sessions")
         .iter()
         .filter(|session| !session.connection().is_closed())
         .cloned()
@@ -1619,18 +2259,28 @@ fn connect_error_slot() -> &'static StdMutex<Option<String>> {
 /// Son connect_device bootstrap hatasi — FRB stream API'si async setup hatasini
 /// Dart stream error'i olarak tasimadigi icin reconnect siniflandirmasi bunu pollar.
 pub fn session_connect_error() -> String {
-    connect_error_slot().lock().expect("connect-error").clone().unwrap_or_default()
+    connect_error_slot()
+        .lock()
+        .expect("connect-error")
+        .clone()
+        .unwrap_or_default()
 }
 
 /// Aktif session ack'i alinmis ve connection acik mi.
 pub fn session_is_active() -> bool {
-    session_slot().lock().expect("l").as_ref()
+    session_slot()
+        .lock()
+        .expect("l")
+        .as_ref()
         .is_some_and(|session| !session.connection().is_closed())
 }
 
 /// Aktif session slot'u varsa QUIC close durumu; slot yoksa true.
 pub fn session_is_closed() -> bool {
-    session_slot().lock().expect("l").as_ref()
+    session_slot()
+        .lock()
+        .expect("l")
+        .as_ref()
         .is_none_or(|session| session.connection().is_closed())
 }
 
@@ -1649,16 +2299,21 @@ fn setup_file_receiver(connection: &riflo_net::RifloConnection) {
         let transfer_id = offer.transfer_id;
         let name = offer.name.clone();
         let size = offer.size;
-        pending_file_offers().lock().expect("file-offers").insert(transfer_id, offer);
+        pending_file_offers()
+            .lock()
+            .expect("file-offers")
+            .insert(transfer_id, offer);
         emit_session_event(SessionEventDto::file_offer(transfer_id, name, size));
     });
-    let progress_callback: riflo_net::RecvProgressCallback = Arc::new(
-        move |transfer_id, done, total, status| {
+    let progress_callback: riflo_net::RecvProgressCallback =
+        Arc::new(move |transfer_id, done, total, status| {
             emit_session_event(SessionEventDto::file_recv_progress(
-                transfer_id, done, total, status,
+                transfer_id,
+                done,
+                total,
+                status,
             ));
-        },
-    );
+        });
     let connection = connection.clone();
     spike_runtime().spawn(async move {
         riflo_net::file_accept_loop(connection, offer_callback, progress_callback).await;
@@ -1667,7 +2322,10 @@ fn setup_file_receiver(connection: &riflo_net::RifloConnection) {
 
 /// Gelen teklifi kullanicinin sectigi hedefe kabul eder.
 pub async fn session_file_accept(transfer_id: u32, dest_path: String) -> anyhow::Result<()> {
-    let offer = pending_file_offers().lock().expect("file-offers").remove(&transfer_id)
+    let offer = pending_file_offers()
+        .lock()
+        .expect("file-offers")
+        .remove(&transfer_id)
         .ok_or_else(|| anyhow::anyhow!("bekleyen dosya teklifi yok: {transfer_id}"))?;
     if offer.accept(PathBuf::from(dest_path)).await {
         Ok(())
@@ -1678,7 +2336,10 @@ pub async fn session_file_accept(transfer_id: u32, dest_path: String) -> anyhow:
 
 /// Gelen teklifi reddeder — Reject wire mesaji gonderene geri yayilir.
 pub async fn session_file_reject(transfer_id: u32) -> anyhow::Result<()> {
-    let offer = pending_file_offers().lock().expect("file-offers").remove(&transfer_id)
+    let offer = pending_file_offers()
+        .lock()
+        .expect("file-offers")
+        .remove(&transfer_id)
         .ok_or_else(|| anyhow::anyhow!("bekleyen dosya teklifi yok: {transfer_id}"))?;
     if offer.reject().await {
         Ok(())
@@ -1695,13 +2356,19 @@ enum BridgeSendFailure {
 type BridgeSendResult<T> = std::result::Result<T, BridgeSendFailure>;
 
 impl From<riflo_net::NetError> for BridgeSendFailure {
-    fn from(error: riflo_net::NetError) -> Self { Self::Failed(anyhow::anyhow!(error)) }
+    fn from(error: riflo_net::NetError) -> Self {
+        Self::Failed(anyhow::anyhow!(error))
+    }
 }
 impl From<riflo_protocol::ProtocolError> for BridgeSendFailure {
-    fn from(error: riflo_protocol::ProtocolError) -> Self { Self::Failed(anyhow::anyhow!(error)) }
+    fn from(error: riflo_protocol::ProtocolError) -> Self {
+        Self::Failed(anyhow::anyhow!(error))
+    }
 }
 impl From<std::io::Error> for BridgeSendFailure {
-    fn from(error: std::io::Error) -> Self { Self::Failed(anyhow::anyhow!(error)) }
+    fn from(error: std::io::Error) -> Self {
+        Self::Failed(anyhow::anyhow!(error))
+    }
 }
 
 fn encode_bridge_file_message(
@@ -1749,23 +2416,46 @@ async fn bridge_send_file(
     const CHUNK: usize = 128 * 1024;
     let metadata = tokio::fs::metadata(path).await?;
     let size = metadata.len();
-    let name = path.file_name().and_then(|item| item.to_str())
+    let name = path
+        .file_name()
+        .and_then(|item| item.to_str())
         .ok_or_else(|| BridgeSendFailure::Failed(anyhow::anyhow!("invalid file name")))?
         .to_string();
-    let (mut send, mut recv) = connection.open_bi_stream(riflo_protocol::StreamKind::FileTransfer).await?;
+    let (mut send, mut recv) = connection
+        .open_bi_stream(riflo_protocol::StreamKind::FileTransfer)
+        .await?;
     let opening = if let Some(directory) = directory {
-        FileTransferMessage::Place { transfer_id, directory: directory.to_string(), name, size }
+        FileTransferMessage::Place {
+            transfer_id,
+            directory: directory.to_string(),
+            name,
+            size,
+        }
     } else {
-        FileTransferMessage::Offer { transfer_id, name, size }
+        FileTransferMessage::Offer {
+            transfer_id,
+            name,
+            size,
+        }
     };
     write_bridge_file_message(&mut send, &opening).await?;
-    let response = tokio::time::timeout(std::time::Duration::from_secs(130), read_bridge_file_message(&mut recv))
-        .await
-        .map_err(|_| BridgeSendFailure::Failed(anyhow::anyhow!("file transfer response timeout")))??;
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(130),
+        read_bridge_file_message(&mut recv),
+    )
+    .await
+    .map_err(|_| BridgeSendFailure::Failed(anyhow::anyhow!("file transfer response timeout")))??;
     let resume_offset = match response {
-        FileTransferMessage::Accept { transfer_id: id, resume_offset } if id == transfer_id => resume_offset,
+        FileTransferMessage::Accept {
+            transfer_id: id,
+            resume_offset,
+        } if id == transfer_id => resume_offset,
         FileTransferMessage::Reject { .. } => return Err(BridgeSendFailure::Rejected),
-        _ => return Err(BridgeSendFailure::Failed(anyhow::anyhow!("unexpected file transfer response"))),
+        _ => {
+            return Err(BridgeSendFailure::Failed(anyhow::anyhow!(
+                "unexpected file transfer response"
+            )))
+        }
     };
 
     let mut file = tokio::fs::File::open(path).await?;
@@ -1780,7 +2470,9 @@ async fn bridge_send_file(
         while remaining > 0 {
             let take = remaining.min(CHUNK as u64) as usize;
             let read = skip_file.read(&mut buf[..take]).await?;
-            if read == 0 { break; }
+            if read == 0 {
+                break;
+            }
             hasher.update(&buf[..read]);
             remaining -= read as u64;
         }
@@ -1791,15 +2483,25 @@ async fn bridge_send_file(
     let mut buf = vec![0_u8; CHUNK];
     loop {
         let read = file.read(&mut buf).await?;
-        if read == 0 { break; }
+        if read == 0 {
+            break;
+        }
         hasher.update(&buf[..read]);
-        write_bridge_file_message(&mut send, &FileTransferMessage::Chunk {
+        write_bridge_file_message(
+            &mut send,
+            &FileTransferMessage::Chunk {
+                transfer_id,
+                offset,
+                data: buf[..read].to_vec(),
+            },
+        )
+        .await?;
+        offset += read as u64;
+        emit_session_event(SessionEventDto::file_send_progress(
             transfer_id,
             offset,
-            data: buf[..read].to_vec(),
-        }).await?;
-        offset += read as u64;
-        emit_session_event(SessionEventDto::file_send_progress(transfer_id, offset, size));
+            size,
+        ));
         let elapsed = started.elapsed().as_secs_f64();
         if elapsed > 0.0 && rate_limit_bytes_per_sec > 0 {
             let expected = (offset - resume_offset) as f64 / rate_limit_bytes_per_sec as f64;
@@ -1812,10 +2514,14 @@ async fn bridge_send_file(
         }
     }
     let digest: [u8; 32] = hasher.finalize().into();
-    write_bridge_file_message(&mut send, &FileTransferMessage::Done {
-        transfer_id,
-        sha256: digest,
-    }).await?;
+    write_bridge_file_message(
+        &mut send,
+        &FileTransferMessage::Done {
+            transfer_id,
+            sha256: digest,
+        },
+    )
+    .await?;
     let _ = send.finish();
     tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     Ok(offset - resume_offset)
@@ -1837,7 +2543,8 @@ fn spawn_bridge_file_send(path: String, directory: Option<String>) -> anyhow::Re
             directory.as_deref(),
             transfer_id,
             riflo_net::DEFAULT_RATE_LIMIT_BYTES_PER_SEC,
-        ).await;
+        )
+        .await;
         let status = match &result {
             Ok(_) => 0,
             Err(BridgeSendFailure::Rejected) => -4,
@@ -1876,22 +2583,27 @@ pub struct DirectoryListingDto {
 /// Uzak klasoru listeler — FileBrowser navigation stack'inin tek veri kaynagi.
 pub async fn session_list_directory(path: String) -> anyhow::Result<DirectoryListingDto> {
     let session = require_session()?;
-    let (path, entries) = riflo_net::request_directory(session.connection(), &path).await
+    let (path, entries) = riflo_net::request_directory(session.connection(), &path)
+        .await
         .map_err(|error| anyhow::anyhow!("klasor acilamadi: {error}"))?;
     Ok(DirectoryListingDto {
         path,
-        entries: entries.into_iter().map(|entry| DirEntryDto {
-            name: entry.name,
-            is_dir: entry.is_dir,
-            size: entry.size,
-        }).collect(),
+        entries: entries
+            .into_iter()
+            .map(|entry| DirEntryDto {
+                name: entry.name,
+                is_dir: entry.is_dir,
+                size: entry.size,
+            })
+            .collect(),
     })
 }
 
 /// Uzak dosyayi indirme talebi — host dosyayi ayri bir offer olarak geri gonderir.
 pub async fn session_pull_file(path: String) -> anyhow::Result<()> {
     let session = require_session()?;
-    riflo_net::request_pull(session.connection(), &path).await
+    riflo_net::request_pull(session.connection(), &path)
+        .await
         .map_err(|error| anyhow::anyhow!("dosya cekilemedi: {error}"))
 }
 
@@ -1903,7 +2615,9 @@ fn wol_cache_path() -> PathBuf {
 
 fn read_wol_cache() -> HashMap<String, (String, String)> {
     let mut result = HashMap::new();
-    let Ok(text) = std::fs::read_to_string(wol_cache_path()) else { return result };
+    let Ok(text) = std::fs::read_to_string(wol_cache_path()) else {
+        return result;
+    };
     for line in text.lines() {
         let mut parts = line.split_whitespace();
         if let (Some(peer), Some(mac), Some(ip)) = (parts.next(), parts.next(), parts.next()) {
@@ -1919,7 +2633,8 @@ fn write_wol_cache(cache: &HashMap<String, (String, String)>) {
     }
     let mut rows = cache.iter().collect::<Vec<_>>();
     rows.sort_by_key(|(peer, _)| (*peer).clone());
-    let text = rows.into_iter()
+    let text = rows
+        .into_iter()
         .map(|(peer, (mac, ip))| format!("{peer} {mac} {ip}\n"))
         .collect::<String>();
     let _ = std::fs::write(wol_cache_path(), text);
@@ -1927,14 +2642,22 @@ fn write_wol_cache(cache: &HashMap<String, (String, String)>) {
 
 fn first_ipv4(addrs: &[String]) -> Option<String> {
     addrs.iter().find_map(|addr| {
-        let host = addr.rsplit_once(':').map(|(host, _)| host).unwrap_or(addr.as_str());
-        (!host.contains(']') && host.parse::<std::net::Ipv4Addr>().is_ok()).then(|| host.to_string())
+        let host = addr
+            .rsplit_once(':')
+            .map(|(host, _)| host)
+            .unwrap_or(addr.as_str());
+        (!host.contains(']') && host.parse::<std::net::Ipv4Addr>().is_ok())
+            .then(|| host.to_string())
     })
 }
 
 fn remember_wol_candidate(peer_hex: &str, mac_hex: &str, addrs: &[String]) {
-    if mac_hex.len() != 12 { return; }
-    let Some(ip) = first_ipv4(addrs) else { return; };
+    if mac_hex.len() != 12 {
+        return;
+    }
+    let Some(ip) = first_ipv4(addrs) else {
+        return;
+    };
     let mut cache = read_wol_cache();
     cache.insert(peer_hex.to_string(), (mac_hex.to_string(), ip));
     write_wol_cache(&cache);
@@ -1958,13 +2681,17 @@ fn parse_mac_hex(mac_hex: &str) -> anyhow::Result<[u8; 6]> {
 /// shortcut: son octet .255 (/24 varsayimi), netmask iface API'si eklenince upgrade.
 pub async fn wake_device(peer_hex: String) -> anyhow::Result<()> {
     let cache = read_wol_cache();
-    let (mac_hex, ip_text) = cache.get(&peer_hex)
+    let (mac_hex, ip_text) = cache
+        .get(&peer_hex)
         .ok_or_else(|| anyhow::anyhow!("bu cihaz icin WoL MAC kaydi yok"))?;
     let mac = parse_mac_hex(mac_hex)?;
-    let ip: std::net::Ipv4Addr = ip_text.parse()
+    let ip: std::net::Ipv4Addr = ip_text
+        .parse()
         .map_err(|_| anyhow::anyhow!("gecersiz LAN adresi"))?;
     if !ip.is_private() {
-        return Err(anyhow::anyhow!("WoL yalnizca ozel LAN adresleri icin kullanilabilir"));
+        return Err(anyhow::anyhow!(
+            "WoL yalnizca ozel LAN adresleri icin kullanilabilir"
+        ));
     }
     let mut octets = ip.octets();
     octets[3] = 255;
@@ -1972,7 +2699,8 @@ pub async fn wake_device(peer_hex: String) -> anyhow::Result<()> {
         std::net::IpAddr::V4(std::net::Ipv4Addr::from(octets)),
         riflo_net::WOL_DEFAULT_PORT,
     );
-    riflo_net::send_wake_on_lan(&mac, broadcast).await
+    riflo_net::send_wake_on_lan(&mac, broadcast)
+        .await
         .map_err(|error| anyhow::anyhow!("wol gonderilemedi: {error}"))
 }
 

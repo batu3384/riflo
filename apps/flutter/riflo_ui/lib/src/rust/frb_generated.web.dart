@@ -83,6 +83,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   HostEventDto dco_decode_host_event_dto(dynamic raw);
 
   @protected
+  HostSettingsDto dco_decode_host_settings_dto(dynamic raw);
+
+  @protected
   int dco_decode_i_16(dynamic raw);
 
   @protected
@@ -203,6 +206,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   HostEventDto sse_decode_host_event_dto(SseDeserializer deserializer);
+
+  @protected
+  HostSettingsDto sse_decode_host_settings_dto(SseDeserializer deserializer);
 
   @protected
   int sse_decode_i_16(SseDeserializer deserializer);
@@ -342,6 +348,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_host_event_dto(HostEventDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_host_settings_dto(
+    HostSettingsDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_i_16(int self, SseSerializer serializer);

@@ -31,6 +31,7 @@ class SessionController extends ChangeNotifier {
     required bool hostIsWindows,
     bool isOnlinePath = false,
     bool clipboardEnabled = true,
+    bool Function()? clipboardEnabledProvider,
     Future<String?> Function()? clipboardRead,
     Future<void> Function(String text)? clipboardWrite,
     Duration statsInterval = const Duration(seconds: 1),
@@ -50,13 +51,26 @@ class SessionController extends ChangeNotifier {
          writeLocal: clipboardWrite,
        ) {
     _clipboardEnabled = clipboardEnabled;
+    _clipboardEnabledProvider = clipboardEnabledProvider;
     _statsInterval = statsInterval;
   }
 
   final RifloSessionBridge _bridge;
   final bool _isOnlinePath;
   late final bool _clipboardEnabled;
+  bool Function()? _clipboardEnabledProvider;
   late final Duration _statsInterval;
+
+  bool get _clipboardActive =>
+      _clipboardEnabledProvider?.call() ?? _clipboardEnabled;
+
+  void _syncClipboardGate() {
+    if (_clipboardActive) {
+      clipboard.start();
+    } else {
+      clipboard.stop();
+    }
+  }
 
   final SessionInputController input;
   final MonitorSelection monitors;
@@ -92,7 +106,7 @@ class SessionController extends ChangeNotifier {
     if (!_started) {
       _started = true;
       _events = _bridge.watchEvents().listen(_dispatch);
-      if (_clipboardEnabled) clipboard.start();
+      _syncClipboardGate();
       _statsTimer = Timer.periodic(_statsInterval, (_) => unawaited(_tick()));
     }
     _phase = SessionPhase.connected;
@@ -127,7 +141,7 @@ class SessionController extends ChangeNotifier {
       case ChatReceivedEvent(:final text):
         chat.receive(text);
       case ClipboardTextEvent(:final text):
-        unawaited(clipboard.applyRemoteText(text));
+        if (_clipboardActive) unawaited(clipboard.applyRemoteText(text));
       case ClipboardPngEvent():
         // v1 kapsam disi — bilgi amacli
         break;
@@ -145,6 +159,9 @@ class SessionController extends ChangeNotifier {
   }
 
   Future<void> _tick() async {
+    // Ayar oturum sırasında değişirse bir sonraki stats tick'inde (<=1sn)
+    // iki yön de güncellenir: poll durur/başlar, uzak apply gate'i anlık okunur.
+    _syncClipboardGate();
     final intervalSeconds = _statsInterval.inMilliseconds / 1000.0;
     _fps = (_framesInWindow / intervalSeconds).round();
     _bitrateBps = (_bytesInWindow * 8 / intervalSeconds).round();

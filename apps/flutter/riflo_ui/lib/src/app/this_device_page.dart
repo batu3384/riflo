@@ -159,6 +159,7 @@ class _ThisDevicePageState extends State<ThisDevicePage> {
                   ],
                   const SizedBox(height: RifloSpacing.thisMacSectionSpacing),
                   _HostOptionsCard(
+                    directory: widget.directory,
                     peerId: local.peerId,
                     onCopy: () => _copy(local.peerId),
                   ),
@@ -425,58 +426,69 @@ class _ClientsCard extends StatelessWidget {
   }
 }
 
-class _HostOptionsCard extends StatefulWidget {
-  const _HostOptionsCard({required this.peerId, required this.onCopy});
+class _HostOptionsCard extends StatelessWidget {
+  const _HostOptionsCard({
+    required this.directory,
+    required this.peerId,
+    required this.onCopy,
+  });
+  final RifloDirectory directory;
   final String peerId;
   final VoidCallback onCopy;
 
-  @override
-  State<_HostOptionsCard> createState() => _HostOptionsCardState();
-}
-
-class _HostOptionsCardState extends State<_HostOptionsCard> {
-  bool _startAtBoot = false;
-  bool _approval = false;
-  bool _lock = false;
-  bool _blank = false;
-  bool _awake = true;
+  void _update(
+    BuildContext context,
+    Future<void> Function(bool enabled) update,
+    bool enabled,
+  ) {
+    unawaited(
+      update(enabled).catchError((Object _) async {
+        await directory.refreshHostSettings();
+        if (context.mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(S.settingsSaveFailed)));
+        }
+      }),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
+    final settings = directory.hostSettings;
+    final isWindows = directory.localInfo.platform == 'windows';
     return _SettingsStyleCard(
       title: S.options,
       child: Column(
         children: [
-          _option(
-            S.startAtBoot,
-            S.startAtBootDetail,
-            _startAtBoot,
-            (v) => setState(() => _startAtBoot = v),
-          ),
+          if (isWindows)
+            _option(
+              S.startAtBoot,
+              S.startAtBootDetail,
+              settings.startAtBoot,
+              (v) => _update(context, directory.setStartAtBoot, v),
+            ),
           _option(
             S.askApproval,
             S.askApprovalDetail,
-            _approval,
-            (v) => setState(() => _approval = v),
+            settings.requireApproval,
+            (v) => _update(context, directory.setRequireApproval, v),
           ),
-          _option(
-            S.lockOnSessionEnd,
-            null,
-            _lock,
-            (v) => setState(() => _lock = v),
-          ),
-          _option(
-            S.blankDuringSessions,
-            S.blankDuringSessionsDetail,
-            _blank,
-            (v) => setState(() => _blank = v),
-          ),
-          _option(
-            S.keepAwake,
-            S.keepAwakeDetail,
-            _awake,
-            (v) => setState(() => _awake = v),
-          ),
+          // lockOnSessionEnd legacy winapp'ta implemente degildi; calismayan
+          // parity vaadi yerine toggle bilincli olarak kaldirildi.
+          if (isWindows) ...[
+            _option(
+              S.blankDuringSessions,
+              S.blankDuringSessionsDetail,
+              settings.privacyShield,
+              (v) => _update(context, directory.setPrivacyShield, v),
+            ),
+            _option(
+              S.keepAwake,
+              S.keepAwakeDetail,
+              settings.keepAwake,
+              (v) => _update(context, directory.setKeepAwake, v),
+            ),
+          ],
           const Divider(height: 24, color: RifloColorsX.hairline),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -488,9 +500,7 @@ class _HostOptionsCardState extends State<_HostOptionsCard> {
                     Text(S.deviceIdentity, style: RifloTypography.headline),
                     const SizedBox(height: RifloSpacingX.x4),
                     SelectableText(
-                      widget.peerId.isEmpty
-                          ? S.identityWhenEnabled
-                          : widget.peerId,
+                      peerId.isEmpty ? S.identityWhenEnabled : peerId,
                       style: RifloTypography.mono.copyWith(
                         fontSize: 10,
                         color: RifloColors.textSecondary,
@@ -500,7 +510,7 @@ class _HostOptionsCardState extends State<_HostOptionsCard> {
                 ),
               ),
               IconButton(
-                onPressed: widget.peerId.isEmpty ? null : widget.onCopy,
+                onPressed: peerId.isEmpty ? null : onCopy,
                 icon: const Icon(Icons.copy_rounded, size: 17),
                 color: RifloColors.textSecondary,
               ),

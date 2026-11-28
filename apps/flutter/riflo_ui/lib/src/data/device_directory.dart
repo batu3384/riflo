@@ -32,6 +32,9 @@ class RifloDirectory extends ChangeNotifier {
   String localPeerId = '';
   LocalDeviceInfo localInfo = LocalDeviceInfo.empty;
   List<RifloDevice> devices = const [];
+  HostSettingsInfo hostSettings = HostSettingsInfo.empty;
+  final List<HostApprovalRequest> approvalRequests = [];
+  final Map<int, Timer> _approvalExpiry = {};
 
   final Map<String, DiscoveryEvent> _online = {};
   final Map<String, TrustedPeerInfo> _trusted = {};
@@ -61,6 +64,7 @@ class RifloDirectory extends ChangeNotifier {
       localPeerId = localInfo.peerId;
       status = DirectoryStatus.ready;
       await refreshTrusted(notify: false);
+      await refreshHostSettings(notify: false);
       _rebuild();
       _discoverySub = backend.watchDevices().listen(
         _handleDiscovery,
@@ -71,6 +75,16 @@ class RifloDirectory extends ChangeNotifier {
         // host sohbet store'una duser (apple receiveChat parity'si).
         if (event.kind == 'chat') {
           if (event.text.isNotEmpty) hostChat.receive(event.text);
+          return;
+        }
+        if (event.kind == 'approval_request') {
+          _addApprovalRequest(event);
+          return;
+        }
+        if (event.kind == 'approval_closed') {
+          approvalRequests.removeWhere((item) => item.id == event.approvalId);
+          _approvalExpiry.remove(event.approvalId)?.cancel();
+          notifyListeners();
           return;
         }
         await refreshTrusted();
@@ -195,6 +209,66 @@ class RifloDirectory extends ChangeNotifier {
     devices = List.unmodifiable(visible);
   }
 
+  void _addApprovalRequest(HostEvent event) {
+    if (approvalRequests.any((request) => request.id == event.approvalId)) {
+      return;
+    }
+    final request = HostApprovalRequest(
+      id: event.approvalId,
+      peerId: event.peerId,
+      name: event.name,
+    );
+    approvalRequests.add(request);
+    // Rust tarafi 30sn sonra reddeder; UI'daki stale istek de ayni takvimde
+    // dusurulur. Gec cevap resolve'da false doner ve sessiz kabul olmaz.
+    _approvalExpiry[request.id] = Timer(const Duration(seconds: 30), () {
+      approvalRequests.removeWhere((item) => item.id == request.id);
+      _approvalExpiry.remove(request.id);
+      notifyListeners();
+    });
+    notifyListeners();
+  }
+
+  HostApprovalRequest? get pendingApproval =>
+      approvalRequests.isEmpty ? null : approvalRequests.first;
+
+  Future<void> resolveApproval(
+    HostApprovalRequest request,
+    bool approved,
+  ) async {
+    await backend.resolveHostApproval(request.id, approved);
+    approvalRequests.removeWhere((item) => item.id == request.id);
+    _approvalExpiry.remove(request.id)?.cancel();
+    notifyListeners();
+  }
+
+  Future<void> refreshHostSettings({bool notify = true}) async {
+    hostSettings = await backend.hostSettings();
+    if (notify) notifyListeners();
+  }
+
+  Future<void> _updateHostSetting(
+    Future<void> Function(bool enabled) update,
+    bool enabled,
+  ) async {
+    await update(enabled);
+    await refreshHostSettings(notify: false);
+    await refreshLocalInfo();
+  }
+
+  Future<void> setClipboardSync(bool enabled) =>
+      _updateHostSetting(backend.setClipboardSync, enabled);
+  Future<void> setLanOnly(bool enabled) =>
+      _updateHostSetting(backend.setLanOnly, enabled);
+  Future<void> setRequireApproval(bool enabled) =>
+      _updateHostSetting(backend.setRequireApproval, enabled);
+  Future<void> setPrivacyShield(bool enabled) =>
+      _updateHostSetting(backend.setPrivacyShield, enabled);
+  Future<void> setKeepAwake(bool enabled) =>
+      _updateHostSetting(backend.setKeepAwake, enabled);
+  Future<void> setStartAtBoot(bool enabled) =>
+      _updateHostSetting(backend.setStartAtBoot, enabled);
+
   Future<void> pair(RifloDevice device, String pin) async {
     await backend.pair(device, pin);
     await refreshTrusted(notify: false);
@@ -236,6 +310,9 @@ class RifloDirectory extends ChangeNotifier {
   void dispose() {
     unawaited(_discoverySub?.cancel() ?? Future<void>.value());
     unawaited(_hostSub?.cancel() ?? Future<void>.value());
+    for (final timer in _approvalExpiry.values) {
+      timer.cancel();
+    }
     hostChat.dispose();
     super.dispose();
   }

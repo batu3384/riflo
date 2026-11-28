@@ -4254,13 +4254,16 @@ dependencies = [
  "bytes",
  "flutter_rust_bridge",
  "iroh",
+ "keyring",
  "riflo-core",
  "riflo-crypto",
  "riflo-host-win",
  "riflo-net",
  "riflo-protocol",
+ "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "windows 0.62.2",
 ]
 
 [[package]]

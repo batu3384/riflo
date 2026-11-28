@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -17,9 +19,24 @@ class SettingsPage extends StatefulWidget {
 }
 
 class _SettingsPageState extends State<SettingsPage> {
-  bool _clipboard = true;
-  bool _lanOnly = false;
   bool _copied = false;
+
+  void _updateHostSetting(
+    Future<void> Function(bool enabled) update,
+    bool enabled,
+  ) {
+    unawaited(
+      update(enabled).catchError((Object _) async {
+        // Basarisiz yazimda gercek kalici degeri geri yukle — toggle kullaniciya
+        // uygulanmamis bir state'i gostermez.
+        await widget.directory.refreshHostSettings();
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(S.settingsSaveFailed)));
+        }
+      }),
+    );
+  }
 
   Future<void> _copyIdentity() async {
     await Clipboard.setData(
@@ -117,8 +134,11 @@ class _SettingsPageState extends State<SettingsPage> {
                     child: _toggleRow(
                       S.shareClipboard,
                       S.shareClipboardDetail,
-                      _clipboard,
-                      (v) => setState(() => _clipboard = v),
+                      widget.directory.hostSettings.clipboardSync,
+                      (v) => _updateHostSetting(
+                        widget.directory.setClipboardSync,
+                        v,
+                      ),
                     ),
                   ),
                   const SizedBox(height: RifloSpacingX.settingsSectionSpacing),
@@ -127,8 +147,8 @@ class _SettingsPageState extends State<SettingsPage> {
                     child: _toggleRow(
                       S.lanOnly,
                       S.lanOnlyDetail,
-                      _lanOnly,
-                      (v) => setState(() => _lanOnly = v),
+                      widget.directory.hostSettings.lanOnly,
+                      (v) => _updateHostSetting(widget.directory.setLanOnly, v),
                     ),
                   ),
                   const SizedBox(height: RifloSpacingX.settingsSectionSpacing),

@@ -22,6 +22,10 @@ pub enum HostError {
     InputInjectionFailed { expected: usize, sent: usize },
     #[error("clipboard error: {0}")]
     Clipboard(String),
+    #[error("privacy shield error: {0}")]
+    Shield(String),
+    #[error("autostart registry error: {0}")]
+    Autostart(String),
 }
 
 pub type Result<T> = std::result::Result<T, HostError>;

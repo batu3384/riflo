@@ -106,6 +106,54 @@ void main() {
       controller.dispose();
     });
 
+    test('clipboardEnabled=false iki yonu de kapatir', () async {
+      final bridge = FakeSessionBridge();
+      final written = <String>[];
+      final controller = SessionController(
+        bridge: bridge,
+        hostIsWindows: true,
+        clipboardEnabled: false,
+        clipboardRead: () async => 'yerel',
+        clipboardWrite: (text) async => written.add(text),
+      );
+      controller.start();
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.clipboard.isRunning, isFalse);
+      bridge.events.add(const ClipboardTextEvent('uzak'));
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(written, isEmpty);
+      expect(bridge.clipboards, isEmpty);
+      controller.dispose();
+    });
+
+    test(
+      'clipboard provider degisimi acik oturumda gate i dinamik gunceller',
+      () async {
+        final bridge = FakeSessionBridge();
+        var enabled = false;
+        final written = <String>[];
+        final controller = SessionController(
+          bridge: bridge,
+          hostIsWindows: true,
+          clipboardEnabledProvider: () => enabled,
+          clipboardRead: () async => null,
+          clipboardWrite: (text) async => written.add(text),
+          statsInterval: const Duration(milliseconds: 5),
+        );
+        controller.start();
+        expect(controller.clipboard.isRunning, isFalse);
+        enabled = true;
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(controller.clipboard.isRunning, isTrue);
+        bridge.events.add(const ClipboardTextEvent('uzak'));
+        await Future<void>.delayed(Duration.zero);
+        await Future<void>.delayed(Duration.zero);
+        expect(written, ['uzak']);
+        controller.dispose();
+      },
+    );
+
     test(
       'setQuality wire a gider ve reconnect restore icin saklanir',
       () async {

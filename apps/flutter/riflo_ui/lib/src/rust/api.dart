@@ -7,7 +7,7 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `active_host_session_count`, `app_data_dir`, `audio_pcm_bus`, `blank`, `bridge_send_file`, `chat`, `clipboard_png`, `clipboard_text`, `connect_device_inner`, `connect_error_slot`, `cursor_bitmap`, `cursor_position`, `cursor_shape`, `dbglog_path`, `dbglog`, `device_event_keepalive`, `dispatcher_slot`, `emit_audio_pcm`, `emit_host_chat`, `emit_host_event`, `emit_session_event`, `encode_bridge_file_message`, `ensure_host_accept_loop`, `ensure_spike_state`, `file_offer`, `file_recv_progress`, `file_send_done`, `file_send_progress`, `first_ipv4`, `host_accept_loop`, `identity_path`, `input_tx_slot`, `keepalive`, `legacy_device_keepalive`, `local_peer_hex_or_empty`, `monitors`, `pair_peer`, `parse_mac_hex`, `peer_debug_hex`, `pending_file_offers`, `pin_status_text`, `read_bridge_file_message`, `read_wol_cache`, `remember_wol_candidate`, `require_session`, `require_state`, `sanitized_device_name`, `session_event_bus`, `session_slot`, `setup_file_receiver`, `spawn_bridge_file_send`, `spawn_frame_stream_guard`, `spawn_inbound_host_session`, `spawn_input_drain`, `spike_runtime`, `spike_state`, `to_wire`, `trust_path`, `wol_cache_path`, `write_bridge_file_message`, `write_wol_cache`
+// These functions are ignored because they are not marked as `pub`: `active_host_session_count`, `app_data_dir`, `audio_pcm_bus`, `blank`, `bridge_send_file`, `chat`, `clipboard_png`, `clipboard_text`, `connect_device_inner`, `connect_error_slot`, `cursor_bitmap`, `cursor_position`, `cursor_shape`, `dbglog_path`, `dbglog`, `device_event_keepalive`, `dispatcher_slot`, `emit_audio_pcm`, `emit_host_chat`, `emit_host_event`, `emit_session_event`, `encode_bridge_file_message`, `ensure_host_accept_loop`, `ensure_spike_state`, `file_offer`, `file_recv_progress`, `file_send_done`, `file_send_progress`, `first_ipv4`, `host_accept_loop`, `identity_path`, `input_tx_slot`, `keepalive`, `legacy_device_keepalive`, `local_peer_hex_or_empty`, `monitors`, `pair_peer`, `parse_mac_hex`, `peer_debug_hex`, `pending_file_offers`, `persist_host_bool`, `pin_status_text`, `read_bridge_file_message`, `read_wol_cache`, `remember_wol_candidate`, `require_session`, `require_state`, `sanitized_device_name`, `session_event_bus`, `session_slot`, `setup_file_receiver`, `spawn_bridge_file_send`, `spawn_frame_stream_guard`, `spawn_inbound_host_session`, `spawn_input_drain`, `spike_runtime`, `spike_state`, `sync_host_presence`, `to_wire`, `trust_path`, `wait_for_host_approval`, `wol_cache_path`, `write_bridge_file_message`, `write_wol_cache`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BridgeSendFailure`, `HostEvent`, `SpikeState`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `from`, `from`, `from`, `from`
 
@@ -121,6 +121,37 @@ Future<void> sessionSendChat({required String text}) =>
 /// Metin panosu client -> host. Imaj (PNG) v1 kapsam disi — protokol hazir.
 Future<void> sessionSendClipboardText({required String text}) =>
     RustLib.instance.api.crateApiSessionSendClipboardText(text: text);
+
+Future<HostSettingsDto> hostSettings() =>
+    RustLib.instance.api.crateApiHostSettings();
+
+Future<void> setHostClipboardSync({required bool enabled}) =>
+    RustLib.instance.api.crateApiSetHostClipboardSync(enabled: enabled);
+
+Future<void> setHostLanOnly({required bool enabled}) =>
+    RustLib.instance.api.crateApiSetHostLanOnly(enabled: enabled);
+
+Future<void> setHostRequireApproval({required bool enabled}) =>
+    RustLib.instance.api.crateApiSetHostRequireApproval(enabled: enabled);
+
+Future<void> setHostPrivacyShield({required bool enabled}) =>
+    RustLib.instance.api.crateApiSetHostPrivacyShield(enabled: enabled);
+
+Future<void> setHostKeepAwake({required bool enabled}) =>
+    RustLib.instance.api.crateApiSetHostKeepAwake(enabled: enabled);
+
+Future<void> setHostStartAtBoot({required bool enabled}) =>
+    RustLib.instance.api.crateApiSetHostStartAtBoot(enabled: enabled);
+
+/// UI'daki onay kararını bekleyen accept pipeline'ına iletir. Bilinmeyen id
+/// (timeout sonrası geç cevap) sessizce false döner; sessiz kabul asla yok.
+Future<bool> resolveHostApproval({
+  required int approvalId,
+  required bool approved,
+}) => RustLib.instance.api.crateApiResolveHostApproval(
+  approvalId: approvalId,
+  approved: approved,
+);
 
 /// Yerel cihaz ve host durumu — ThisDevice ekrani bunu poll/stream ile tazeler.
 Future<LocalDeviceDto> localDeviceInfo() =>
@@ -387,16 +418,24 @@ class HostEventDto {
   /// Yalniz `chat` kind'inda uzak client'in mesaji; diger kind'lerde bos.
   final String text;
 
+  /// `approval_request` icin resolve cagrisinin korelasyon id'si.
+  final int approvalId;
+
   const HostEventDto({
     required this.kind,
     required this.peerIdHex,
     required this.name,
     required this.text,
+    required this.approvalId,
   });
 
   @override
   int get hashCode =>
-      kind.hashCode ^ peerIdHex.hashCode ^ name.hashCode ^ text.hashCode;
+      kind.hashCode ^
+      peerIdHex.hashCode ^
+      name.hashCode ^
+      text.hashCode ^
+      approvalId.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -406,7 +445,52 @@ class HostEventDto {
           kind == other.kind &&
           peerIdHex == other.peerIdHex &&
           name == other.name &&
-          text == other.text;
+          text == other.text &&
+          approvalId == other.approvalId;
+}
+
+/// Host davranış ayarlarının Dart'a taşınan anlık görüntüsü.
+class HostSettingsDto {
+  final bool sharingEnabled;
+  final bool clipboardSync;
+  final bool lanOnly;
+  final bool requireApproval;
+  final bool privacyShield;
+  final bool keepAwake;
+  final bool startAtBoot;
+
+  const HostSettingsDto({
+    required this.sharingEnabled,
+    required this.clipboardSync,
+    required this.lanOnly,
+    required this.requireApproval,
+    required this.privacyShield,
+    required this.keepAwake,
+    required this.startAtBoot,
+  });
+
+  @override
+  int get hashCode =>
+      sharingEnabled.hashCode ^
+      clipboardSync.hashCode ^
+      lanOnly.hashCode ^
+      requireApproval.hashCode ^
+      privacyShield.hashCode ^
+      keepAwake.hashCode ^
+      startAtBoot.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is HostSettingsDto &&
+          runtimeType == other.runtimeType &&
+          sharingEnabled == other.sharingEnabled &&
+          clipboardSync == other.clipboardSync &&
+          lanOnly == other.lanOnly &&
+          requireApproval == other.requireApproval &&
+          privacyShield == other.privacyShield &&
+          keepAwake == other.keepAwake &&
+          startAtBoot == other.startAtBoot;
 }
 
 /// Dart'dan gelen tek input olayı. `kind` alanina gore diger alanlar yorumlanir:

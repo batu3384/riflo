@@ -31,10 +31,21 @@ class _RifloShellState extends State<RifloShell> {
   @override
   Widget build(BuildContext context) {
     if (_sessionDevice != null) {
-      return RemoteSessionPage(
-        key: ValueKey(_sessionDevice!.id),
-        device: _sessionDevice!,
-        onClose: () => setState(() => _sessionDevice = null),
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          RemoteSessionPage(
+            key: ValueKey(_sessionDevice!.id),
+            device: _sessionDevice!,
+            onClose: () => setState(() => _sessionDevice = null),
+            clipboardEnabled: widget.directory.hostSettings.clipboardSync,
+            clipboardEnabledProvider: () =>
+                widget.directory.hostSettings.clipboardSync,
+          ),
+          // Host approval UI session sayfasındayken de görünür — aksi halde
+          // kullanıcı uzak oturumdayken gelen istek timeout'a düşerdi.
+          ApprovalRequestOverlay(directory: widget.directory),
+        ],
       );
     }
     return Scaffold(
@@ -59,11 +70,88 @@ class _RifloShellState extends State<RifloShell> {
                   1 => ThisDevicePage(directory: widget.directory),
                   _ => SettingsPage(directory: widget.directory),
                 },
+                ApprovalRequestOverlay(directory: widget.directory),
               ],
             ),
           ),
         ],
       ),
+    );
+  }
+}
+
+class ApprovalRequestOverlay extends StatelessWidget {
+  const ApprovalRequestOverlay({super.key, required this.directory});
+  final RifloDirectory directory;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: directory,
+      builder: (context, _) {
+        final request = directory.pendingApproval;
+        if (request == null) return const SizedBox.shrink();
+        final displayName = request.name.isNotEmpty
+            ? request.name
+            : '${request.peerId.substring(0, request.peerId.length < 12 ? request.peerId.length : 12)}…';
+        return Container(
+          color: Colors.black.withValues(alpha: 0.46),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 390),
+              child: GlassCard(
+                radius: RifloRadius.card,
+                padding: const EdgeInsets.all(22),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Icon(
+                          Icons.privacy_tip_outlined,
+                          color: RifloColors.warning,
+                        ),
+                        const SizedBox(width: RifloSpacingX.x10),
+                        Text(
+                          S.connectionRequest,
+                          style: RifloTypography.headline,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: RifloSpacingX.x10),
+                    Text(
+                      S.connectionRequestDetail(displayName),
+                      style: RifloTypography.body.copyWith(
+                        color: RifloColors.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        RifloButton(
+                          label: S.deny,
+                          destructive: true,
+                          onPressed: () =>
+                              directory.resolveApproval(request, false),
+                        ),
+                        const SizedBox(width: RifloSpacingX.x10),
+                        RifloButton(
+                          label: S.allow,
+                          prominent: true,
+                          onPressed: () =>
+                              directory.resolveApproval(request, true),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

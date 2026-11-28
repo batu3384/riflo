@@ -512,9 +512,23 @@ pub fn run_capture_loop(
 /// ClipboardSync Send olmadığından task tek thread'de tutulmalı (spawn_local veya
 /// doğrudan await ile sürülmeli).
 pub async fn run_clipboard_loop(session: Arc<HostSession>, stop: Arc<AtomicBool>) {
+    let enabled = Arc::new(AtomicBool::new(true));
+    run_clipboard_loop_gated(session, stop, enabled).await;
+}
+
+/// `run_clipboard_loop`'un kullanıcı ayarıyla kapılanan varyantı. Kapalıyken
+/// yerel pano wire'a çıkmaz; yeniden açılınca sequence-number farkı nedeniyle
+/// güncel içerik bir kez gönderilir (kullanıcının beklediği doğal toparlanma).
+pub async fn run_clipboard_loop_gated(
+    session: Arc<HostSession>,
+    stop: Arc<AtomicBool>,
+    enabled: Arc<AtomicBool>,
+) {
     let mut sync = ClipboardSync::new();
     while !stop.load(Ordering::Relaxed) {
-        if let Some(content) = sync.poll_local_change() {
+        if enabled.load(Ordering::Relaxed)
+            && let Some(content) = sync.poll_local_change()
+        {
             use crate::clipboard::ClipboardContent;
             let message = match content {
                 ClipboardContent::Text(text) => riflo_protocol::ClipboardMessage::Text(text),
@@ -530,8 +544,19 @@ pub async fn run_clipboard_loop(session: Arc<HostSession>, stop: Arc<AtomicBool>
 /// Uzak pano metnini sisteme uygulayan callback adaptörü.
 /// HostSession constructor'ının istediği `FnMut(ClipboardMessage) + Send` imzasına uyar.
 pub fn clipboard_apply_callback() -> impl FnMut(riflo_protocol::ClipboardMessage) + Send {
+    clipboard_apply_callback_gated(Arc::new(AtomicBool::new(true)))
+}
+
+/// Uzak panoyu uygulama callback'inin kullanıcı ayarıyla kapılanan varyantı.
+/// Kapalıyken mesaj düşer; host panosu uzak client tarafından değiştirilemez.
+pub fn clipboard_apply_callback_gated(
+    enabled: Arc<AtomicBool>,
+) -> impl FnMut(riflo_protocol::ClipboardMessage) + Send {
     let mut sync = ClipboardSync::new();
     move |message| {
+        if !enabled.load(Ordering::Relaxed) {
+            return;
+        }
         use crate::clipboard::ClipboardContent;
         let content = match message {
             riflo_protocol::ClipboardMessage::Text(text) => ClipboardContent::Text(text),

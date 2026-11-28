@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:riflo_ui/src/app/pairing_sheet.dart';
 import 'package:riflo_ui/src/app/riflo_shell.dart';
+import 'package:riflo_ui/src/app/riflo_widgets.dart';
 import 'package:riflo_ui/src/data/device_directory.dart';
 import 'package:riflo_ui/src/data/device_model.dart';
 import 'package:riflo_ui/src/data/riflo_backend.dart';
@@ -26,6 +27,7 @@ class FakeBackend implements RifloBackend {
     pairingPin: '',
   );
   bool failPair = false;
+  HostSettingsInfo settings = HostSettingsInfo.empty;
 
   @override
   Future<LocalDeviceInfo> initialize(String deviceName) async => local;
@@ -67,6 +69,7 @@ class FakeBackend implements RifloBackend {
   @override
   Future<void> setSharingEnabled(bool enabled) async {
     local = local.copyWith(sharingEnabled: enabled);
+    settings = _settings(sharingEnabled: enabled);
   }
 
   @override
@@ -99,6 +102,64 @@ class FakeBackend implements RifloBackend {
   Future<void> hostSendChat(String text) async {
     if (failHostChat) throw StateError('aktif istemci oturumu yok');
     hostChatSent.add(text);
+  }
+
+  HostSettingsInfo _settings({
+    bool? sharingEnabled,
+    bool? clipboardSync,
+    bool? lanOnly,
+    bool? requireApproval,
+    bool? privacyShield,
+    bool? keepAwake,
+    bool? startAtBoot,
+  }) => HostSettingsInfo(
+    sharingEnabled: sharingEnabled ?? settings.sharingEnabled,
+    clipboardSync: clipboardSync ?? settings.clipboardSync,
+    lanOnly: lanOnly ?? settings.lanOnly,
+    requireApproval: requireApproval ?? settings.requireApproval,
+    privacyShield: privacyShield ?? settings.privacyShield,
+    keepAwake: keepAwake ?? settings.keepAwake,
+    startAtBoot: startAtBoot ?? settings.startAtBoot,
+  );
+
+  @override
+  Future<HostSettingsInfo> hostSettings() async => settings;
+  @override
+  Future<void> setClipboardSync(bool enabled) async {
+    settings = _settings(clipboardSync: enabled);
+  }
+
+  @override
+  Future<void> setLanOnly(bool enabled) async {
+    settings = _settings(lanOnly: enabled);
+  }
+
+  @override
+  Future<void> setRequireApproval(bool enabled) async {
+    settings = _settings(requireApproval: enabled);
+  }
+
+  @override
+  Future<void> setPrivacyShield(bool enabled) async {
+    settings = _settings(privacyShield: enabled);
+  }
+
+  @override
+  Future<void> setKeepAwake(bool enabled) async {
+    settings = _settings(keepAwake: enabled);
+  }
+
+  @override
+  Future<void> setStartAtBoot(bool enabled) async {
+    settings = _settings(startAtBoot: enabled);
+  }
+
+  final List<(int, bool)> approvalResolutions = [];
+
+  @override
+  Future<bool> resolveHostApproval(int approvalId, bool approved) async {
+    approvalResolutions.add((approvalId, approved));
+    return true;
   }
 }
 
@@ -225,5 +286,49 @@ void main() {
     expect(directory.devices.single.displayName, 'Offline Mac');
     expect(directory.devices.single.isPaired, isTrue);
     expect(directory.devices.single.isOnline, isFalse);
+  });
+
+  testWidgets('settings clipboard toggle rust backend ayarina bagli', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final (directory, backend) = await pumpShell(tester);
+    await tester.tap(find.text('Settings'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(directory.hostSettings.clipboardSync, isTrue);
+    await tester.tap(find.byType(RifloToggle).first);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(backend.settings.clipboardSync, isFalse);
+    expect(directory.hostSettings.clipboardSync, isFalse);
+  });
+
+  testWidgets('approval request overlay karari rust resolve api sine iletir', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final (directory, backend) = await pumpShell(tester);
+    backend.host.add(
+      HostEvent(
+        kind: 'approval_request',
+        peerId: id64('f'),
+        name: 'Kitchen PC',
+        approvalId: 77,
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Connection request'), findsOneWidget);
+    expect(
+      find.text('Kitchen PC wants to control this computer.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Allow'));
+    await tester.pump();
+    expect(backend.approvalResolutions, [(77, true)]);
+    expect(directory.pendingApproval, isNull);
+    expect(find.text('Connection request'), findsNothing);
   });
 }

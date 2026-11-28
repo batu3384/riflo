@@ -119,6 +119,11 @@ class RifloL10n extends ChangeNotifier {
     'pairAndConnect': 'Pair and connect',
     'done': 'Done',
     'wake': 'Wake',
+    'connectionRequest': 'Connection request',
+    'connectionRequestDetail': '{name} wants to control this computer.',
+    'deny': 'Deny',
+    'allow': 'Allow',
+    'settingsSaveFailed': 'Setting could not be saved',
     // -- shell / sidebar
     'navDevices': 'Devices',
     'navThisMac': 'This Mac',
@@ -131,8 +136,7 @@ class RifloL10n extends ChangeNotifier {
     'devicesFoundNearby': '{count} devices found nearby',
     'deviceSummary': '{total} devices · {online} online',
     'connectOtherNetwork': 'Connect to a device on another network',
-    'connectOtherNetworkDetail':
-        'Away from home or on cellular — via QR or identity, end-to-end encrypted',
+    'connectOtherNetworkDetail': 'Away from home or on cellular — via QR or identity, end-to-end encrypted',
     'foundNearby': 'Found nearby',
     'tapToPair': 'Tap to pair',
     'savedDevices': 'Saved devices',
@@ -151,19 +155,16 @@ class RifloL10n extends ChangeNotifier {
     'forgetDevice': 'Forget device',
     'deviceActions': 'Device actions',
     'forgetDeviceTitle': 'Forget this device?',
-    'forgetDeviceMessage':
-        'The pairing with {name} will be removed. Reconnecting requires a new pairing code on the other device.',
+    'forgetDeviceMessage': 'The pairing with {name} will be removed. Reconnecting requires a new pairing code on the other device.',
     'rifloStarting': 'Riflo is starting…',
     'rifloCouldNotStart': 'Riflo could not start',
     'searchingForDevices': 'Searching for devices',
-    'emptyLibraryHint':
-        'Open Riflo on the computer you want to control and enable remote access. If you are on the same network it will appear here automatically.',
+    'emptyLibraryHint': 'Open Riflo on the computer you want to control and enable remote access. If you are on the same network it will appear here automatically.',
     'emptyStep1': 'On the computer, open Riflo › Remote access',
     'emptyStep2': 'Show the pairing code',
     'emptyStep3': 'Tap the device here and enter the code',
     'sharingPromptTitle': 'Control this Mac from your iPhone',
-    'sharingPromptDetail':
-        'Remote access is off — iPhones and other devices cannot see this Mac. When you turn it on, only paired devices can connect.',
+    'sharingPromptDetail': 'Remote access is off — iPhones and other devices cannot see this Mac. When you turn it on, only paired devices can connect.',
     'turnOnRemoteAccess': 'Turn on remote access',
     'wakePacketSent':
         'Wake packet sent. The device will appear in the list once it boots.',
@@ -184,17 +185,14 @@ class RifloL10n extends ChangeNotifier {
     'pairWith': 'Pair with {name}',
     'pairingInstructions':
         'Enter the 6-digit pairing code shown in Riflo on that device.',
-    'wrongOrExpiredCode':
-        'Wrong or expired code. Enter the current code shown on the other device.',
-    'deviceUnreachable':
-        'The device could not be reached. Make sure you are on the same network and Riflo is open.',
+    'wrongOrExpiredCode': 'Wrong or expired code. Enter the current code shown on the other device.',
+    'deviceUnreachable': 'The device could not be reached. Make sure you are on the same network and Riflo is open.',
     'pairingFailed': 'Pairing failed.',
     'paired': 'Paired',
     'connectRemoteDevice': 'Connect to a remote device',
     'connectRemoteDetail':
         'For devices on other networks — end-to-end encrypted',
-    'remoteIdentityHelp':
-        'Paste the device identity shown in Riflo on the other computer. On the first connection also enter the pairing code shown there; later connections do not need a code.',
+    'remoteIdentityHelp': 'Paste the device identity shown in Riflo on the other computer. On the first connection also enter the pairing code shown there; later connections do not need a code.',
     'deviceIdentityLabel': 'Device identity (64 characters)',
     'pairingCodeLabel': 'Pairing code',
     // -- this device
@@ -206,33 +204,27 @@ class RifloL10n extends ChangeNotifier {
     'controlledRemotely': 'This Mac is currently being controlled remotely',
     'disconnectAll': 'Disconnect all',
     'addNewDevice': 'Add a new device',
-    'addNewDeviceDetail':
-        'Open Riflo on an iPhone, iPad or another Mac, tap this Mac and enter the code. Each device pairs once.',
+    'addNewDeviceDetail': 'Open Riflo on an iPhone, iPad or another Mac, tap this Mac and enter the code. Each device pairs once.',
     'pairingCodeRenewal':
         'The code is single-use; it renews when used or after 2 minutes.',
     'showPairingCode': 'Show pairing code',
     'connectFromOtherNetwork': 'Connecting from another network',
-    'internetAccessDetail':
-        'End-to-end encrypted connection over the internet. If a direct connection cannot be established, an encrypted relay is used; the relay cannot see the content.',
-    'remoteIdentityInstructions':
-        'On the other device: Riflo › Connect to a remote device › paste this identity. If you have not paired before, also enter the code above.',
+    'internetAccessDetail': 'End-to-end encrypted connection over the internet. If a direct connection cannot be established, an encrypted relay is used; the relay cannot see the content.',
+    'remoteIdentityInstructions': 'On the other device: Riflo › Connect to a remote device › paste this identity. If you have not paired before, also enter the code above.',
     'devicesCanConnect': 'Devices that can connect to this Mac',
     'unnamedDevice': 'Unnamed device',
     'removeAccess': 'Remove access',
     'options': 'Options',
-    'startAtBoot': 'Start Riflo when the Mac boots',
+    'startAtBoot': 'Start Riflo when the computer boots',
     'startAtBootDetail':
-        'Remote access turns itself on even after the Mac restarts.',
+        'Remote access turns itself on even after the computer restarts.',
     'askApproval': 'Ask for approval on every connection',
     'askApprovalDetail':
         'Even paired devices wait for approval here before connecting.',
-    'lockOnSessionEnd': 'Lock the screen when the session ends',
     'blankDuringSessions': 'Blank the screen during sessions',
-    'blankDuringSessionsDetail':
-        "The remote client keeps seeing the desktop; this Mac's screen shows only black",
+    'blankDuringSessionsDetail': "The remote client keeps seeing the desktop; this Mac's screen shows only black",
     'keepAwake': 'Keep the Mac awake',
-    'keepAwakeDetail':
-        'While remote access is on, the Mac does not sleep when idle; required for internet connections. The display still turns off.',
+    'keepAwakeDetail': 'While remote access is on, the Mac does not sleep when idle; required for internet connections. The display still turns off.',
     'deviceIdentity': 'Device identity',
     'identityWhenEnabled': 'Created when remote access turns on',
     // -- settings
@@ -245,12 +237,10 @@ class RifloL10n extends ChangeNotifier {
     'shareClipboardDetail':
         'Text and images you copy are sent to the remote device.',
     'network': 'Network',
-    'lanOnlyDetail':
-        'When on, connections over the internet are disabled. The change takes effect after restarting the app.',
+    'lanOnlyDetail': 'When on, connections over the internet are disabled. The change takes effect after restarting the app.',
     'lanOnly': 'Local network only',
     'thisDevice': 'This device',
-    'identitySecurityDetail':
-        'End-to-end encrypted. Only paired devices can connect; pairing is done once per device.',
+    'identitySecurityDetail': 'End-to-end encrypted. Only paired devices can connect; pairing is done once per device.',
     'noIdentityYet': 'No identity yet',
     'pairedDevices': 'Paired devices',
     'noPairedDevices': 'No paired devices yet.',
@@ -258,8 +248,7 @@ class RifloL10n extends ChangeNotifier {
         'Active sessions with a forgotten device are closed.',
     'pairedDevicesHint':
         'Show the pairing code on the other device, then tap it in the list.',
-    'forgetDeviceMessageSession':
-        'The pairing with {name} will be removed and any active session will close. Reconnecting requires a new pairing code on the other device.',
+    'forgetDeviceMessageSession': 'The pairing with {name} will be removed and any active session will close. Reconnecting requires a new pairing code on the other device.',
     // -- session
     'connectingTo': 'Connecting to {name}…',
     'waitingForVideo': 'Waiting for video…',
@@ -267,8 +256,7 @@ class RifloL10n extends ChangeNotifier {
     'tryAgain': 'Try again',
     'disconnect': 'Disconnect',
     'reconnecting': 'Reconnecting…',
-    'reconnectAttempt':
-        'Attempt {attempt}/4 · a network change or brief interruption is possible',
+    'reconnectAttempt': 'Attempt {attempt}/4 · a network change or brief interruption is possible',
     'connectionLost': 'Connection lost.',
     'untrustedHost': 'the host does not trust this device — pair again',
     'monitorAll': 'All',
@@ -286,8 +274,7 @@ class RifloL10n extends ChangeNotifier {
     'chatMessagePlaceholder': 'Message',
     'chatSend': 'Send',
     'chatSendFailed': 'Could not send',
-    'hostChatDetail':
-        'Messages from the connected client appear here; replies go to all connected clients.',
+    'hostChatDetail': 'Messages from the connected client appear here; replies go to all connected clients.',
     'openChat': 'Open chat',
     'newMessages': '{count} new',
     'chatRequiresActiveSession': 'No client is connected right now.',
@@ -324,6 +311,11 @@ class RifloL10n extends ChangeNotifier {
     'pairAndConnect': 'Eşleş ve bağlan',
     'done': 'Bitti',
     'wake': 'Uyandır',
+    'connectionRequest': 'Bağlantı isteği',
+    'connectionRequestDetail': '{name} bu bilgisayarı kontrol etmek istiyor.',
+    'deny': 'Reddet',
+    'allow': 'İzin ver',
+    'settingsSaveFailed': 'Ayar kaydedilemedi',
     // -- shell / sidebar
     'navDevices': 'Cihazlar',
     'navThisMac': 'Bu Mac',
@@ -336,8 +328,7 @@ class RifloL10n extends ChangeNotifier {
     'devicesFoundNearby': 'Yakında {count} cihaz bulundu',
     'deviceSummary': '{total} cihaz · {online} çevrimiçi',
     'connectOtherNetwork': 'Başka ağdaki cihaza bağlan',
-    'connectOtherNetworkDetail':
-        'Evden uzaktayken veya hücresel veride — QR ya da kimlikle, uçtan uca şifreli',
+    'connectOtherNetworkDetail': 'Evden uzaktayken veya hücresel veride — QR ya da kimlikle, uçtan uca şifreli',
     'foundNearby': 'Yakında bulundu',
     'tapToPair': 'Eşleşmek için dokunun',
     'savedDevices': 'Kayıtlı cihazlar',
@@ -356,19 +347,16 @@ class RifloL10n extends ChangeNotifier {
     'forgetDevice': 'Cihazı unut',
     'deviceActions': 'Cihaz eylemleri',
     'forgetDeviceTitle': 'Cihaz unutulsun mu?',
-    'forgetDeviceMessage':
-        '{name} ile eşleşme kaldırılır. Tekrar bağlanmak için karşı cihazda yeni bir eşleştirme kodu gerekir.',
+    'forgetDeviceMessage': '{name} ile eşleşme kaldırılır. Tekrar bağlanmak için karşı cihazda yeni bir eşleştirme kodu gerekir.',
     'rifloStarting': 'Riflo hazırlanıyor…',
     'rifloCouldNotStart': 'Riflo başlatılamadı',
     'searchingForDevices': 'Cihazlar aranıyor',
-    'emptyLibraryHint':
-        'Kontrol etmek istediğiniz bilgisayarda Riflo\'yu açıp uzaktan erişimi etkinleştirin. Aynı ağdaysa burada kendiliğinden belirir.',
+    'emptyLibraryHint': 'Kontrol etmek istediğiniz bilgisayarda Riflo\'yu açıp uzaktan erişimi etkinleştirin. Aynı ağdaysa burada kendiliğinden belirir.',
     'emptyStep1': 'Bilgisayarda Riflo › Uzaktan erişimi açın',
     'emptyStep2': 'Eşleştirme kodunu gösterin',
     'emptyStep3': 'Burada cihaza dokunup kodu girin',
     'sharingPromptTitle': 'Bu Mac\'i iPhone\'dan kontrol edin',
-    'sharingPromptDetail':
-        'Uzaktan erişim kapalı — iPhone ve diğer cihazlar bu Mac\'i göremez. Açtığınızda yalnızca eşleştirdiğiniz cihazlar bağlanabilir.',
+    'sharingPromptDetail': 'Uzaktan erişim kapalı — iPhone ve diğer cihazlar bu Mac\'i göremez. Açtığınızda yalnızca eşleştirdiğiniz cihazlar bağlanabilir.',
     'turnOnRemoteAccess': 'Uzaktan erişimi aç',
     'wakePacketSent':
         'Uyandırma paketi gönderildi. Cihaz açılırsa listede belirir.',
@@ -391,15 +379,12 @@ class RifloL10n extends ChangeNotifier {
         'O cihazda Riflo\'da görünen 6 haneli eşleştirme kodunu girin.',
     'wrongOrExpiredCode':
         'Kod yanlış veya süresi dolmuş. Karşı cihazdaki güncel kodu girin.',
-    'deviceUnreachable':
-        'Cihaza ulaşılamadı. Aynı ağda ve Riflo\'nun açık olduğundan emin olun.',
+    'deviceUnreachable': 'Cihaza ulaşılamadı. Aynı ağda ve Riflo\'nun açık olduğundan emin olun.',
     'pairingFailed': 'Eşleştirme başarısız oldu.',
     'paired': 'Eşleşti',
     'connectRemoteDevice': 'Uzaktaki cihaza bağlan',
-    'connectRemoteDetail':
-        'Farklı ağdaki cihazlar için — uçtan uca şifreli',
-    'remoteIdentityHelp':
-        'Karşı bilgisayarda Riflo\'da görünen cihaz kimliğini yapıştırın. İlk bağlantıda oradaki eşleştirme kodunu da girin; sonraki bağlantılarda kod gerekmez.',
+    'connectRemoteDetail': 'Farklı ağdaki cihazlar için — uçtan uca şifreli',
+    'remoteIdentityHelp': 'Karşı bilgisayarda Riflo\'da görünen cihaz kimliğini yapıştırın. İlk bağlantıda oradaki eşleştirme kodunu da girin; sonraki bağlantılarda kod gerekmez.',
     'deviceIdentityLabel': 'Cihaz kimliği (64 karakter)',
     'pairingCodeLabel': 'Eşleştirme kodu',
     // -- this device
@@ -411,33 +396,27 @@ class RifloL10n extends ChangeNotifier {
     'controlledRemotely': 'Bu Mac şu anda uzaktan kontrol ediliyor',
     'disconnectAll': 'Tüm bağlantıları kes',
     'addNewDevice': 'Yeni cihaz ekle',
-    'addNewDeviceDetail':
-        'iPhone, iPad veya başka bir Mac\'te Riflo\'yu açın, bu Mac\'e dokunun ve kodu girin. Her cihaz bir kez eşleşir.',
+    'addNewDeviceDetail': 'iPhone, iPad veya başka bir Mac\'te Riflo\'yu açın, bu Mac\'e dokunun ve kodu girin. Her cihaz bir kez eşleşir.',
     'pairingCodeRenewal':
         'Kod tek kullanımlık; kullanılınca ya da 2 dakikada yenilenir.',
     'showPairingCode': 'Eşleştirme kodu göster',
     'connectFromOtherNetwork': 'Başka ağdan bağlanma',
-    'internetAccessDetail':
-        'İnternet üzerinden uçtan uca şifreli bağlantı. Doğrudan bağlantı kurulamazsa şifreli röle kullanılır; röle içeriği göremez.',
-    'remoteIdentityInstructions':
-        'Diğer cihazda: Riflo › Uzaktaki cihaza bağlan › bu kimliği yapıştırın. Daha önce eşleşmediyseniz yukarıdaki kodu da girin.',
+    'internetAccessDetail': 'İnternet üzerinden uçtan uca şifreli bağlantı. Doğrudan bağlantı kurulamazsa şifreli röle kullanılır; röle içeriği göremez.',
+    'remoteIdentityInstructions': 'Diğer cihazda: Riflo › Uzaktaki cihaza bağlan › bu kimliği yapıştırın. Daha önce eşleşmediyseniz yukarıdaki kodu da girin.',
     'devicesCanConnect': 'Bu Mac\'e bağlanabilen cihazlar',
     'unnamedDevice': 'Adsız cihaz',
     'removeAccess': 'Erişimi kaldır',
     'options': 'Seçenekler',
-    'startAtBoot': 'Mac açılınca Riflo\'yu başlat',
+    'startAtBoot': 'Bilgisayar açılınca Riflo\'yu başlat',
     'startAtBootDetail':
-        'Mac yeniden başlasa da uzaktan erişim kendiliğinden açılır.',
+        'Bilgisayar yeniden başlasa da uzaktan erişim kendiliğinden açılır.',
     'askApproval': 'Her bağlantıda onay iste',
     'askApprovalDetail':
         'Eşleşmiş cihazlar bile bağlanmadan önce burada onay bekler.',
-    'lockOnSessionEnd': 'Bağlantı bitince ekranı kilitle',
     'blankDuringSessions': 'Bağlantı sırasında ekranı karart',
-    'blankDuringSessionsDetail':
-        'Uzak istemci masaüstünü görmeye devam eder; bu Mac\'in ekranında yalnızca siyah görünür',
+    'blankDuringSessionsDetail': 'Uzak istemci masaüstünü görmeye devam eder; bu Mac\'in ekranında yalnızca siyah görünür',
     'keepAwake': 'Mac\'i uyanık tut',
-    'keepAwakeDetail':
-        'Uzaktan erişim açıkken Mac boşta uyumaz; internetten bağlanabilmek için gerekli. Ekran yine kapanır.',
+    'keepAwakeDetail': 'Uzaktan erişim açıkken Mac boşta uyumaz; internetten bağlanabilmek için gerekli. Ekran yine kapanır.',
     'deviceIdentity': 'Cihaz kimliği',
     'identityWhenEnabled': 'Uzaktan erişim açılınca oluşur',
     // -- settings
@@ -450,20 +429,17 @@ class RifloL10n extends ChangeNotifier {
     'shareClipboardDetail':
         'Kopyaladığınız metin ve görüntü karşı cihaza gider.',
     'network': 'Ağ',
-    'lanOnlyDetail':
-        'Açıkken internet üzerinden bağlantı kurulmaz. Değişiklik uygulama yeniden açılınca geçerli olur.',
+    'lanOnlyDetail': 'Açıkken internet üzerinden bağlantı kurulmaz. Değişiklik uygulama yeniden açılınca geçerli olur.',
     'lanOnly': 'Yalnızca yerel ağ',
     'thisDevice': 'Bu cihaz',
-    'identitySecurityDetail':
-        'Uçtan uca şifreli. Yalnızca eşleştiğiniz cihazlar bağlanabilir; eşleştirme her cihaz için bir kez yapılır.',
+    'identitySecurityDetail': 'Uçtan uca şifreli. Yalnızca eşleştiğiniz cihazlar bağlanabilir; eşleştirme her cihaz için bir kez yapılır.',
     'noIdentityYet': 'Kimlik henüz yok',
     'pairedDevices': 'Eşleşmiş cihazlar',
     'noPairedDevices': 'Henüz eşleşmiş cihaz yok.',
     'forgetClosesSession': 'Unutulan cihazla açık oturum kapanır.',
     'pairedDevicesHint':
         'Karşı cihazda eşleştirme kodunu gösterin, sonra listeden ona dokunun.',
-    'forgetDeviceMessageSession':
-        '{name} ile eşleşme kaldırılır. Açık oturum kapanır. Tekrar bağlanmak için karşı cihazda yeni bir eşleştirme kodu gerekir.',
+    'forgetDeviceMessageSession': '{name} ile eşleşme kaldırılır. Açık oturum kapanır. Tekrar bağlanmak için karşı cihazda yeni bir eşleştirme kodu gerekir.',
     // -- session
     'connectingTo': '{name} bağlanıyor…',
     'waitingForVideo': 'Görüntü bekleniyor…',
@@ -490,8 +466,7 @@ class RifloL10n extends ChangeNotifier {
     'chatMessagePlaceholder': 'Mesaj',
     'chatSend': 'Gönder',
     'chatSendFailed': 'Gönderilemedi',
-    'hostChatDetail':
-        'Bağlı istemciden gelen mesajlar burada görünür; yanıtlar bağlı tüm istemcilere gider.',
+    'hostChatDetail': 'Bağlı istemciden gelen mesajlar burada görünür; yanıtlar bağlı tüm istemcilere gider.',
     'openChat': 'Sohbeti aç',
     'newMessages': '{count} yeni',
     'chatRequiresActiveSession': 'Şu anda bağlı istemci yok.',
@@ -532,39 +507,53 @@ class L10nMemoryStore implements L10nStore {
   }
 }
 
-/// Platform config klasorunde kucuk JSON ayar dosyasi.
-/// macOS: ~/Library/Application Support/riflo/ui-settings.json
-/// Windows: %APPDATA%/riflo/ui-settings.json
-/// Linux: $XDG_CONFIG_HOME/riflo/ui-settings.json (~/.config fallback)
-/// shared_preferences bagimliligi eklenemedigi icin (pubspec sabit) plain
-/// dart:io implementasyonu; format ileride diger UI ayarlarina genisler.
+/// Rust host ayarlariyla birlesik tek JSON ayar dosyasi.
+/// macOS: ~/Library/Application Support/riflo-flutter/ui-settings.json
+/// Windows: %APPDATA%/RifloFlutter/ui-settings.json
+/// Linux: $XDG_DATA_HOME/riflo-flutter/ui-settings.json (~/.local/share fallback)
+/// Test/harness override: RIFLO_FLUTTER_DATA_DIR.
+///
+/// `language` disindaki key'ler rust tarafinin host ayarlaridir; write merge
+/// yapar ve onlari korur. Eski `Application Support/riflo` konumundaki dil
+/// tercihi ilk okumada fallback olarak kullanilir.
 class L10nFileStore implements L10nStore {
-  L10nFileStore({required this.file});
+  L10nFileStore({required this.file, this.legacyFile});
 
   static L10nFileStore? _instance;
 
   static L10nFileStore get instance => _instance ??= L10nFileStore(
-    file: File('${_configDir()}/riflo/ui-settings.json'),
+    file: File('${_appDataDir()}/ui-settings.json'),
+    legacyFile: File('${_legacyConfigDir()}/riflo/ui-settings.json'),
   );
 
   final File file;
+  final File? legacyFile;
 
-  static String _configDir() {
+  static String _appDataDir() {
     final env = Platform.environment;
+    final override = env['RIFLO_FLUTTER_DATA_DIR'];
+    if (override != null && override.isNotEmpty) return override;
     if (Platform.isMacOS) {
-      return '${env['HOME']}/Library/Application Support';
+      return '${env['HOME']}/Library/Application Support/riflo-flutter';
     }
     if (Platform.isWindows) {
-      return env['APPDATA'] ?? env['USERPROFILE'] ?? '.';
+      return '${env['APPDATA'] ?? env['USERPROFILE'] ?? '.'}/RifloFlutter';
     }
+    final xdg = env['XDG_DATA_HOME'] ?? '${env['HOME']}/.local/share';
+    return '$xdg/riflo-flutter';
+  }
+
+  static String _legacyConfigDir() {
+    final env = Platform.environment;
+    if (Platform.isMacOS) return '${env['HOME']}/Library/Application Support';
+    if (Platform.isWindows) return env['APPDATA'] ?? env['USERPROFILE'] ?? '.';
     return env['XDG_CONFIG_HOME'] ?? '${env['HOME']}/.config';
   }
 
-  @override
-  Future<String?> read() async {
+  Future<String?> _readLanguage(File source) async {
     try {
-      if (!file.existsSync()) return null;
-      final decoded = jsonDecode(await file.readAsString());
+      if (!source.existsSync()) return null;
+      final decoded = jsonDecode(await source.readAsString());
       if (decoded is Map<String, dynamic>) {
         final value = decoded['language'];
         if (value is String) return value;
@@ -576,11 +565,39 @@ class L10nFileStore implements L10nStore {
   }
 
   @override
+  Future<String?> read() async {
+    final current = await _readLanguage(file);
+    if (current != null) return current;
+    final legacy = legacyFile;
+    return legacy == null ? null : _readLanguage(legacy);
+  }
+
+  @override
   Future<void> write(String value) async {
     await file.parent.create(recursive: true);
-    // Bozuk yazima karsi once gecici dosya, sonra atomik rename.
+    final object = <String, dynamic>{};
+    try {
+      if (file.existsSync()) {
+        final decoded = jsonDecode(await file.readAsString());
+        if (decoded is Map<String, dynamic>) object.addAll(decoded);
+      }
+    } catch (_) {
+      // Bozuk dosya kullanicinin dil secimini kaybetmemek icin temiz merge ile
+      // yeniden yazilir; host ayarlari rust tarafinda default+sonraki yazimla toparlanir.
+    }
+    object['language'] = value;
+    // Bozuk yazima karsi once gecici dosya, sonra rename.
     final tmp = File('${file.path}.tmp');
-    await tmp.writeAsString(jsonEncode({'language': value}));
-    await tmp.rename(file.path);
+    final encoded = jsonEncode(object);
+    await tmp.writeAsString(encoded);
+    try {
+      await tmp.rename(file.path);
+    } on FileSystemException {
+      // Windows rename hedef mevcutsa bazı Flutter/Dart runtime kombinasyonlarında
+      // replace etmiyor. Ayar kaybı rename yarışından daha kötü; küçük JSON için
+      // direct-write fallback'i bilinçli.
+      await file.writeAsString(encoded);
+      if (tmp.existsSync()) await tmp.delete();
+    }
   }
 }

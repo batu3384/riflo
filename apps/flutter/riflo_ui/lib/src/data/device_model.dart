@@ -220,6 +220,7 @@ class HostEvent {
     required this.peerId,
     required this.name,
     this.text = '',
+    this.approvalId = 0,
   });
   final String kind;
   final String peerId;
@@ -227,6 +228,50 @@ class HostEvent {
 
   /// Yalniz `chat` kind'inda uzak client'in mesaji; diger kind'lerde bos.
   final String text;
+
+  /// `approval_request` icin rust tarafindaki bekleyen onay korelasyonu.
+  final int approvalId;
+}
+
+class HostApprovalRequest {
+  const HostApprovalRequest({
+    required this.id,
+    required this.peerId,
+    required this.name,
+  });
+  final int id;
+  final String peerId;
+  final String name;
+}
+
+class HostSettingsInfo {
+  const HostSettingsInfo({
+    required this.sharingEnabled,
+    required this.clipboardSync,
+    required this.lanOnly,
+    required this.requireApproval,
+    required this.privacyShield,
+    required this.keepAwake,
+    required this.startAtBoot,
+  });
+
+  static const empty = HostSettingsInfo(
+    sharingEnabled: false,
+    clipboardSync: true,
+    lanOnly: false,
+    requireApproval: false,
+    privacyShield: false,
+    keepAwake: true,
+    startAtBoot: false,
+  );
+
+  final bool sharingEnabled;
+  final bool clipboardSync;
+  final bool lanOnly;
+  final bool requireApproval;
+  final bool privacyShield;
+  final bool keepAwake;
+  final bool startAtBoot;
 }
 
 enum PairingErrorKind { wrongOrExpired, unreachable, unknown }

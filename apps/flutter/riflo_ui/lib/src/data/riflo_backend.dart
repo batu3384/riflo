@@ -27,6 +27,15 @@ abstract interface class RifloBackend {
   /// apple HostService chat.send parity'si. Aktif oturum yoksa hata doner;
   /// UI mesaji failed isaretler.
   Future<void> hostSendChat(String text);
+
+  Future<HostSettingsInfo> hostSettings();
+  Future<void> setClipboardSync(bool enabled);
+  Future<void> setLanOnly(bool enabled);
+  Future<void> setRequireApproval(bool enabled);
+  Future<void> setPrivacyShield(bool enabled);
+  Future<void> setKeepAwake(bool enabled);
+  Future<void> setStartAtBoot(bool enabled);
+  Future<bool> resolveHostApproval(int approvalId, bool approved);
 }
 
 class FrbRifloBackend implements RifloBackend {
@@ -55,6 +64,7 @@ class FrbRifloBackend implements RifloBackend {
       peerId: event.peerIdHex,
       name: event.name,
       text: event.text,
+      approvalId: event.approvalId,
     ),
   );
 
@@ -139,6 +149,47 @@ class FrbRifloBackend implements RifloBackend {
 
   @override
   Future<void> hostSendChat(String text) => frb.hostSendChat(text: text);
+
+  @override
+  Future<HostSettingsInfo> hostSettings() async {
+    final dto = await frb.hostSettings();
+    return HostSettingsInfo(
+      sharingEnabled: dto.sharingEnabled,
+      clipboardSync: dto.clipboardSync,
+      lanOnly: dto.lanOnly,
+      requireApproval: dto.requireApproval,
+      privacyShield: dto.privacyShield,
+      keepAwake: dto.keepAwake,
+      startAtBoot: dto.startAtBoot,
+    );
+  }
+
+  @override
+  Future<void> setClipboardSync(bool enabled) =>
+      frb.setHostClipboardSync(enabled: enabled);
+
+  @override
+  Future<void> setLanOnly(bool enabled) => frb.setHostLanOnly(enabled: enabled);
+
+  @override
+  Future<void> setRequireApproval(bool enabled) =>
+      frb.setHostRequireApproval(enabled: enabled);
+
+  @override
+  Future<void> setPrivacyShield(bool enabled) =>
+      frb.setHostPrivacyShield(enabled: enabled);
+
+  @override
+  Future<void> setKeepAwake(bool enabled) =>
+      frb.setHostKeepAwake(enabled: enabled);
+
+  @override
+  Future<void> setStartAtBoot(bool enabled) =>
+      frb.setHostStartAtBoot(enabled: enabled);
+
+  @override
+  Future<bool> resolveHostApproval(int approvalId, bool approved) =>
+      frb.resolveHostApproval(approvalId: approvalId, approved: approved);
 
   LocalDeviceInfo _local(frb.LocalDeviceDto dto) => LocalDeviceInfo(
     peerId: dto.peerIdHex,

@@ -18,6 +18,12 @@ abstract final class S {
   static String get pairAndConnect => RifloL10n.t('pairAndConnect');
   static String get done => RifloL10n.t('done');
   static String get wake => RifloL10n.t('wake');
+  static String get connectionRequest => RifloL10n.t('connectionRequest');
+  static String connectionRequestDetail(String name) =>
+      RifloL10n.f('connectionRequestDetail', {'name': name});
+  static String get deny => RifloL10n.t('deny');
+  static String get allow => RifloL10n.t('allow');
+  static String get settingsSaveFailed => RifloL10n.t('settingsSaveFailed');
 
   static String get navDevices => RifloL10n.t('navDevices');
   static String get navThisMac => RifloL10n.t('navThisMac');
@@ -75,16 +81,20 @@ abstract final class S {
   static String minutesMany(int count) =>
       RifloL10n.f('minutesMany', {'count': count});
   static String get hourOne => RifloL10n.t('hourOne');
-  static String hoursMany(int count) => RifloL10n.f('hoursMany', {'count': count});
+  static String hoursMany(int count) =>
+      RifloL10n.f('hoursMany', {'count': count});
   static String get dayOne => RifloL10n.t('dayOne');
-  static String daysMany(int count) => RifloL10n.f('daysMany', {'count': count});
+  static String daysMany(int count) =>
+      RifloL10n.f('daysMany', {'count': count});
   static String get monthOne => RifloL10n.t('monthOne');
   static String monthsMany(int count) =>
       RifloL10n.f('monthsMany', {'count': count});
   static String get yearOne => RifloL10n.t('yearOne');
-  static String yearsMany(int count) => RifloL10n.f('yearsMany', {'count': count});
+  static String yearsMany(int count) =>
+      RifloL10n.f('yearsMany', {'count': count});
 
-  static String pairWith(String name) => RifloL10n.f('pairWith', {'name': name});
+  static String pairWith(String name) =>
+      RifloL10n.f('pairWith', {'name': name});
   static String get pairingInstructions => RifloL10n.t('pairingInstructions');
   static String get wrongOrExpiredCode => RifloL10n.t('wrongOrExpiredCode');
   static String get deviceUnreachable => RifloL10n.t('deviceUnreachable');
@@ -110,8 +120,7 @@ abstract final class S {
   static String get showPairingCode => RifloL10n.t('showPairingCode');
   static String get connectFromOtherNetwork =>
       RifloL10n.t('connectFromOtherNetwork');
-  static String get internetAccessDetail =>
-      RifloL10n.t('internetAccessDetail');
+  static String get internetAccessDetail => RifloL10n.t('internetAccessDetail');
   static String get remoteIdentityInstructions =>
       RifloL10n.t('remoteIdentityInstructions');
   static String get devicesCanConnect => RifloL10n.t('devicesCanConnect');
@@ -122,7 +131,6 @@ abstract final class S {
   static String get startAtBootDetail => RifloL10n.t('startAtBootDetail');
   static String get askApproval => RifloL10n.t('askApproval');
   static String get askApprovalDetail => RifloL10n.t('askApprovalDetail');
-  static String get lockOnSessionEnd => RifloL10n.t('lockOnSessionEnd');
   static String get blankDuringSessions => RifloL10n.t('blankDuringSessions');
   static String get blankDuringSessionsDetail =>
       RifloL10n.t('blankDuringSessionsDetail');
@@ -137,8 +145,7 @@ abstract final class S {
   static String get system => RifloL10n.t('system');
   static String get session => RifloL10n.t('session');
   static String get shareClipboard => RifloL10n.t('shareClipboard');
-  static String get shareClipboardDetail =>
-      RifloL10n.t('shareClipboardDetail');
+  static String get shareClipboardDetail => RifloL10n.t('shareClipboardDetail');
   static String get network => RifloL10n.t('network');
   static String get lanOnlyDetail => RifloL10n.t('lanOnlyDetail');
   static String get lanOnly => RifloL10n.t('lanOnly');

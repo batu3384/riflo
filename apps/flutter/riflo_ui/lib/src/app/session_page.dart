@@ -40,6 +40,8 @@ class RemoteSessionPage extends StatefulWidget {
     this.videoBridge,
     this.sessionBridge,
     this.audioBridge,
+    this.clipboardEnabled = true,
+    this.clipboardEnabledProvider,
   });
 
   final RifloDevice device;
@@ -53,6 +55,14 @@ class RemoteSessionPage extends StatefulWidget {
 
   /// Test enjeksiyonu — null ise production MethodChannel audio bridge'i.
   final PcmAudioBridge? audioBridge;
+
+  /// Ayarlardaki pano paylaşımı tercihi oturum açılırken okunur. Kapalıysa
+  /// client hem yerel panoyu göndermez hem uzak panoyu uygulamaz.
+  final bool clipboardEnabled;
+
+  /// Production shell directory'den canlı ayar okur; yoksa [clipboardEnabled]
+  /// oturum açılışındaki sabit değer kullanılır.
+  final bool Function()? clipboardEnabledProvider;
 
   @override
   State<RemoteSessionPage> createState() => _RemoteSessionPageState();
@@ -69,6 +79,8 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     bridge: widget.sessionBridge ?? const FrbSessionBridge(),
     hostIsWindows: widget.device.platform == DevicePlatform.windows,
     isOnlinePath: !widget.device.isOnline,
+    clipboardEnabled: widget.clipboardEnabled,
+    clipboardEnabledProvider: widget.clipboardEnabledProvider,
   );
 
   /// Uzak ses playout zinciri — rust jitter/pacing ciktisini native render

@@ -49,6 +49,16 @@ mod platform {
 
         pub const fn ensure_started(&self) {}
 
+        pub const fn sync_presence(
+            &self,
+            _active_sessions: usize,
+            _privacy_shield: bool,
+            _keep_awake: bool,
+        ) {
+        }
+
+        pub const fn set_clipboard_sync(&self, _enabled: bool) {}
+
         pub fn session_hooks(&self) -> HostSessionHooks {
             HostSessionHooks {
                 encoder: Arc::new(riflo_net::NoopEncoderControl),
@@ -83,6 +93,8 @@ mod platform {
         active_output: Arc<AtomicU32>,
         pipeline_started: AtomicBool,
         pipeline_stop: Arc<AtomicBool>,
+        clipboard_sync: Arc<AtomicBool>,
+        shield_active: AtomicBool,
     }
 
     impl HostMediaState {
@@ -96,6 +108,8 @@ mod platform {
                 active_output: Arc::new(AtomicU32::new(0)),
                 pipeline_started: AtomicBool::new(false),
                 pipeline_stop: Arc::new(AtomicBool::new(false)),
+                clipboard_sync: Arc::new(AtomicBool::new(true)),
+                shield_active: AtomicBool::new(false),
             }
         }
 
@@ -108,6 +122,36 @@ mod platform {
             }
             self.spawn_capture_supervisor();
             self.spawn_audio_fanout();
+        }
+
+        /// Kullanıcı pano paylaşımı tercihi. Yeni ve mevcut oturumların callback'leri
+        /// aynı atomic'i okuduğu için değişiklik anında iki yönde de geçerlidir.
+        pub fn set_clipboard_sync(&self, enabled: bool) {
+            self.clipboard_sync.store(enabled, Ordering::Relaxed);
+        }
+
+        /// Aktif istemci sayısına bağlı yerel davranışlar: gizlilik katmanı ve
+        /// ekran-uyanık kalma. Hata burada loglanır; bu yardımcılar oturumun ana
+        /// medya yolunu asla fail etmemelidir.
+        pub fn sync_presence(
+            &self,
+            active_sessions: usize,
+            privacy_shield: bool,
+            keep_awake: bool,
+        ) {
+            let shield_active = privacy_shield && active_sessions > 0;
+            if self.shield_active.swap(shield_active, Ordering::Relaxed) != shield_active {
+                let result = if shield_active {
+                    riflo_host_win::privacy_shield_show()
+                } else {
+                    riflo_host_win::privacy_shield_hide()
+                };
+                if let Err(err) = result {
+                    super::super::dbglog(&format!("host-media: privacy shield hatasi: {err}"));
+                }
+            }
+
+            riflo_host_win::set_session_keep_awake(keep_awake && active_sessions > 0);
         }
 
         /// HostSession için gerçek encoder/input/clipboard/monitor callback'leri.
@@ -143,7 +187,9 @@ mod platform {
             HostSessionHooks {
                 encoder,
                 input: input_callback,
-                clipboard: Box::new(riflo_host_win::clipboard_apply_callback()),
+                clipboard: Box::new(riflo_host_win::clipboard_apply_callback_gated(Arc::clone(
+                    &self.clipboard_sync,
+                ))),
                 monitor: monitor_callback,
             }
         }
@@ -166,8 +212,14 @@ mod platform {
             });
             let clipboard_stop = Arc::clone(&stop);
             let clipboard_session = Arc::clone(session);
+            let clipboard_enabled = Arc::clone(&self.clipboard_sync);
             super::super::spike_runtime().spawn(async move {
-                riflo_host_win::run_clipboard_loop(clipboard_session, clipboard_stop).await;
+                riflo_host_win::run_clipboard_loop_gated(
+                    clipboard_session,
+                    clipboard_stop,
+                    clipboard_enabled,
+                )
+                .await;
             });
             spawn_remote_mic_playback(session, Arc::clone(&stop));
             spawn_file_receiver(session);

@@ -92,9 +92,7 @@ void main() {
     });
 
     test('tablodaki her key riflo_strings.dart yuzeyinde var', () {
-      final surface = File(
-        'lib/src/app/riflo_strings.dart',
-      ).readAsStringSync();
+      final surface = File('lib/src/app/riflo_strings.dart').readAsStringSync();
       final missing = <String>[];
       for (final key in RifloL10n.en.keys) {
         if (!surface.contains("'$key'")) missing.add(key);
@@ -134,8 +132,10 @@ void main() {
       expect(S.noPairedDevices, 'Henüz eşleşmiş cihaz yok.');
       RifloL10n.instance.debugSetPreference('en');
       // L10n.swift EN tablosu degerleri:
-      expect(S.pairingInstructions,
-          'Enter the 6-digit pairing code shown in Riflo on that device.');
+      expect(
+        S.pairingInstructions,
+        'Enter the 6-digit pairing code shown in Riflo on that device.',
+      );
       expect(S.reconnecting, 'Reconnecting…');
       expect(S.qualitySmooth, 'Smooth');
       expect(S.noPairedDevices, 'No paired devices yet.');
@@ -183,6 +183,26 @@ void main() {
       }
     });
 
+    test(
+      'dosya store write host ayar keylerini koruyarak merge eder',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('riflo-l10n-merge');
+        try {
+          final file = File('${dir.path}/ui-settings.json');
+          await file.writeAsString('{"lan_only":true,"require_approval":true}');
+          final store = L10nFileStore(file: file);
+          await store.write('tr');
+          await store.write('en');
+          final text = await file.readAsString();
+          expect(text, contains('"lan_only":true'));
+          expect(text, contains('"require_approval":true'));
+          expect(text, contains('"language":"en"'));
+        } finally {
+          await dir.delete(recursive: true);
+        }
+      },
+    );
+
     test('gecersiz preference degeri reddedilir', () async {
       RifloL10n.instance.debugSetPreference('system');
       await RifloL10n.instance.setPreference('fr');
@@ -198,9 +218,8 @@ void main() {
       await tester.pumpWidget(
         AnimatedBuilder(
           animation: RifloL10n.instance,
-          builder: (context, _) => MaterialApp(
-            home: Scaffold(body: Text(S.navSettings)),
-          ),
+          builder: (context, _) =>
+              MaterialApp(home: Scaffold(body: Text(S.navSettings))),
         ),
       );
       await tester.pump();
@@ -223,9 +242,8 @@ void main() {
       await tester.pumpWidget(
         AnimatedBuilder(
           animation: RifloL10n.instance,
-          builder: (context, _) => MaterialApp(
-            home: Scaffold(body: Text(S.deviceSummary(2, 1))),
-          ),
+          builder: (context, _) =>
+              MaterialApp(home: Scaffold(body: Text(S.deviceSummary(2, 1)))),
         ),
       );
       await tester.pump();
