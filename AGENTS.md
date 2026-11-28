@@ -24,6 +24,16 @@ Ayrica _keySeen/lastSeq session kapanisinda resetlenmiyordu (yeni connect'te dec
 keyframe'siz delta ile boguluyordu). Kanit: output surekli, 17-18fps stabil.
 DERS: frame zinciri tasiyan polling tasarimlari her zaman ring buffer olmali, tek slot asla.
 
+webui durum (2026-11-28, c532e74): kanitli ozellik matrisi tam — video (ring buffer,
+surekli decode), input (mouse/key/scroll/typetext/shortcuts/modifier), chat cift yon,
+dosya cift yon (pull byte-exact + push), clipboard, audio mute, stats, fullscreen,
+dil secimi (TR/EN persist language.txt). shortcuts: macos KeyText.swift birebir,
+host platformuna gore liste. auto-hide toolbar: ust-64px + drag-region hit-test fix.
+BILINEN KUCUK ISRAF: webui'de native decode thread wiretap yaninda bosa calisiyor
+(CPU) — video pencere acilmiyor ama decode ediliyor; wiretap varken skip edilebilir.
+KALAN BUYUK: mic capture windows (hic yok), egui kaldirma (app.rs cerrahisi — UiEvent/
+uilog shared, client.rs video window kodu karisik), zombie firewall dialog (kozmetik).
+
 Yaris fix (2026-11-28): disconnect sonrasi hizli reconnect'te bayat closed/failed push'u yeni
 session'i kapatiyordu — Connect cmd'sinde stale state dusuruluyor + js'de openSession 1.5s guard'i.
 
