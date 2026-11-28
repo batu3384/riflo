@@ -11,7 +11,8 @@ use riflo_host_win::{
     run_capture_loop,
 };
 use riflo_net::{
-    EndpointConfig, HostSession, NetworkMode, PairingState, RifloEndpoint, TrustPolicy,
+    EncoderControl, EndpointConfig, HostSession, NetworkMode, PairingState, RifloEndpoint,
+    TrustPolicy,
 };
 
 /// varsayılan medya hedefleri — ABR bunları telemetriyle aşağı çekebilir
@@ -413,6 +414,19 @@ fn spawn_session(connection: riflo_net::RifloConnection, state: Arc<HostState>) 
     }
     tokio::spawn(async move {
         let control = Arc::clone(&state.encoder_control);
+        // encoder control atomic'i process-global ama ABR controller oturum-bazlı ve
+        // fps/bitrate yazımı yalnızca tier TRANSITION'larında üretiliyor — önceki
+        // oturumda degrade olmuş hedefler sağlıklı yeni oturumda asla yukarı
+        // düzeltilmiyor, 30fps/düşük bitrate process ömrünce zehirleniyordu.
+        // Her oturum baseline'dan başlar; indirgeme yalnızca kendi oturumunun
+        // ölçtüğü telemetriyle ve oturum ömrünce sınırlı kalır. Koşulsuz reset
+        // bilinçli: kaba kopan oturumlar QUIC idle-timeout'a kadar zombi yaşar,
+        // "canlı oturum var" süzgeci tam da churn/reconnect senaryosunda reseti
+        // kaçırırdı. Eşzamanlı ikinci oturumun reseti ilk oturumun adapte
+        // hedefini geçici yükseğe çeker — ABR birkaç saniyede geri ölçer,
+        // zehirlenme riskinden ucuz bir bedel.
+        control.set_target_fps(INITIAL_FPS);
+        control.set_target_bitrate(INITIAL_BITRATE);
         let injection = Arc::new(InjectionBridge::new());
         let input_callback = {
             let injection = Arc::clone(&injection);

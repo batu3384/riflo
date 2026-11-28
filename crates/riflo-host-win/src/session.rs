@@ -433,7 +433,14 @@ pub fn run_capture_loop(
         let outputs = encoder_state
             .encoder
             .encode_frame(nv12, timestamp, frame_duration)?;
-        next_encode_at = Some(encode_started + std::time::Duration::from_nanos(nanos_per_frame));
+        // deadline sabit takvimde ilerler — acquire bekleme + uyku overshoot'u her
+        // kareye eklenirse efektif hız hedefin altına kilitlenir (60fps hedefinde
+        // wire'da ~30fps ölçülmüştü); takvim çapası bu ekstrayı jitter'a indirger
+        next_encode_at = Some(crate::timing::next_frame_deadline(
+            next_encode_at,
+            encode_started,
+            nanos_per_frame,
+        ));
         {
             use std::sync::atomic::AtomicU64;
             static SENT: AtomicU64 = AtomicU64::new(0);
