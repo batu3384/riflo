@@ -8,7 +8,7 @@
 #define AppExeName "riflo.exe"
 
 [Setup]
-AppId={{7F3A9B2E-5C41-4E8D-9A6F-RIFLO0000001}
+AppId={{23C3BF5B-DD99-5D27-BCA7-0892FF44A72F}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
@@ -37,12 +37,12 @@ Name: "installservice"; Description: "Windows servisi olarak kur (oturum açılm
 
 [Run]
 ; servis kurulumu secildiyse — riflo.exe service-install zaten kurdugu mekanizma
-Filename: "{app}\{#AppExeName}"; Parameters: "service-install"; Tasks: installservice; Flags: runhidden waituntilterminated
+Filename: "{app}\{#AppExeName}"; Parameters: "service-install --quiet"; Tasks: installservice; Flags: runhidden waituntilterminated
 Filename: "{app}\{#AppExeName}"; Description: "Riflo'yu başlat"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 ; kaldirilmadan once servisi temizle
-Filename: "{app}\{#AppExeName}"; Parameters: "service-remove"; Flags: runhidden waituntilterminated; RunOnceId: "removeservice"
+Filename: "{app}\{#AppExeName}"; Parameters: "service-remove --quiet"; Flags: runhidden waituntilterminated; RunOnceId: "removeservice"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"

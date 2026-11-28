@@ -32,15 +32,40 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("service-install") => {
+            // --quiet: installer/unattended zincirlerde MessageBox acilmaz — kutu
+            // kullanici etkilesimi bekler ve `waituntilterminated` cagrilari sonsuz
+            // takilirdi. sessiz modda cikis koduyla raporlanir.
+            let quiet = args.iter().any(|a| a == "--quiet");
             match service::service_install() {
-                Ok(()) => fatal("Riflo servisi kuruldu ve başlatıldı."),
-                Err(err) => fatal(&err),
+                Ok(()) => {
+                    if !quiet {
+                        fatal("Riflo servisi kuruldu ve başlatıldı.");
+                    }
+                }
+                Err(err) => {
+                    if quiet {
+                        eprintln!("{err}");
+                        std::process::exit(1);
+                    }
+                    fatal(&err);
+                }
             }
         }
         Some("service-remove") => {
+            let quiet = args.iter().any(|a| a == "--quiet");
             match service::service_remove() {
-                Ok(()) => fatal("Riflo servisi kaldırıldı."),
-                Err(err) => fatal(&err),
+                Ok(()) => {
+                    if !quiet {
+                        fatal("Riflo servisi kaldırıldı.");
+                    }
+                }
+                Err(err) => {
+                    if quiet {
+                        eprintln!("{err}");
+                        std::process::exit(1);
+                    }
+                    fatal(&err);
+                }
             }
         }
         Some("--service-run") => {

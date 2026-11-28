@@ -62,32 +62,103 @@ fn chrono_stamp() -> String {
 
 /// `riflo.exe service-install` — admin yetkisi gerekir. Servisi SC'ye kaydeder
 /// ve başlatır. Binary yolu mevcut exe'nin tam yolu + `--service-run`.
+
 pub fn service_install() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let bin_line = format!("\"{}\" --service-run", exe.display());
     unsafe {
         let scm = OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CREATE_SERVICE)
             .map_err(|e| format!("SCM açılamadı (admin misiniz?): {e}"))?;
-        let svc = CreateServiceW(
-            scm,
-            PCWSTR(wide(SERVICE_NAME).as_ptr()),
-            PCWSTR(wide(SERVICE_DISPLAY).as_ptr()),
-            SERVICE_ALL_ACCESS,
-            SERVICE_WIN32_OWN_PROCESS,
-            SERVICE_AUTO_START,
-            windows::Win32::System::Services::SERVICE_ERROR_NORMAL,
-            PCWSTR(wide(&bin_line).as_ptr()),
-            PCWSTR::null(),
-            None,
-            PCWSTR::null(),
-            PCWSTR::null(),
-            PCWSTR::null(),
-        )
-        .map_err(|e| {
-            let _ = CloseServiceHandle(scm);
-            format!("servis oluşturulamadı: {e}")
-        })?;
-        let _ = StartServiceW(svc, None);
+        // marked-for-deletion zombie döngüsü: uninstall sonrası handle'lar
+        // kapanmadan reinstall gelirse kayıt deletion işaretli bekler — CreateService
+        // EXISTS döner ama mevcut kayıt da kullanılamaz (start edilemez). handle'lar
+        // tipik olarak birkaç yüzyıl ms'de düşer; retry ile create'i yeniden dene.
+        let mut created = None;
+        let mut last_err = None;
+        for attempt in 0..8 {
+            match CreateServiceW(
+                scm,
+                PCWSTR(wide(SERVICE_NAME).as_ptr()),
+                PCWSTR(wide(SERVICE_DISPLAY).as_ptr()),
+                SERVICE_ALL_ACCESS,
+                SERVICE_WIN32_OWN_PROCESS,
+                SERVICE_AUTO_START,
+                windows::Win32::System::Services::SERVICE_ERROR_NORMAL,
+                PCWSTR(wide(&bin_line).as_ptr()),
+                PCWSTR::null(),
+                None,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                PCWSTR::null(),
+            ) {
+                Ok(svc) => {
+                    created = Some(svc);
+                    break;
+                }
+                Err(err) => {
+                    let code = err.code();
+                    let exists = code.0 as u32 == 0x80070431 || (code.0 as u32 & 0xffff) == 1073;
+                    if !exists {
+                        let _ = CloseServiceHandle(scm);
+                        return Err(format!("servis oluşturulamadı: {err}"));
+                    }
+                    last_err = Some(err);
+                    if attempt < 7 {
+                        std::thread::sleep(std::time::Duration::from_millis(400));
+                    }
+                }
+            }
+        }
+        let svc = match created {
+            Some(svc) => svc,
+            None => {
+                let err = match last_err {
+                    Some(e) => e,
+                    None => {
+                        let _ = CloseServiceHandle(scm);
+                        return Err("servis oluşturulamadı: bilinmeyen hata".to_string());
+                    }
+                };
+                use windows::Win32::System::Services::{
+                    ChangeServiceConfigW, ENUM_SERVICE_TYPE, SERVICE_ERROR,
+                    SERVICE_NO_CHANGE, SERVICE_START_TYPE,
+                };
+                let _ = err;
+                // zombie düşmedi — son çare mevcut kaydı güncelle (nadiren buraya
+                // gelinir; düşmemiş zombie'de start zaten başarısız olur ve bunu
+                // aşağıda raporlarız)
+                let existing = OpenServiceW(scm, PCWSTR(wide(SERVICE_NAME).as_ptr()), SERVICE_ALL_ACCESS)
+                    .map_err(|e| {
+                        let _ = CloseServiceHandle(scm);
+                        format!("mevcut servis açılamadı: {e}")
+                    })?;
+                let _ = ChangeServiceConfigW(
+                    existing,
+                    ENUM_SERVICE_TYPE(SERVICE_NO_CHANGE),
+                    SERVICE_START_TYPE(SERVICE_NO_CHANGE),
+                    SERVICE_ERROR(SERVICE_NO_CHANGE),
+                    PCWSTR(wide(&bin_line).as_ptr()),
+                    PCWSTR::null(),
+                    None,
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                );
+                existing
+            }
+        };
+        // start sonucu: zaten-çalışıyor hatası değilse ve başka bir hata varsa
+        // sessizce yutma — reinstall-zombie senaryosunda servis hiç başlamaz
+        // ve kurulum "başarılı" görünürdü (installer e2e'de yakalandı)
+        if let Err(err) = StartServiceW(svc, None) {
+            let already = (err.code().0 as u32 & 0xffff) == 1056;
+            if !already {
+                let _ = CloseServiceHandle(svc);
+                let _ = CloseServiceHandle(scm);
+                return Err(format!("servis başlatılamadı: {err}"));
+            }
+        }
         let _ = CloseServiceHandle(svc);
         let _ = CloseServiceHandle(scm);
     }
