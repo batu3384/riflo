@@ -431,27 +431,9 @@ pub fn run() -> ! {
                     uilog(&format!("webui: pull {remote}"));
                     if let Some(session) = &active_session {
                         let conn = session.connection().clone();
-                        let rt2 = rt_handle.clone();
                         rt_handle.spawn(async move {
-                            let downloads = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".into()) + "\\Downloads";
-                            let name = std::path::Path::new(&remote).file_name().unwrap_or_default().to_string_lossy().to_string();
-                            let target = format!("{downloads}\\{name}");
-                            let target_for_offer = target.clone();
-                            let accept_conn = conn.clone();
-                            let accept = rt2.spawn(async move {
-                                let offer: riflo_net::OfferCallback = std::sync::Arc::new(move |incoming| {
-                                    let target = target_for_offer.clone();
-                                    tokio::spawn(async move {
-                                        incoming.accept(std::path::PathBuf::from(&target)).await;
-                                    });
-                                });
-                                let progress: riflo_net::RecvProgressCallback = std::sync::Arc::new(|_, _, _, _| {});
-                                riflo_net::file_accept_loop(accept_conn, offer, progress).await;
-                            });
-                            let result = riflo_net::request_pull(&conn, &remote).await;
-                            accept.abort();
-                            match result {
-                                Ok(()) => uilog(&format!("webui: pull ok -> {target}")),
+                            match riflo_net::request_pull(&conn, &remote).await {
+                                Ok(()) => uilog("webui: pull istek ok — offer bekleniyor"),
                                 Err(e) => uilog(&format!("webui: pull hata {e}")),
                             }
                         });
@@ -526,6 +508,22 @@ pub fn run() -> ! {
                     }));
                     active_input_tx = Some(input_tx);
                     active_peer = Some(peer);
+                    // kalici dosya alicisi — pull yaniti offer stream'i olarak gec gelir,
+                    // gecici loop yarasi kaybetmesin diye oturum boyunca yasar
+                    let conn = session.connection().clone();
+                    rt_handle.spawn(async move {
+                        let offer: riflo_net::OfferCallback = std::sync::Arc::new(move |incoming| {
+                            tokio::spawn(async move {
+                                let downloads = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\".into()) + "\\Downloads";
+                                let target = std::path::PathBuf::from(downloads).join(&incoming.name);
+                                uilog(&format!("webui: dosya geliyor {} -> {}", incoming.name, target.display()));
+                                let ok = incoming.accept(target).await;
+                                uilog(&format!("webui: dosya alma sonuc={ok}"));
+                            });
+                        });
+                        let progress: riflo_net::RecvProgressCallback = std::sync::Arc::new(|_, _, _, _| {});
+                        riflo_net::file_accept_loop(conn, offer, progress).await;
+                    });
                     active_session = Some(session);
                     let mut guard = state.lock().unwrap();
                     guard.monitor_count = count;
