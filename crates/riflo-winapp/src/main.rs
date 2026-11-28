@@ -28,9 +28,6 @@ mod l10n;
 #[cfg(windows)]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some("--webui") {
-        webui::run();
-    }
     match args.get(1).map(String::as_str) {
         Some("connect") => {
             // peer id opsiyonel: verilmezse LAN'da mDNS ile host keşfedilir
@@ -76,12 +73,19 @@ fn main() {
             }
         }
         Some("--tray") => host::run(),
+        Some("--egui") => {
+            // eski egui arayuzu — fallback olarak korunuyor
+            if !instance_guard::claim_and_focus_existing() {
+                return;
+            }
+            app::run()
+        }
         _ => {
             // tek instance — ikinci kez açılırsa mevcut pencere öne gelir
             if !instance_guard::claim_and_focus_existing() {
                 return;
             }
-            app::run()
+            webui::run()
         }
     }
 }

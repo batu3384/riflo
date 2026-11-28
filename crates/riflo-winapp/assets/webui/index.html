@@ -1512,6 +1512,10 @@ const FilesPanel = {
     entries.forEach(en => {
       const row = document.createElement('div');
       row.className = 'files-row' + (en.dir ? '' : ' file');
+      if (en.dir) {
+        row.setAttribute('role', 'button');
+        row.setAttribute('aria-label', 'klasor-' + en.name);
+      }
       const icon = en.dir
         ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></svg>'
         : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M14 3H7a2 2 0 00-2 2v14a2 2 0 002 2h10a2 2 0 002-2V8z"/><path d="M14 3v5h5"/></svg>';
