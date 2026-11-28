@@ -34,6 +34,8 @@ class MainFlutterWindow: NSWindow {
         result(nil)
       case "decodedCount":
         result(renderer.debugStats)
+      case "videoSize":
+        result(renderer.videoSize)
       default:
         result(FlutterMethodNotImplemented)
       }

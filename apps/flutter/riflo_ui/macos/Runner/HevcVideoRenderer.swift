@@ -197,6 +197,13 @@ final class HevcVideoRenderer: NSObject, FlutterTexture {
         registry.textureFrameAvailable(textureId)
     }
 
+    var videoSize: [String: Int] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let buffer = latestPixelBuffer else { return [:] }
+        return ["width": CVPixelBufferGetWidth(buffer), "height": CVPixelBufferGetHeight(buffer)]
+    }
+
     var debugStats: [String: Int] {
         lock.lock()
         defer { lock.unlock() }

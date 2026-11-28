@@ -256,10 +256,53 @@ pub async fn connect_device(peer_hex: String, sink: StreamSink<FrameDto>) -> any
     .await
     .map_err(|e| anyhow::anyhow!("session: {e}"))?;
     dbglog("connect_device: session kuruldu");
-    // session'in yasamasi icin state benzeri static'te tutulmasi gerekir
+    *session_slot().lock().expect("l") = Some(Arc::new(session));
+    Ok("session-ok".to_string())
+}
+
+fn session_slot() -> &'static StdMutex<Option<Arc<riflo_net::ClientSession>>> {
     use std::sync::OnceLock;
     static SESSION: OnceLock<StdMutex<Option<Arc<riflo_net::ClientSession>>>> = OnceLock::new();
-    SESSION.get_or_init(|| StdMutex::new(None));
-    *SESSION.get().expect("s").lock().expect("l") = Some(Arc::new(session));
-    Ok("session-ok".to_string())
+    SESSION.get_or_init(|| StdMutex::new(None))
+}
+
+/// Aktif oturuma input gonder — koordinatlar host video piksel uzayinda.
+/// action: 0=press, 1=release, 2=move (mouse button icin press/release)
+pub async fn send_mouse_input(x: i32, y: i32, kind: String) -> anyhow::Result<()> {
+    let session = session_slot().lock().expect("l").clone()
+        .ok_or_else(|| anyhow::anyhow!("aktif oturum yok"))?;
+    use riflo_protocol::{InputMessage, KeyAction, MouseButton, MouseMoveMode};
+    let messages: Vec<InputMessage> = match kind.as_str() {
+        "move" => vec![InputMessage::MouseMove { mode: MouseMoveMode::Absolute, x, y }],
+        "left_down" => vec![
+            InputMessage::MouseMove { mode: MouseMoveMode::Absolute, x, y },
+            InputMessage::MouseButton { button: MouseButton::Left, action: KeyAction::Down },
+        ],
+        "left_up" => vec![
+            InputMessage::MouseMove { mode: MouseMoveMode::Absolute, x, y },
+            InputMessage::MouseButton { button: MouseButton::Left, action: KeyAction::Up },
+        ],
+        "right_down" => vec![
+            InputMessage::MouseMove { mode: MouseMoveMode::Absolute, x, y },
+            InputMessage::MouseButton { button: MouseButton::Right, action: KeyAction::Down },
+        ],
+        "right_up" => vec![
+            InputMessage::MouseMove { mode: MouseMoveMode::Absolute, x, y },
+            InputMessage::MouseButton { button: MouseButton::Right, action: KeyAction::Up },
+        ],
+        _ => return Err(anyhow::anyhow!("bilinmeyen input kind: {kind}")),
+    };
+    for message in messages {
+        session.send_input(message).await.map_err(|e| anyhow::anyhow!("send_input: {e}"))?;
+    }
+    Ok(())
+}
+
+pub async fn send_scroll_input(dx: i32, dy: i32) -> anyhow::Result<()> {
+    let session = session_slot().lock().expect("l").clone()
+        .ok_or_else(|| anyhow::anyhow!("aktif oturum yok"))?;
+    session
+        .send_input(riflo_protocol::InputMessage::Scroll { dx: dx as i16, dy: dy as i16 })
+        .await
+        .map_err(|e| anyhow::anyhow!("send_input: {e}"))
 }

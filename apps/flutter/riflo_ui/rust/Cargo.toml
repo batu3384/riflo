@@ -13,3 +13,4 @@ anyhow = "1"
 riflo-crypto = { path = "../../../../crates/riflo-crypto" }
 riflo-core = { path = "../../../../crates/riflo-core" }
 riflo-net = { path = "../../../../crates/riflo-net" }
+riflo-protocol = { path = "../../../../crates/riflo-protocol" }

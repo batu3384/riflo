@@ -7,7 +7,7 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `dbglog`, `peer_debug_hex`, `spike_runtime`, `spike_state`
+// These functions are ignored because they are not marked as `pub`: `dbglog`, `peer_debug_hex`, `session_slot`, `spike_runtime`, `spike_state`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `SpikeState`
 
 /// Spike dilim 1: crypto katmani — sync, tokio gerektirmez.
@@ -40,6 +40,17 @@ Future<int> videoFrameCount() => RustLib.instance.api.crateApiVideoFrameCount();
 /// ileride native texture ile yapilacak; bu spike'ta akis kaniti.
 Stream<FrameDto> connectDevice({required String peerHex}) =>
     RustLib.instance.api.crateApiConnectDevice(peerHex: peerHex);
+
+/// Aktif oturuma input gonder — koordinatlar host video piksel uzayinda.
+/// action: 0=press, 1=release, 2=move (mouse button icin press/release)
+Future<void> sendMouseInput({
+  required int x,
+  required int y,
+  required String kind,
+}) => RustLib.instance.api.crateApiSendMouseInput(x: x, y: y, kind: kind);
+
+Future<void> sendScrollInput({required int dx, required int dy}) =>
+    RustLib.instance.api.crateApiSendScrollInput(dx: dx, dy: dy);
 
 /// Dart tarafina giden cihaz dto'su — frb struct olarak serilestirilir.
 class DeviceDto {

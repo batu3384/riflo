@@ -35,6 +35,9 @@ class _SpikeHomeState extends State<SpikeHome> {
   static const _videoChannel = MethodChannel('riflo/video');
   int? _videoTextureId;
   bool _videoInit = false;
+  int _videoW = 0;
+  int _videoH = 0;
+  bool _autoInputSent = false;
   final Map<String, DeviceDto> _devices = {};
   final Map<String, String> _pairResults = {};
   final Map<String, String> _connectResults = {};
@@ -131,6 +134,16 @@ class _SpikeHomeState extends State<SpikeHome> {
     }
   }
 
+  void _sendMouse(PointerEvent e, String kind) {
+    if (_videoW == 0) return;
+    // localPosition widget rect icinde — video piksel uzayina olcekle
+    const boxH = 220.0;
+    const boxW = boxH * 16 / 10;
+    final x = (e.localPosition.dx / boxW * _videoW).round();
+    final y = (e.localPosition.dy / boxH * _videoH).round();
+    sendMouseInput(x: x.clamp(0, _videoW - 1), y: y.clamp(0, _videoH - 1), kind: kind);
+  }
+
   Future<void> _connect(DeviceDto d) async {
     if (!_videoInit) {
       try {
@@ -163,8 +176,32 @@ class _SpikeHomeState extends State<SpikeHome> {
         await Future.delayed(const Duration(seconds: 1));
         final count = await videoFrameCount();
         setState(() => _frameCount = count);
-        try {
+          // input e2e kaniti — ilk connect'te programatik mouse hareketi
+          if (!_autoInputSent && count >= 30) {
+            _autoInputSent = true;
+            for (var i = 0; i < 5; i++) {
+              sendMouseInput(x: 200 + i * 30, y: 150 + i * 20, kind: 'move')
+                  .then((_) => debugPrint('spike-input: sent move $i'))
+                  .catchError((e) => debugPrint('spike-input: error $e'));
+            }
+            sendMouseInput(x: 260, y: 190, kind: 'left_down')
+                .then((_) => sendMouseInput(x: 260, y: 190, kind: 'left_up'))
+                .then((_) => debugPrint('spike-input: click sent'))
+                .catchError((e) => debugPrint('spike-input: error $e'));
+          }
+          try {
           final decoded = await _videoChannel.invokeMethod('decodedCount');
+          if (_videoW == 0) {
+            try {
+              final size = await _videoChannel.invokeMethod('videoSize');
+              if (size is Map && size['width'] != null) {
+                setState(() {
+                  _videoW = size['width'] as int;
+                  _videoH = size['height'] as int;
+                });
+              }
+            } catch (_) {}
+          }
           // headless kanit — flutter run stdout'una duser
           // ignore: avoid_print
           print('spike-video: wire=$count native=$decoded');
@@ -194,7 +231,12 @@ class _SpikeHomeState extends State<SpikeHome> {
                 height: 220,
                 child: AspectRatio(
                   aspectRatio: 16 / 10,
-                  child: Texture(textureId: _videoTextureId!),
+                  child: Listener(
+                    onPointerHover: (e) => _sendMouse(e, 'move'),
+                    onPointerDown: (e) => _sendMouse(e, e.buttons == 2 ? 'right_down' : 'left_down'),
+                    onPointerUp: (e) => _sendMouse(e, 'left_up'),
+                    child: Texture(textureId: _videoTextureId!),
+                  ),
                 ),
               ),
             Text('cihazlar: ${_devices.length}'),
