@@ -25,6 +25,7 @@ struct UiState {
     devices: HashMap<String, DeviceJson>,
     session_state: Option<serde_json::Value>,
     chat_pending: Vec<(bool, String)>,
+    last_cursor_push: u32,
     monitor_count: u8,
     files_state: Option<serde_json::Value>,
     pair_code: Option<String>,
@@ -885,6 +886,14 @@ pub fn run() -> ! {
         // state dirty ise JS'e push
         let push = {
             let mut guard = state.lock().unwrap();
+            // uzak imlec: atomik slot degistiyse push tetikle — event kanalina
+            // tasimadan son konumu tek payload alaninda gonderiyoruz; imlec
+            // durunca dirty de set edilmez, sifir maliyet
+            let cursor_packed = crate::client::CURSOR_POS.load(std::sync::atomic::Ordering::Relaxed);
+            if cursor_packed != guard.last_cursor_push {
+                guard.last_cursor_push = cursor_packed;
+                guard.dirty = true;
+            }
             if guard.dirty {
                 guard.dirty = false;
                 let devices: Vec<&DeviceJson> = guard.devices.values().collect();
@@ -900,6 +909,12 @@ pub fn run() -> ! {
                 }
                 if let Some(notice) = guard.notice.take() {
                     payload["notice"] = serde_json::Value::String(notice);
+                }
+                if cursor_packed != 0 {
+                    payload["cursor"] = serde_json::json!({
+                        "x": (cursor_packed >> 16) & 0xffff,
+                        "y": cursor_packed & 0xffff,
+                    });
                 }
                 if let Some(ss) = &guard.session_state {
                     payload["session"] = ss.clone();

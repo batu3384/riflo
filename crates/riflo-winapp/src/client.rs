@@ -317,7 +317,14 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
             video_rx,
             audio_rx,
             frame_callback: frame_cb,
-            cursor_callback: Box::new(|_| {}),
+            cursor_callback: Box::new(|msg| {
+                // uzak imlec konumu — paketlenmis atomik slota (x<<16|y); webui state
+                // push'unda okunup canvas overlay'e yansir. yuksek frekansli cursor
+                // eventlerini ui event kanalina tasimak flood yaratirdi — son konum yeterli
+                if let riflo_protocol::InputMessage::CursorPosition { x, y } = msg {
+                    CURSOR_POS.store(((x as u32) << 16) | y as u32, std::sync::atomic::Ordering::Relaxed);
+                }
+            }),
             clipboard_callback: clipboard_cb,
             audio_pcm_callback: {
                 let render_result = riflo_host_win::WasapiRender::new();
@@ -1011,5 +1018,7 @@ pub fn connect_shared(peer: PeerId, tx: std_mpsc::Sender<crate::shared::UiEvent>
 /// WebUI video yolu icin wire-bitstream tap'i: (codec_wire, keyframe, annexb_bytes).
 /// yalnizca webui modu kurar; egui'de hic set edilmez, maliyeti yoktur.
 pub static AUDIO_MUTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// uzak imlec son konumu — x<<16|y paketlenmis (wire normalize 0-65535)
+pub static CURSOR_POS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 pub static WIRE_TAP: std::sync::OnceLock<std::sync::Arc<dyn Fn(u8, bool, u64, &[u8]) + Send + Sync>> = std::sync::OnceLock::new();

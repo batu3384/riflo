@@ -837,6 +837,9 @@ body { border-radius: 10px; overflow: hidden; }
 <!-- ===== SESSION VIEW ===== -->
 <div class="session" id="session-view">
   <canvas id="video-canvas"></canvas>
+  <div id="remote-cursor" style="display:none;position:absolute;width:14px;height:14px;pointer-events:none;z-index:30;margin:-2px 0 0 -2px;">
+    <svg viewBox="0 0 16 16" width="14" height="14"><path d="M2 1 L2 12 L5 9.5 L7 14 L8.6 13.2 L6.8 8.8 L11 8.5 Z" fill="#fff" stroke="#000" stroke-width="1"/></svg>
+  </div>
   <div class="session-status" id="session-status">
     <div class="session-spinner"></div>
     <div id="session-status-text">Bağlanıyor…</div>
@@ -1099,6 +1102,22 @@ function rifloUpdate(payload) {
     if (ct) ct.classList.toggle('on', !!s.clipboard_sync);
     if (lt) lt.classList.toggle('on', !!s.lan_only);
     if (rt) rt.classList.toggle('on', !!s.remote_access);
+  }
+  if (data.cursor) {
+    // uzak imlec — normalize 0-65535'ten canvas olcegine. video object-fit
+    // contain oldugunda gercek goruntu alani hesaplanmali; simfit eksiksiz
+    // degilse bile imlec gorunurlugu parity icin yeterli (piksel-hizasi
+    // iyilestirmesi sonraki faz)
+    const cur = document.getElementById('remote-cursor');
+    const cv = document.getElementById('video-canvas');
+    if (cur && cv) {
+      const r = cv.getBoundingClientRect();
+      const vs = document.querySelector('.session');
+      const sr = vs ? vs.getBoundingClientRect() : r;
+      cur.style.display = 'block';
+      cur.style.left = (r.left - sr.left + r.width * (data.cursor.x / 65535)) + 'px';
+      cur.style.top = (r.top - sr.top + r.height * (data.cursor.y / 65535)) + 'px';
+    }
   }
   if (data.session) {
     if (data.session.state === 'paired') {
@@ -1892,6 +1911,8 @@ function closeSession() {
   window._userClosed = true;
   window._reconnectAttempt = 0;
   window._reconnectInFlight = false;
+  const rc = document.getElementById('remote-cursor');
+  if (rc) rc.style.display = 'none';
   document.getElementById('session-view').classList.remove('open');
   sendCmd({ cmd: 'disconnect' });
   InputFwd.active = false;

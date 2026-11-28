@@ -29,6 +29,8 @@ pub enum UiEvent {
     SessionFailed { peer: String, error: String },
     PairResult(Result<(), String>),
     ChatMessage { peer: String, text: String },
+    /// uzak imleç konumu — wire normalize 0-65535 (her iki eksen)
+    CursorMove { x: u16, y: u16 },
     DirListing { peer: String, path: String, entries: Vec<riflo_protocol::file_transfer::DirEntry> },
     DirError { peer: String, error: String },
 }
