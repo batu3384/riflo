@@ -299,8 +299,20 @@ func advertiseOnlyMain() {
                 try? "".write(toFile: "/tmp/riflo-host-input.log", atomically: true, encoding: .utf8)
                 let session = try host.acceptSession(
                     onKeyframeRequest: { gInstrLock.lock(); gKeyframeRequested = true; gInstrLock.unlock() },
-                    onBitrate: { _ in },
-                    onFps: { _ in },
+                    onBitrate: { bitrate in
+                        if let handle = FileHandle(forWritingAtPath: "/tmp/riflo-host-input.log") {
+                            handle.seekToEndOfFile()
+                            handle.write(Data("host-bitrate:\(bitrate)\n".utf8))
+                            try? handle.close()
+                        }
+                    },
+                    onFps: { fps in
+                        if let handle = FileHandle(forWritingAtPath: "/tmp/riflo-host-input.log") {
+                            handle.seekToEndOfFile()
+                            handle.write(Data("host-fps:\(fps)\n".utf8))
+                            try? handle.close()
+                        }
+                    },
                     onRemoteAudio: { samples in
                         // client mic capture e2e dogrulamasi: sample count + non-zero genlik
                         // loglanir — windows mic toggle testi bu dosyadan assert edilir
