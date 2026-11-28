@@ -12,6 +12,11 @@ nonisolated(unsafe) var gSendVideoErr = 0
 nonisolated(unsafe) var gSendVideoErrStreak = 0
 nonisolated(unsafe) var gClientAudioSamples = 0
 let gInstrLock = NSLock()
+// latency olcum altyapisi: son mouse x/y ilk satira bit-pattern olarak encode edilir.
+// client input gonderip videoda kendi koordinatini gordugunde elapsed = end-to-end
+// latency (clock-independent — cross-machine clock skew'unden etkilenmez)
+nonisolated(unsafe) var gLastMouseX: UInt16 = 0
+nonisolated(unsafe) var gLastMouseY: UInt16 = 0
 
 // Uçtan uca uygulama harness'i: sentetik kare → donanım encode → gerçek QUIC
 // oturumu (loopback) → wire parse → donanım decode. ScreenCaptureKit hariç
@@ -84,6 +89,27 @@ func makeMovingNV12Frame(width: Int, height: Int, frameIndex: Int) -> CVPixelBuf
         guard let base = rb.baseAddress else { return }
         for row in 0..<(height / 2) {
             memcpy(uvBase.advanced(by: row * uvStride), base, width)
+        }
+    }
+    // latency olcum encode: ilk satirin ilk 128 pikselinde mouse x(16bit)+y(16bit).
+    // her bit 4 piksel blok — beyaz(235) bit=1, siyah(16) bit=0. client getImageData
+    // ile okuyup input roundtrip latency'sini clock-independent olcer.
+    gInstrLock.lock()
+    let mx = gLastMouseX, my = gLastMouseY
+    gInstrLock.unlock()
+    if mx > 0 || my > 0 {
+        // hevc compression + bt709 donusumu ince pattern'i bozuyor — 4px blok
+        // denemesi okunamadi. 16px blok + 4 satir redundant encode: robust.
+        let bits: UInt32 = (UInt32(mx) << 16) | UInt32(my)
+        for bit in 0..<32 {
+            let set = (bits >> UInt32(31 - bit)) & 1 == 1
+            let val: UInt8 = set ? 235 : 16
+            for rowIdx in 0..<4 {
+                let row = yBase.advanced(by: rowIdx * yStride).assumingMemoryBound(to: UInt8.self)
+                for px in 0..<16 {
+                    row[bit * 16 + px] = val
+                }
+            }
         }
     }
     // eski loop kalintisi — asagidaki blok artik noop; closure govdesi dengelensin
@@ -336,6 +362,12 @@ func advertiseOnlyMain() {
                             handle.seekToEndOfFile()
                             handle.write(Data(line.utf8))
                             try? handle.close()
+                        }
+                        if case .mouseMoveAbsolute(let x, let y) = event {
+                            gInstrLock.lock()
+                            gLastMouseX = UInt16(clamping: x)
+                            gLastMouseY = UInt16(clamping: y)
+                            gInstrLock.unlock()
                         }
                     },
                     onClipboard: { text in

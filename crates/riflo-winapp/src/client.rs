@@ -289,7 +289,7 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
             // decode dedicated thread'de — burada yalnızca kanala yazılır;
             // kanal doluysa düşür (gerçek zamanlı akışta backlog biriktirme)
             if let Some(tap) = WIRE_TAP.get() {
-                tap(wire, meta.keyframe, bytes);
+                tap(wire, meta.keyframe, meta.capture_ts_ns, bytes);
             }
             let _ = wire_tx.try_send((wire, meta.keyframe, meta.capture_ts_ns as i64 / 100, bytes.to_vec()));
         })
@@ -948,4 +948,4 @@ pub fn connect_shared(peer: PeerId, tx: std_mpsc::Sender<crate::shared::UiEvent>
 /// yalnizca webui modu kurar; egui'de hic set edilmez, maliyeti yoktur.
 pub static AUDIO_MUTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-pub static WIRE_TAP: std::sync::OnceLock<std::sync::Arc<dyn Fn(u8, bool, &[u8]) + Send + Sync>> = std::sync::OnceLock::new();
+pub static WIRE_TAP: std::sync::OnceLock<std::sync::Arc<dyn Fn(u8, bool, u64, &[u8]) + Send + Sync>> = std::sync::OnceLock::new();

@@ -152,7 +152,7 @@ struct WireSlot {
     seq: u64,
     codec: u8,
     keyframe: bool,
-    data: Vec<u8>,
+    pts_ns: u64, data: Vec<u8>,
 }
 
 /// son N karelik halka tampon — tek slot polling'de kare kaybina yol aciyordu;
@@ -187,7 +187,7 @@ pub fn run() -> ! {
     let _ = WIRE_STORE.set(Arc::clone(&wire_store));
     {
         let wire_store = Arc::clone(&wire_store);
-        let _ = crate::client::WIRE_TAP.set(Arc::new(move |codec: u8, keyframe: bool, bytes: &[u8]| {
+        let _ = crate::client::WIRE_TAP.set(Arc::new(move |codec: u8, keyframe: bool, pts_ns: u64, bytes: &[u8]| {
             // wire'in length-prefixed hali saklanir — webcodecs spec: description'li
             // (hvcc) hevc decode'da chunk data length-prefixed OLMALI (iso14496-15
             // canonical); annexb yalnizca descriptionsuz fallback'te kullanilir.
@@ -211,7 +211,7 @@ pub fn run() -> ! {
                 ring.next_seq += 1;
                 let seq = ring.next_seq;
                 let len = wire_lp.len();
-                ring.frames.push_back(WireSlot { seq, codec, keyframe, data: wire_lp });
+                ring.frames.push_back(WireSlot { seq, codec, keyframe, pts_ns, data: wire_lp });
                 while ring.frames.len() > WIRE_RING_CAP {
                     ring.frames.pop_front();
                 }
@@ -371,6 +371,7 @@ pub fn run() -> ! {
                         buf.push(f.codec);
                         buf.push(u8::from(f.keyframe));
                         buf.extend_from_slice(&f.seq.to_le_bytes());
+                        buf.extend_from_slice(&f.pts_ns.to_le_bytes());
                         buf.extend_from_slice(&(f.data.len() as u32).to_le_bytes());
                         buf.extend_from_slice(&f.data);
                     }
