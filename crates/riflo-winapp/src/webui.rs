@@ -142,7 +142,17 @@ struct WireSlot {
     keyframe: bool,
     data: Vec<u8>,
 }
-static WIRE_STORE: std::sync::OnceLock<Arc<Mutex<WireSlot>>> = std::sync::OnceLock::new();
+
+/// son N karelik halka tampon — tek slot polling'de kare kaybina yol aciyordu;
+/// delta zinciri kopunca decoder keyframe'e kadar kilitleniyordu
+#[derive(Default)]
+struct WireRing {
+    frames: std::collections::VecDeque<WireSlot>,
+    next_seq: u64,
+}
+const WIRE_RING_CAP: usize = 48;
+
+static WIRE_STORE: std::sync::OnceLock<Arc<Mutex<WireRing>>> = std::sync::OnceLock::new();
 
 pub fn run() -> ! {
     use tao::event_loop::{ControlFlow, EventLoopBuilder};
@@ -159,7 +169,7 @@ pub fn run() -> ! {
 
     // wire video deposu + tap — client frame_cb'si wire bitstream'i buraya yazar;
     // custom protocol handler JS fetch'ine annexb kareyi binary olarak verir
-    let wire_store = Arc::new(Mutex::new(WireSlot::default()));
+    let wire_store = Arc::new(Mutex::new(WireRing::default()));
     let _ = WIRE_STORE.set(Arc::clone(&wire_store));
     {
         let wire_store = Arc::clone(&wire_store);
@@ -168,13 +178,16 @@ pub fn run() -> ! {
             if annexb.is_empty() {
                 return;
             }
-            if let Ok(mut slot) = wire_store.lock() {
-                slot.seq += 1;
-                slot.codec = codec;
-                slot.keyframe = keyframe;
-                slot.data = annexb;
-                if slot.seq == 1 {
-                    uilog(&format!("wiretap: ilk kare codec={} len={}", codec, slot.data.len()));
+            if let Ok(mut ring) = wire_store.lock() {
+                ring.next_seq += 1;
+                let seq = ring.next_seq;
+                let len = annexb.len();
+                ring.frames.push_back(WireSlot { seq, codec, keyframe, data: annexb });
+                while ring.frames.len() > WIRE_RING_CAP {
+                    ring.frames.pop_front();
+                }
+                if seq == 1 {
+                    uilog(&format!("wiretap: ilk kare codec={} len={}", codec, len));
                 }
             }
         }));
@@ -306,20 +319,19 @@ pub fn run() -> ! {
                     .and_then(|q| q.strip_prefix("since="))
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(0);
-                let (seq, payload) = {
-                    let slot = wire_store_proto.lock().unwrap();
-                    if slot.seq == since || slot.data.is_empty() {
-                        (slot.seq, Vec::new())
-                    } else {
-                        let mut buf = Vec::with_capacity(slot.data.len() + 10);
-                        buf.push(slot.codec);
-                        buf.push(u8::from(slot.keyframe));
-                        buf.extend_from_slice(&slot.seq.to_le_bytes());
-                        buf.extend_from_slice(&slot.data);
-                        (slot.seq, buf)
+                let payload = {
+                    let ring = wire_store_proto.lock().unwrap();
+                    let mut buf = Vec::new();
+                    // since'tan sonraki tum kareler — ust uste: [codec][key][seq][len][data]
+                    for f in ring.frames.iter().filter(|f| f.seq > since) {
+                        buf.push(f.codec);
+                        buf.push(u8::from(f.keyframe));
+                        buf.extend_from_slice(&f.seq.to_le_bytes());
+                        buf.extend_from_slice(&(f.data.len() as u32).to_le_bytes());
+                        buf.extend_from_slice(&f.data);
                     }
+                    buf
                 };
-                let _ = seq;
                 if payload.is_empty() {
                     return wry::http::Response::builder()
                         .status(204)

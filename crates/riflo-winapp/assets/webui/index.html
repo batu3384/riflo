@@ -1348,6 +1348,8 @@ const VideoPlayer = {
     }
     this.decoder = null;
     this.codec = 0;
+    this._keySeen = false;
+    this.lastSeq = 0;
   },
 
   configure(codec) {
