@@ -139,6 +139,7 @@ public struct TrustedPeer: Sendable, Identifiable {
 
 public final class RifloHostHandle: @unchecked Sendable {
     var handle: OpaquePointer?
+    private var approvalHandlerOpaque: UnsafeMutableRawPointer?
 
     /// Ağ değişiminde çağrılmalı — iroh connection migration'ı tetikler.
     public func notifyNetworkChange() {
@@ -244,6 +245,24 @@ public final class RifloHostHandle: @unchecked Sendable {
             let box = Unmanaged<ApprovalHandlerBox>.fromOpaque(userData).takeUnretainedValue()
             box.handler(String(cString: peerHex), requestId)
         }, box)
+        // FFI kaydı yenisiyle değiştirildi; eski context artık dengeli serbest kalır.
+        releaseApprovalHandler(except: box)
+        approvalHandlerOpaque = box
+    }
+
+    private func releaseApprovalHandler(except current: UnsafeMutableRawPointer? = nil) {
+        guard let opaque = approvalHandlerOpaque, opaque != current else { return }
+        approvalHandlerOpaque = nil
+        Unmanaged<ApprovalHandlerBox>.fromOpaque(opaque).release()
+    }
+
+    /// Endpoint+mDNS'i hemen kapatır ve bloklu accept'i hata ile uyandırır.
+    /// FFI shutdown döndüğünde approval task'leri join edilmiştir; context burada dengeli salınır.
+    public func shutdown() {
+        guard let handle else { return }
+        _ = riflo_host_shutdown(handle)
+        _ = riflo_host_set_approval_callback(handle, nil, nil)
+        releaseApprovalHandler()
     }
 
     public func resolveApproval(_ requestId: UInt32, approved: Bool) {
@@ -367,6 +386,7 @@ public final class RifloHostHandle: @unchecked Sendable {
 
     deinit {
         if let handle { riflo_host_destroy(handle) }
+        releaseApprovalHandler()
     }
 }
 

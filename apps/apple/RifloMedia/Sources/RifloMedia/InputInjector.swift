@@ -5,6 +5,7 @@ import Foundation
 
 public enum InputInjectionError: Error {
     case accessibilityPermissionMissing
+    case postEventPermissionMissing
     case eventCreationFailed
 }
 
@@ -38,10 +39,19 @@ public final class InputInjector: @unchecked Sendable {
     private var lastClickButton: UInt8 = 255
     private var lastClickPoint: CGPoint = .zero
     private var clickCount: Int64 = 1
+    /// Son enjekte edilen imleç noktası. CGEvent.post asenkron: WindowServer henüz
+    /// işlemeden yapılan read-back eski konumu döndürür — tık imlecin önceki yerine
+    /// düşüyordu. Enjeksiyon zincirinde kendi yazdığımız nokta tek güvenilir kaynak.
+    private var lastInjectedPoint: CGPoint?
     /// Yakalanan ekranın global (top-left orijinli) sınırları — mutlak koordinatlar ve
     /// göreli hareketin sınırlanması buna göre yapılır; varsayılan ana ekran.
     private var displayBounds: CGRect = CGDisplayBounds(CGMainDisplayID())
     private var spanPlacements: [SpanPlacement] = []
+    /// TCC sorgusunu 120 Hz fare akışında her event'e yapmamak için kısa önbellek;
+    /// izin sonradan verilirse en çok ~1 sn içinde enjeksiyon kendiliğinden döner.
+    private var permissionCheckedAt = Date.distantPast
+    private var cachedAccessibilityGranted = false
+    private var cachedPostEventGranted = false
 
     public func setTargetDisplay(_ displayId: CGDirectDisplayID) {
         stateLock.lock()
@@ -66,10 +76,35 @@ public final class InputInjector: @unchecked Sendable {
         }
     }
 
+    /// CGEvent.post hata döndürmez; teslim edilememenin tek ölçülebilir önkoşulu
+    /// Accessibility + PostEvent TCC durumudur. İzin yoksa çağıran ilk hatada
+    /// kullanıcıya/log'a bir kez yüzeyler — event'ler sessizce yutulmaz.
+    private func requireInjectionPermission() throws {
+        stateLock.lock()
+        let checkedAt = permissionCheckedAt
+        let cachedAccessibility = cachedAccessibilityGranted
+        let cachedPostEvent = cachedPostEventGranted
+        stateLock.unlock()
+        let fresh: (accessibility: Bool, postEvent: Bool)
+        if Date().timeIntervalSince(checkedAt) < 1.0 {
+            fresh = (cachedAccessibility, cachedPostEvent)
+        } else {
+            fresh = (AXIsProcessTrusted(), CGPreflightPostEventAccess())
+            stateLock.lock()
+            permissionCheckedAt = Date()
+            cachedAccessibilityGranted = fresh.accessibility
+            cachedPostEventGranted = fresh.postEvent
+            stateLock.unlock()
+        }
+        if !fresh.accessibility { throw InputInjectionError.accessibilityPermissionMissing }
+        if !fresh.postEvent { throw InputInjectionError.postEventPermissionMissing }
+    }
+
     /// riflo_protocol::UNICODE_KEY_FLAG — kod noktası taşıyan metin tuşu.
     public static let unicodeKeyFlag: UInt32 = 0x8000_0000
 
     public func injectKey(hidUsage: UInt32, down: Bool) throws {
+        try requireInjectionPermission()
         if hidUsage & Self.unicodeKeyFlag != 0 {
             // karakter, bu Mac'in klavye düzeninden bağımsız basılır (ı ş ğ @ { } …)
             guard down, let scalar = Unicode.Scalar(hidUsage & ~Self.unicodeKeyFlag) else { return }
@@ -101,10 +136,19 @@ public final class InputInjector: @unchecked Sendable {
         CGEvent(source: nil)?.location ?? .zero
     }
 
+    /// Enjeksiyonla bilinen son imleç noktası; hiç hareket gelmediyse read-back'e düşer.
+    private func currentPoint() -> CGPoint {
+        stateLock.lock()
+        let injected = lastInjectedPoint
+        stateLock.unlock()
+        return injected ?? Self.currentLocation()
+    }
+
     private func postMove(to point: CGPoint) throws {
         stateLock.lock()
         let button = pressedButton
         let flags = modifierFlags
+        lastInjectedPoint = point
         stateLock.unlock()
         let (type, cgButton): (CGEventType, CGMouseButton) = switch button {
         case 0: (.leftMouseDragged, .left)
@@ -121,6 +165,7 @@ public final class InputInjector: @unchecked Sendable {
 
     /// x/y 0…65535 — yakalanan ekranın tamamına normalize.
     public func injectMouseMoveAbsolute(x: Int32, y: Int32) throws {
+        try requireInjectionPermission()
         stateLock.lock()
         let bounds = displayBounds
         let span = spanPlacements
@@ -132,12 +177,15 @@ public final class InputInjector: @unchecked Sendable {
     }
 
     public func injectMouseMoveRelative(dx: Int32, dy: Int32) throws {
+        try requireInjectionPermission()
         stateLock.lock()
         let bounds = displayBounds
         stateLock.unlock()
         // `.zero` konumla post edilen event imleci sol üst köşeye ışınlıyordu:
-        // yeni konum mevcut konum + delta olarak hesaplanır ve ekranda tutulur
-        let current = Self.currentLocation()
+        // yeni konum mevcut konum + delta olarak hesaplanır ve ekranda tutulur.
+        // read-back yerine son enjekte nokta kullanılır — art arda hareketlerde
+        // WindowServer gecikmesi delta'ların birbirini ezmesine yol açıyordu
+        let current = currentPoint()
         let point = CGPoint(x: min(max(current.x + CGFloat(dx), bounds.minX), bounds.maxX - 1),
                             y: min(max(current.y + CGFloat(dy), bounds.minY), bounds.maxY - 1))
         try postMove(to: point)
@@ -145,7 +193,10 @@ public final class InputInjector: @unchecked Sendable {
 
     /// button: 0 sol, 1 sağ, 2 orta (protokol sözleşmesi, Windows host ile aynı).
     public func injectMouseButton(button: UInt8, down: Bool) throws {
-        let point = Self.currentLocation()
+        try requireInjectionPermission()
+        // click hemen önceki move'un hedefine düşmeli — read-back asenkron post
+        // yüzünden eski konumu döndürdüğü için tık imlecin gerisine gidiyordu
+        let point = currentPoint()
         let (cgButton, downType, upType): (CGMouseButton, CGEventType, CGEventType) = switch button {
         case 1: (.right, .rightMouseDown, .rightMouseUp)
         case 2: (.center, .otherMouseDown, .otherMouseUp)
@@ -195,6 +246,7 @@ public final class InputInjector: @unchecked Sendable {
     }
 
     public func injectScroll(dx: Int16, dy: Int16) throws {
+        try requireInjectionPermission()
         // protokol birimi: satırın 1/10'u (≈1 pt) — piksel kaydırması trackpad gibi akıcı
         guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: Int32(dy), wheel2: Int32(dx), wheel3: 0) else {
             throw InputInjectionError.eventCreationFailed

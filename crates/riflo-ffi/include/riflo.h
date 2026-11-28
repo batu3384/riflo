@@ -96,6 +96,10 @@ int32_t riflo_host_create(RifloHost** out_host);
 int32_t riflo_client_create(RifloClient** out_client);
 void riflo_host_destroy(RifloHost* host);
 void riflo_client_destroy(RifloClient* client);
+/* Host endpoint + mDNS ilanını kapatır ve bloklu riflo_host_accept'i hata ile uyandırır.
+ * Idempotent. destroy da aynı kapatmayı yapar; önce açıkça shutdown çağırmak
+ * accept thread'inin düzenli çıkmasını sağlar. */
+int32_t riflo_host_shutdown(RifloHost* host);
 
 int32_t riflo_host_peer_id(RifloHost* host, char* out_buffer, uintptr_t buffer_len);
 int32_t riflo_client_peer_id(RifloClient* client, char* out_buffer, uintptr_t buffer_len);

@@ -12,11 +12,24 @@ public final class DecodeEngine: @unchecked Sendable {
 
     private var session: VTDecompressionSession?
     private var formatDescription: CMFormatDescription?
+    /// Son uygulanan parametre setleri — her keyframe'de (2 sn'de bir) aynı setler
+    /// yeniden gelir; değişmediyse session teardown + yeniden yaratım israfı yapılmaz.
+    private var appliedParameterSets: CodecParameterSets?
     private let lock = NSLock()
 
     public init() {}
 
+    deinit {
+        // decompressionOutputRefCon unretained self: invalidate dönmeden callback
+        // gelmez; session burada yıkılmazsa motor serbest kaldıktan sonra çağrı riski
+        stop()
+    }
+
     public func updateParameterSets(_ sets: CodecParameterSets) throws {
+        lock.lock()
+        let unchanged = appliedParameterSets == sets && session != nil
+        lock.unlock()
+        guard !unchanged else { return }
         let description = try Self.makeFormatDescription(sets: sets)
         let outputAttributes: [CFString: Any] = [
             kCVPixelBufferPixelFormatTypeKey: Self.outputPixelFormat(sets),
@@ -45,6 +58,7 @@ public final class DecodeEngine: @unchecked Sendable {
         }
         self.session = createdSession
         self.formatDescription = description
+        appliedParameterSets = sets
         lock.unlock()
     }
 
@@ -125,6 +139,7 @@ public final class DecodeEngine: @unchecked Sendable {
         }
         session = nil
         formatDescription = nil
+        appliedParameterSets = nil
         lock.unlock()
     }
 

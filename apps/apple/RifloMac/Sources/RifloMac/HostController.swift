@@ -3,10 +3,13 @@ import CoreMedia
 import CoreVideo
 import CRiflo
 import Foundation
+import OSLog
 import RifloCore
 import RifloMedia
 import RifloKit
 import ScreenCaptureKit
+
+private let hostLogger = Logger(subsystem: "ai.riflo", category: "host")
 
 final class HostController: NSObject, @unchecked Sendable {
     private(set) var peerId = ""
@@ -38,7 +41,13 @@ final class HostController: NSObject, @unchecked Sendable {
     private var cursorTracker: CursorTracker?
     private let injector = InputInjector()
     private let remoteSpeaker = AudioPlaybackEngine()
-    private var acceptThread: Thread?
+    /// Oturum kurulumu (control/input/clipboard stream sırası) peer hızına bağlıdır;
+    /// tek thread'de yavaş trusted peer sonrakileri kilitlerdi. FFI receiver kilidi
+    /// adayı aldıktan sonra bırakıldığı için küçük worker havuzu güvenli ve paraleldir.
+    private var acceptThreads: [Thread] = []
+    /// FFI tarafında stream kurulumu paraleldir; HostController'ın paylaşılan pipeline
+    /// state'i ise bu serial kuyrukta teklemlenir — çift capture/encoder yarışı olmaz.
+    private let sessionSetupQueue = DispatchQueue(label: "riflo-host-session-setup")
     /// P4-22 çoklu oturum: tek capture+encoder pipeline'ı tüm oturumlara yayın yapar.
     /// İlk oturum pipeline'ı kurar (caps'i belirler), sonrakiler aynı akışı paylaşır —
     /// yeni katılan için keyframe zorlanır. Son oturum kapanınca pipeline yıkılır.
@@ -48,6 +57,9 @@ final class HostController: NSObject, @unchecked Sendable {
     private var sharpMode = false
     private var sharpDirty = false
     private var clipboardSync: ClipboardSync?
+    private var inputFailureReported = false
+    private var screenPermissionRecoveryTask: Task<Void, Never>?
+    private var waitingForScreenPermission = false
     private var running = false
     private let lock = NSLock()
     private weak var service: HostService?
@@ -67,13 +79,15 @@ final class HostController: NSObject, @unchecked Sendable {
         try handle.advertise(deviceName: deviceName)
 
         running = true
-        let thread = Thread { [weak self] in
-            self?.acceptLoop()
+        acceptThreads = (0..<4).map { index in
+            let thread = Thread { [weak self] in
+                self?.acceptLoop()
+            }
+            thread.name = "riflo-host-accept-\(index)"
+            thread.qualityOfService = .userInitiated
+            thread.start()
+            return thread
         }
-        thread.name = "riflo-host-accept"
-        thread.qualityOfService = .userInitiated
-        acceptThread = thread
-        thread.start()
         watchScreenLock()
     }
 
@@ -221,12 +235,13 @@ final class HostController: NSObject, @unchecked Sendable {
                         self?.clipboardSync?.applyRemote(content)
                     }
                 )
+                sessionSetupQueue.sync {
                 // kullanıcı erişimi accept blokluyken kapattıysa bu oturum kurulup
                 // karşıya tam kontrol verirdi — pipeline hiç başlamadan kapat ve çık.
                 // kontrol+append tek critical section: stop() her iki yolda da oturumu
                 // yakalar (ya burada kapatılır ya stop'un liste süpürmesine yetişir).
-                // (bloktaki accept ancak yeni bir bağlantıyla döner; endpoint'in accept
-                //  katmanını durduran FFI primitive'i yok — kalıcı çözüm orada gerekli)
+                // shutdown primitive'i bloku uyandırır; bu guard yalnızca kapanışla
+                // yarışan ilk bağlantıyı yakalar
                 lock.lock()
                 let stillRunning = running
                 if stillRunning {
@@ -328,6 +343,7 @@ final class HostController: NSObject, @unchecked Sendable {
                     encoder?.requestKeyframe()
                 }
                 applyPrivacyShield()
+                }
             } catch {
                 lock.lock()
                 let errorRunning = running
@@ -345,7 +361,13 @@ final class HostController: NSObject, @unchecked Sendable {
             defer { self.pipelineStarting = false }
             do {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-                guard !content.displays.isEmpty else { return }
+                guard !content.displays.isEmpty else {
+                    await MainActor.run { [weak self] in
+                        self?.service?.reportError(L10n.s("Ekran yakalanamadı. Sistem Ayarları › Gizlilik › Ekran Kaydı iznini kontrol edin."))
+                    }
+                    self.startScreenPermissionRecovery()
+                    return
+                }
                 self.availableDisplays = content.displays
                 self.activeDisplayIndex = 0
                 // reconnect restore: client pipeline kurulmadan monitör seçimini gönderdiyse
@@ -373,6 +395,7 @@ final class HostController: NSObject, @unchecked Sendable {
                     self.sharpDirty = false
                     self.scheduleReplace(notice: nil)
                 }
+                self.screenCaptureDidStart()
                 // oturum varsa monitör listesini gönder
                 for session in self.currentSessions() where content.displays.count > 0 {
                     let list = self.monitorInfoList(content.displays)
@@ -392,7 +415,53 @@ final class HostController: NSObject, @unchecked Sendable {
                 await MainActor.run { [weak self] in
                     self?.service?.reportError(L10n.s("Ekran yakalanamadı. Sistem Ayarları › Gizlilik › Ekran Kaydı iznini kontrol edin."))
                 }
+                if !CGPreflightScreenCaptureAccess() {
+                    self.startScreenPermissionRecovery()
+                }
             }
+        }
+    }
+
+    private func isRunning() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return running
+    }
+
+    /// Ekran Kaydı izni oturum açıldıktan sonra verilirse capture hiç kurulmuyordu.
+    /// Bildirim API'si yok; yalnızca capture'sız aktif oturum varken üstel backoff'lu
+    /// ucuz poll yapılır. İzin gelir gelmez pipeline yeniden kurulur, oturum sürer.
+    private func startScreenPermissionRecovery() {
+        guard screenPermissionRecoveryTask == nil else { return }
+        waitingForScreenPermission = true
+        screenPermissionRecoveryTask = Task { [weak self] in
+            var delay: Duration = .seconds(2)
+            while !Task.isCancelled {
+                try? await Task.sleep(for: delay)
+                guard let self, !Task.isCancelled else { return }
+                guard self.isRunning(), !self.currentSessions().isEmpty else { return }
+                if self.capture != nil { return }
+                if self.pipelineStarting { continue }
+                if CGPreflightScreenCaptureAccess() {
+                    self.sessionSetupQueue.sync { self.startMediaPipeline() }
+                }
+                delay = min(delay * 2, .seconds(10))
+            }
+        }
+    }
+
+    private func stopScreenPermissionRecovery() {
+        screenPermissionRecoveryTask?.cancel()
+        screenPermissionRecoveryTask = nil
+        waitingForScreenPermission = false
+    }
+
+    private func screenCaptureDidStart() {
+        let wasWaiting = waitingForScreenPermission
+        stopScreenPermissionRecovery()
+        guard wasWaiting else { return }
+        Task { @MainActor [weak self] in
+            self?.service?.clearError()
         }
     }
 
@@ -453,7 +522,10 @@ final class HostController: NSObject, @unchecked Sendable {
                             self.encoder?.stop()
                             self.encoder = nil
                         }
+                        self.stopScreenPermissionRecovery()
                         self.injector.releaseAll()
+                        self.remoteSpeaker.stop()
+                        self.pcmConverter = nil
                         self.cursorTracker?.stop()
                         self.cursorTracker = nil
                         self.clipboardSync?.stop()
@@ -909,7 +981,34 @@ final class HostController: NSObject, @unchecked Sendable {
             case .cursorPosition, .cursorShape:
                 break
             }
-        } catch {}
+        } catch {
+            reportInputInjectionFailure(error)
+        }
+    }
+
+    /// Uzak input yüksek frekanslıdır: izin yoksa her fare paketinde log/UI spam'i
+    /// yerine host ömründe bir kez görünür hata bırakılır. İzin verilince enjeksiyon
+    /// kendiliğinden çalışmaya başlar; kullanıcının ayrıca reconnect etmesi gerekmez.
+    private func reportInputInjectionFailure(_ error: Error) {
+        lock.lock()
+        guard !inputFailureReported else {
+            lock.unlock()
+            return
+        }
+        inputFailureReported = true
+        lock.unlock()
+        let message = switch error {
+        case InputInjectionError.accessibilityPermissionMissing:
+            L10n.s("Uzak kontrol çalışmıyor. Sistem Ayarları › Gizlilik › Erişilebilirlik iznini verin.")
+        case InputInjectionError.postEventPermissionMissing:
+            L10n.s("Uzak kontrol çalışmıyor. macOS olay gönderme iznini verin.")
+        default:
+            L10n.s("Uzak kontrol olayı sisteme uygulanamadı.")
+        }
+        hostLogger.error("input injection failed once: \(String(describing: error), privacy: .public)")
+        Task { @MainActor [weak self] in
+            self?.service?.reportError(message)
+        }
     }
 
     private func screenSize() -> CGSize {
@@ -923,6 +1022,7 @@ final class HostController: NSObject, @unchecked Sendable {
         lock.unlock()
         frameWatch?.cancel()
         frameWatch = nil
+        stopScreenPermissionRecovery()
         let center = DistributedNotificationCenter.default()
         lockObservers.forEach { center.removeObserver($0) }
         lockObservers = []
@@ -948,7 +1048,15 @@ final class HostController: NSObject, @unchecked Sendable {
         }
         encoder?.stop()
         encoder = nil
+        remoteSpeaker.stop()
+        pcmConverter = nil
+        // shutdown endpoint+mDNS'i hemen kapatır ve bloklu accept'i uyandırır;
+        // accept thread'i handle'ı strong tuttuğu için destroy ancak çıkış sonrası güvenle olur
+        if let hostHandle = handle {
+            hostHandle.shutdown()
+        }
         handle = nil
+        acceptThreads = []
     }
 }
 

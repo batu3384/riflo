@@ -25,6 +25,10 @@ let package = Package(
         .executableTarget(
             name: "RifloE2EHarness",
             dependencies: [.product(name: "RifloCore", package: "RifloCore"), "RifloMedia"]
+        ),
+        .testTarget(
+            name: "RifloMacTests",
+            dependencies: [.product(name: "RifloCore", package: "RifloCore")]
         )
     ]
 )

@@ -284,6 +284,10 @@ final class HostService {
         error = message
     }
 
+    func clearError() {
+        error = nil
+    }
+
     func sessionEnded() {
         refreshActive()
     }

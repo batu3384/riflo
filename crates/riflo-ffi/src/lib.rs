@@ -1,7 +1,7 @@
 use std::ffi::{CStr, c_char};
 use std::net::{IpAddr, SocketAddr};
 use std::ptr;
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 
 use riflo_core::ReassemblerConfig;
 use riflo_crypto::{DeviceIdentity, TrustedPeers};
@@ -11,7 +11,7 @@ use riflo_net::{
 };
 use riflo_protocol::InputMessage;
 use tokio::runtime::Runtime;
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc, watch};
 
 // 60fps burst'lerde ~600-1800 fragment/sn — 256 kapasite ~0.25sn tampon, consumer
 // jitter'inda try_send drop'lari fragment (ve dolayisiyla tum frame) kaybi uretiyordu
@@ -121,6 +121,76 @@ pub struct RifloHost {
     active: ActiveConnections,
     device_name: Arc<RwLock<String>>,
     approval: SharedApproval,
+    shutdown_tx: watch::Sender<bool>,
+    accept_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    setup_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    lifecycle: HostLifecycle,
+}
+
+/// `riflo_host_accept` çağrıları ham handle üzerinden host'a erişir; shutdown
+/// bu sayacı bekleyip accept'i uyandırmadan destroy güvenli hale gelmez.
+struct HostLifecycle {
+    state: Mutex<HostLifecycleState>,
+    accepts_drained: Condvar,
+}
+
+struct HostLifecycleState {
+    shutdown: bool,
+    active_accepts: usize,
+}
+
+impl HostLifecycle {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(HostLifecycleState {
+                shutdown: false,
+                active_accepts: 0,
+            }),
+            accepts_drained: Condvar::new(),
+        }
+    }
+
+    fn enter_accept(&self) -> Option<HostAcceptGuard<'_>> {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        if state.shutdown {
+            return None;
+        }
+        state.active_accepts += 1;
+        Some(HostAcceptGuard { lifecycle: self })
+    }
+
+    fn begin_shutdown(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        state.shutdown = true;
+    }
+
+    fn wait_accepts_drained(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        while state.active_accepts > 0 {
+            state = self
+                .accepts_drained
+                .wait(state)
+                .unwrap_or_else(|err| err.into_inner());
+        }
+    }
+}
+
+struct HostAcceptGuard<'a> {
+    lifecycle: &'a HostLifecycle,
+}
+
+impl Drop for HostAcceptGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .lifecycle
+            .state
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        state.active_accepts = state.active_accepts.saturating_sub(1);
+        if state.active_accepts == 0 {
+            self.lifecycle.accepts_drained.notify_all();
+        }
+    }
 }
 
 pub struct RifloClient {
@@ -164,6 +234,101 @@ pub struct RifloSession {
     monitor_list_slot: MonitorListSlot,
     cursor_bitmap_slot: CursorBitmapSlot,
     remote_audio_slot: RemoteAudioSlot,
+    callback_gate: Arc<CallbackGate>,
+}
+
+/// FFI user_data yalnızca callback'in gerçekten çalıştığı sırada geçerlidir.
+/// close gate'i kapatıp aktif callback'leri bekler; kapanıştan sonra başlayan
+/// callback user_data'ya hiç dokunmaz. Böylece Swift tarafı context retain'ini
+/// close dönüşünde dengeli salabilir.
+struct CallbackGate {
+    state: Mutex<CallbackGateState>,
+    drained: Condvar,
+}
+
+struct CallbackGateState {
+    closing: bool,
+    active: std::collections::HashMap<std::thread::ThreadId, usize>,
+}
+
+impl CallbackGate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(CallbackGateState {
+                closing: false,
+                active: std::collections::HashMap::new(),
+            }),
+            drained: Condvar::new(),
+        })
+    }
+
+    fn enter(self: &Arc<Self>) -> Option<CallbackGateGuard> {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        if state.closing {
+            return None;
+        }
+        *state.active.entry(std::thread::current().id()).or_insert(0) += 1;
+        Some(CallbackGateGuard {
+            gate: Arc::clone(self),
+        })
+    }
+
+    fn close_and_wait(&self) {
+        let caller = std::thread::current().id();
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        state.closing = true;
+        loop {
+            // close'un callback içinden çağrılması API sözleşmesi dışı; yine de
+            // kendi thread'imizi beklemeyip deadlock üretmiyoruz. Normal yolda
+            // callback'ler runtime worker'larında olduğundan hepsi bitmeden dönülmez.
+            let active_others: usize = state
+                .active
+                .iter()
+                .filter(|(thread, _)| **thread != caller)
+                .map(|(_, count)| *count)
+                .sum();
+            if active_others == 0 {
+                return;
+            }
+            state = self
+                .drained
+                .wait(state)
+                .unwrap_or_else(|err| err.into_inner());
+        }
+    }
+}
+
+struct CallbackGateGuard {
+    gate: Arc<CallbackGate>,
+}
+
+impl Drop for CallbackGateGuard {
+    fn drop(&mut self) {
+        let thread = std::thread::current().id();
+        let mut state = self
+            .gate
+            .state
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        if let Some(count) = state.active.get_mut(&thread) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                state.active.remove(&thread);
+            }
+        }
+        if state.active.is_empty() {
+            self.gate.drained.notify_all();
+        }
+    }
+}
+
+fn invoke_ffi<F>(gate: &Arc<CallbackGate>, invoke: F)
+where
+    F: FnOnce(),
+{
+    if let Some(_active) = gate.enter() {
+        invoke();
+    }
 }
 
 type FileOfferCallbackFfi = extern "C" fn(*mut core::ffi::c_void, u32, *const c_char, u64);
@@ -173,6 +338,7 @@ type DirEntryCallbackFfi = extern "C" fn(*mut core::ffi::c_void, *const c_char, 
 
 fn setup_file_receiver(
     connection: &riflo_net::RifloConnection,
+    gate: Arc<CallbackGate>,
 ) -> (OfferMap, FileOfferSlot, RecvProgressSlot) {
     let offers: OfferMap = Arc::new(Mutex::new(std::collections::HashMap::new()));
     let slot: FileOfferSlot = Arc::new(Mutex::new(None));
@@ -181,6 +347,7 @@ fn setup_file_receiver(
     let slot_clone = Arc::clone(&slot);
     let progress_clone = Arc::clone(&progress_slot);
     let conn = connection.clone();
+    let offer_gate = Arc::clone(&gate);
     let callback: riflo_net::OfferCallback = Arc::new(move |offer| {
         let transfer_id = offer.transfer_id;
         let name = offer.name.clone();
@@ -190,21 +357,25 @@ fn setup_file_receiver(
         } else {
             return;
         }
-        if let Ok(guard) = slot_clone.lock()
-            && let Some((callback, user_data)) = *guard
+        let handler = slot_clone.lock().ok().and_then(|guard| *guard);
+        if let Some((callback, user_data)) = handler
             && let Ok(cname) = std::ffi::CString::new(name)
         {
-            callback(user_data.ptr(), transfer_id, cname.as_ptr(), size);
+            invoke_ffi(&offer_gate, || {
+                callback(user_data.ptr(), transfer_id, cname.as_ptr(), size)
+            });
         }
     });
     // slot üzerinden forwarding: kayıt zamanlamasından bağımsız — callback
     // geç kaydedilse bile bir sonraki ilerleme bildiriminde devreye girer
+    let progress_gate = Arc::clone(&gate);
     let progress_forward: riflo_net::RecvProgressCallback = Arc::new(
         move |transfer_id, done, total, status| {
-            if let Ok(guard) = progress_clone.lock()
-                && let Some((cb, user_data)) = *guard
-            {
-                cb(user_data.ptr(), transfer_id, done, total, status);
+            let handler = progress_clone.lock().ok().and_then(|guard| *guard);
+            if let Some((cb, user_data)) = handler {
+                invoke_ffi(&progress_gate, || {
+                    cb(user_data.ptr(), transfer_id, done, total, status)
+                });
             }
         },
     );
@@ -220,6 +391,7 @@ struct FfiEncoderControl {
     on_bitrate: extern "C" fn(*mut core::ffi::c_void, u32),
     on_fps: extern "C" fn(*mut core::ffi::c_void, u16),
     on_quality: Option<extern "C" fn(*mut core::ffi::c_void, u8)>,
+    gate: Arc<CallbackGate>,
 }
 
 unsafe impl Send for FfiEncoderControl {}
@@ -227,17 +399,17 @@ unsafe impl Sync for FfiEncoderControl {}
 
 impl EncoderControl for FfiEncoderControl {
     fn set_target_bitrate(&self, bitrate: u32) {
-        (self.on_bitrate)(self.user_data, bitrate);
+        invoke_ffi(&self.gate, || (self.on_bitrate)(self.user_data, bitrate));
     }
     fn set_target_fps(&self, fps: u16) {
-        (self.on_fps)(self.user_data, fps);
+        invoke_ffi(&self.gate, || (self.on_fps)(self.user_data, fps));
     }
     fn request_keyframe(&self) {
-        (self.on_keyframe_request)(self.user_data);
+        invoke_ffi(&self.gate, || (self.on_keyframe_request)(self.user_data));
     }
     fn set_quality(&self, profile: u8) {
         if let Some(callback) = self.on_quality {
-            callback(self.user_data, profile);
+            invoke_ffi(&self.gate, || callback(self.user_data, profile));
         }
     }
 }
@@ -267,15 +439,16 @@ pub struct RifloMonitorInfo {
 fn clipboard_cb(
     callback: Option<ClipboardCallbackFfi>,
     user_data: UserData,
+    gate: Arc<CallbackGate>,
 ) -> riflo_net::ClipboardCallback {
     Box::new(move |message| {
         let Some(callback) = callback else { return };
         match &message {
             riflo_protocol::ClipboardMessage::Text(text) => {
-                callback(user_data.ptr(), 1, text.as_ptr(), text.len());
+                invoke_ffi(&gate, || callback(user_data.ptr(), 1, text.as_ptr(), text.len()));
             }
             riflo_protocol::ClipboardMessage::ImagePng(data) => {
-                callback(user_data.ptr(), 2, data.as_ptr(), data.len());
+                invoke_ffi(&gate, || callback(user_data.ptr(), 2, data.as_ptr(), data.len()));
             }
         }
     })
@@ -426,6 +599,124 @@ fn endpoint_with_identity(role: TrustRole) -> Option<(
     Some((endpoint, trusted, pairing, identity))
 }
 
+/// Bir aday bağlantının pairing/probe/onay işi accept döngüsünü kilitlememeli:
+/// yavaş ya da kötü niyetli tek peer arkasındaki herkesi bekletiyordu. Bu iş
+/// artık bağlantı başına ayrı tokio task'inde yürür; shutdown task'leri abort eder.
+#[allow(clippy::too_many_arguments)]
+async fn process_host_candidate(
+    candidate: riflo_net::RifloConnection,
+    trusted: Arc<TrustedPeers>,
+    pairing: Arc<riflo_net::PairingState>,
+    device_name: Arc<RwLock<String>>,
+    approval: SharedApproval,
+    host_pub: [u8; 32],
+    conn_tx: mpsc::Sender<riflo_net::RifloConnection>,
+    shutdown_rx: watch::Receiver<bool>,
+) {
+    if *shutdown_rx.borrow() {
+        candidate.close(6, b"host shutdown");
+        return;
+    }
+    let peer = candidate.remote_peer();
+    let is_trusted = riflo_crypto::DevicePublicKey::from_bytes(peer.as_bytes())
+        .map(|key| trusted.contains(&key))
+        .unwrap_or(false);
+    if is_trusted {
+        // ters asimetri: host client'i trusted biliyor ama client host'u
+        // unutmus/yeniden kurmus ve pairing niyetiyle gelmis olabilir —
+        // session path'ine dalsaydik pairing stream'i parse edilemez ve
+        // kullanici kilitlenirdi (iki tarafi da unutturmadan kurtulamaz).
+        // client connect'te ilk stream'i hemen acar; kind Pairing ise
+        // pairing akisina yonlendir, degilse pushback ile session'a birak.
+        let probe = tokio::time::timeout(
+            std::time::Duration::from_millis(2000),
+            candidate.accept_bi_stream(),
+        )
+        .await;
+        if let Ok(Ok((kind, send, recv))) = probe {
+            if kind == riflo_protocol::StreamKind::Pairing {
+                let name = device_name
+                    .read()
+                    .map(|guard| guard.clone())
+                    .unwrap_or_default();
+                // armed degilse verify_pairing reject doner — dogru davranis
+                let _ = riflo_net::handle_pairing_stream(
+                    &candidate, &pairing, &trusted, &host_pub, &name, send, recv,
+                )
+                .await;
+                return;
+            }
+            candidate.pushback_bi_stream(kind, send, recv).await;
+        }
+        // SECURITY.md §7: require-approval politikası — kullanıcı onayı beklenir
+        let approved = {
+            let needs_approval = approval
+                .lock()
+                .map(|guard| guard.policy == AcceptPolicy::RequireApproval)
+                .unwrap_or(false);
+            if !needs_approval {
+                true
+            } else {
+                let (_request_id, receiver) = {
+                    let Ok(mut guard) = approval.lock() else {
+                        candidate.close(4, b"approval unavailable");
+                        return;
+                    };
+                    let id = guard.next_id;
+                    guard.next_id += 1;
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    guard.pending.insert(id, tx);
+                    // kullanıcıya onay isteği — UI thread'inde alert gösterilir
+                    if let Some((callback, user_data)) = guard.callback {
+                        if let Ok(hex) = std::ffi::CString::new(
+                            peer.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>(),
+                        ) {
+                            callback(user_data.ptr(), hex.as_ptr(), id);
+                        }
+                    }
+                    (id, rx)
+                };
+                // onay bekleme — 30s timeout, yanıt gelmezse ret
+                matches!(
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(30),
+                        receiver,
+                    )
+                    .await,
+                    Ok(Ok(true))
+                )
+            }
+        };
+        if !approved || *shutdown_rx.borrow() {
+            candidate.close(5, b"connection rejected by user");
+            return;
+        }
+        if conn_tx.send(candidate).await.is_err() {
+            return;
+        }
+        return;
+    }
+    if pairing.is_armed() {
+        let name = device_name
+            .read()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        let paired = riflo_net::handle_pairing_connection(
+            &candidate, &pairing, &trusted, &host_pub, &name,
+        )
+        .await
+        .unwrap_or(false);
+        if !paired {
+            // normal-connect client pairing handler'a düştü (asimetrik
+            // trust: client host'u trusted sanıyor ama host unutmuş) —
+            // ayırt edilebilir close ile kapat ki client self-heal edebilsin
+            candidate.close(riflo_net::CONNECTION_CLOSE_AUTH_FAILURE, b"untrusted peer");
+        }
+        return;
+    }
+    candidate.close(riflo_net::CONNECTION_CLOSE_AUTH_FAILURE, b"untrusted peer");
+}
+
 #[unsafe(no_mangle)]
 /// # Safety
 /// `riflo_host_create` requires valid non-null handles obtained from the corresponding create function;
@@ -446,118 +737,74 @@ pub unsafe extern "C" fn riflo_host_create(out_host: *mut *mut RifloHost) -> i32
                 next_id: 1,
                 policy: AcceptPolicy::AutoAccept,
             }));
-            {
+            let (shutdown_tx, shutdown_rx) = watch::channel(false);
+            let setup_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>> =
+                Arc::new(Mutex::new(Vec::new()));
+            // Kurulum eşzamanlılığı sınırlı: accept loop hiç bloklanmaz ama
+            // kaba kuvvet bağlantıları da sınırsız task biriktiremez.
+            let setup_permits = Arc::new(Semaphore::new(32));
+            let accept_task = {
                 let endpoint = endpoint.clone();
                 let trusted = Arc::clone(&trusted);
                 let pairing = Arc::clone(&pairing);
                 let device_name = Arc::clone(&device_name);
                 let approval = Arc::clone(&approval);
+                let setup_tasks = Arc::clone(&setup_tasks);
+                let setup_permits = Arc::clone(&setup_permits);
+                let mut shutdown_rx = shutdown_rx.clone();
                 runtime().spawn(async move {
                     loop {
-                        let Ok(candidate) = endpoint.accept().await else {
-                            continue;
-                        };
-                        let peer = candidate.remote_peer();
-                        let is_trusted = riflo_crypto::DevicePublicKey::from_bytes(peer.as_bytes())
-                            .map(|key| trusted.contains(&key))
-                            .unwrap_or(false);
-                        if is_trusted {
-                            // ters asimetri: host client'i trusted biliyor ama client host'u
-                            // unutmus/yeniden kurmus ve pairing niyetiyle gelmis olabilir —
-                            // session path'ine dalsaydik pairing stream'i parse edilemez ve
-                            // kullanici kilitlenirdi (iki tarafi da unutturmadan kurtulamaz).
-                            // client connect'te ilk stream'i hemen acar; kind Pairing ise
-                            // pairing akisina yonlendir, degilse pushback ile session'a birak.
-                            let probe = tokio::time::timeout(
-                                std::time::Duration::from_millis(2000),
-                                candidate.accept_bi_stream(),
-                            )
-                            .await;
-                            if let Ok(Ok((kind, send, recv))) = probe {
-                                if kind == riflo_protocol::StreamKind::Pairing {
-                                    let name = device_name
-                                        .read()
-                                        .map(|guard| guard.clone())
-                                        .unwrap_or_default();
-                                    // armed degilse verify_pairing reject doner — dogru davranis
-                                    let _ = riflo_net::handle_pairing_stream(
-                                        &candidate, &pairing, &trusted, &host_pub, &name, send, recv,
-                                    )
-                                    .await;
-                                    continue;
-                                }
-                                candidate.pushback_bi_stream(kind, send, recv).await;
-                            }
-                            // SECURITY.md §7: require-approval politikası — kullanıcı onayı beklenir
-                            let approved = {
-                                let needs_approval = approval
-                                    .lock()
-                                    .map(|guard| guard.policy == AcceptPolicy::RequireApproval)
-                                    .unwrap_or(false);
-                                if !needs_approval {
-                                    true
-                                } else {
-                                    let (_request_id, receiver) = {
-                                        let Ok(mut guard) = approval.lock() else {
-                                            candidate.close(4, b"approval unavailable");
-                                            continue;
-                                        };
-                                        let id = guard.next_id;
-                                        guard.next_id += 1;
-                                        let (tx, rx) = tokio::sync::oneshot::channel();
-                                        guard.pending.insert(id, tx);
-                                        // kullanıcıya onay isteği — UI thread'inde alert gösterilir
-                                        if let Some((callback, user_data)) = guard.callback {
-                                            if let Ok(hex) = std::ffi::CString::new(
-                                                peer.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>(),
-                                            ) {
-                                                callback(user_data.ptr(), hex.as_ptr(), id);
-                                            }
-                                        }
-                                        (id, rx)
-                                    };
-                                    // onay bekleme — 30s timeout, yanıt gelmezse ret
-                                    matches!(
-                                        tokio::time::timeout(
-                                            std::time::Duration::from_secs(30),
-                                            receiver,
-                                        )
-                                        .await,
-                                        Ok(Ok(true))
-                                    )
-                                }
-                            };
-                            if !approved {
-                                candidate.close(5, b"connection rejected by user");
+                        let accepted = tokio::select! {
+                            changed = shutdown_rx.changed() => {
+                                if changed.is_err() || *shutdown_rx.borrow() { break; }
                                 continue;
                             }
-                            if conn_tx.send(candidate).await.is_err() {
-                                return;
-                            }
+                            accepted = endpoint.accept() => accepted,
+                        };
+                        let candidate = match accepted {
+                            Ok(candidate) => candidate,
+                            Err(riflo_net::NetError::EndpointClosed) => break,
+                            Err(_) => continue,
+                        };
+                        if *shutdown_rx.borrow() {
+                            candidate.close(6, b"host shutdown");
                             continue;
                         }
-                        if pairing.is_armed() {
-                            let name = device_name
-                                .read()
-                                .map(|guard| guard.clone())
-                                .unwrap_or_default();
-                            let paired = riflo_net::handle_pairing_connection(
-                                &candidate, &pairing, &trusted, &host_pub, &name,
-                            )
-                            .await
-                            .unwrap_or(false);
-                            if !paired {
-                                // normal-connect client pairing handler'a düştü (asimetrik
-                                // trust: client host'u trusted sanıyor ama host unutmuş) —
-                                // ayırt edilebilir close ile kapat ki client self-heal edebilsin
-                                candidate.close(riflo_net::CONNECTION_CLOSE_AUTH_FAILURE, b"untrusted peer");
-                            }
+                        let Ok(permit) = Arc::clone(&setup_permits).try_acquire_owned() else {
+                            candidate.close(7, b"host busy");
                             continue;
+                        };
+                        let task = tokio::spawn({
+                            let trusted = Arc::clone(&trusted);
+                            let pairing = Arc::clone(&pairing);
+                            let device_name = Arc::clone(&device_name);
+                            let approval = Arc::clone(&approval);
+                            let conn_tx = conn_tx.clone();
+                            let shutdown_rx = shutdown_rx.clone();
+                            async move {
+                                let _permit = permit;
+                                process_host_candidate(
+                                    candidate, trusted, pairing, device_name, approval,
+                                    host_pub, conn_tx, shutdown_rx,
+                                )
+                                .await;
+                            }
+                        });
+                        if let Ok(mut tasks) = setup_tasks.lock() {
+                            // shutdown drain'iyle yarışta task ancak bayrak kapalıyken
+                            // kaydedilir; drain sonrası gelenler derhal abort edilir.
+                            if *shutdown_rx.borrow() {
+                                task.abort();
+                            } else {
+                                tasks.retain(|task| !task.is_finished());
+                                tasks.push(task);
+                            }
+                        } else {
+                            task.abort();
                         }
-                        candidate.close(riflo_net::CONNECTION_CLOSE_AUTH_FAILURE, b"untrusted peer");
                     }
-                });
-            }
+                })
+            };
             unsafe {
                 *out_host = Box::into_raw(Box::new(RifloHost {
                     endpoint,
@@ -568,6 +815,10 @@ pub unsafe extern "C" fn riflo_host_create(out_host: *mut *mut RifloHost) -> i32
                     active,
                     device_name,
                     approval,
+                    shutdown_tx,
+                    accept_task: Mutex::new(Some(accept_task)),
+                    setup_tasks,
+                    lifecycle: HostLifecycle::new(),
                 }))
             };
             0
@@ -601,12 +852,79 @@ pub unsafe extern "C" fn riflo_client_create(out_client: *mut *mut RifloClient) 
     }
 }
 
+/// Host kapatma sırası: yeni accept'ler anında reddedilir, bekleyen accept
+/// shutdown sinyaliyle uyanır, pairing/onay task'leri abort+join edilir, mDNS
+/// ilanı düşer, aktif bağlantılar kapanır ve endpoint accept'i hata ile bitirir.
+/// Çağrı döndüğünde FFI accept içindeki kullanıcı callback'leri de bitmiştir —
+/// destroy'nin use-after-free olmaması bu sıraya dayanır.
+fn shutdown_host_impl(host: &RifloHost) -> i32 {
+    host.lifecycle.begin_shutdown();
+    let _ = host.shutdown_tx.send(true);
+    host.pairing.disarm();
+    if let Ok(mut advertiser) = host.advertiser.lock() {
+        drop(advertiser.take());
+    }
+    if let Ok(mut active) = host.active.lock() {
+        for (_, connection) in active.drain() {
+            if !connection.is_closed() {
+                connection.close(6, b"host shutdown");
+            }
+        }
+    }
+    if let Ok(mut approval) = host.approval.lock() {
+        for (_, sender) in approval.pending.drain() {
+            let _ = sender.send(false);
+        }
+    }
+    let setup_tasks: Vec<tokio::task::JoinHandle<()>> = host
+        .setup_tasks
+        .lock()
+        .map(|mut tasks| tasks.drain(..).collect())
+        .unwrap_or_default();
+    for task in &setup_tasks {
+        task.abort();
+    }
+    block_on_anywhere(async move {
+        for task in setup_tasks {
+            let _ = task.await;
+        }
+    });
+    block_on_anywhere(host.endpoint.close());
+    let accept_task = host
+        .accept_task
+        .lock()
+        .ok()
+        .and_then(|mut guard| guard.take());
+    if let Some(task) = accept_task {
+        block_on_anywhere(async move {
+            let _ = task.await;
+        });
+    }
+    host.lifecycle.wait_accepts_drained();
+    0
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `riflo_host_shutdown` requires a valid host handle. Idempotent; döndüğünde
+/// endpoint+mDNS kapanmış ve bloklu `riflo_host_accept` çağrıları hata ile dönmüştür.
+/// Handle sonrasında yalnızca `riflo_host_destroy` ile serbest bırakılmalıdır.
+pub unsafe extern "C" fn riflo_host_shutdown(host: *mut RifloHost) -> i32 {
+    if host.is_null() {
+        return -1;
+    }
+    shutdown_host_impl(unsafe { &*host })
+}
+
 #[unsafe(no_mangle)]
 /// # Safety
 /// `riflo_host_destroy` requires valid non-null handles obtained from the corresponding create function;
 /// out pointers must be writable, input pointers readable for their documented length.
+/// Eski ABI kullanıcıları için destroy shutdown'ı da yapar; böylece bloklu accept
+/// varken çağrılsa bile handle'ı canlı okuyan kalmadan bellek serbest edilir.
 pub unsafe extern "C" fn riflo_host_destroy(host: *mut RifloHost) {
     if !host.is_null() {
+        shutdown_host_impl(unsafe { &*host });
         drop(unsafe { Box::from_raw(host) });
     }
 }
@@ -1198,27 +1516,35 @@ pub unsafe extern "C" fn riflo_host_accept(
     ) else {
         return -1;
     };
+    // Shutdown ile yarışan accept'ler bu guard sayesinde sayılır; destroy ancak
+    // son accept döndükten sonra belleği serbest bırakabilir.
+    let Some(_accept_guard) = unsafe { &*host }.lifecycle.enter_accept() else {
+        return -4;
+    };
+    let callback_gate = CallbackGate::new();
     let encoder: Arc<dyn EncoderControl> = Arc::new(FfiEncoderControl {
         user_data: encoder_callbacks.user_data,
         on_keyframe_request: on_keyframe,
         on_bitrate,
         on_fps,
         on_quality: encoder_callbacks.on_quality,
+        gate: Arc::clone(&callback_gate),
     });
     let user_data = UserData(input_user_data);
+    let input_gate = Arc::clone(&callback_gate);
     let input_cb: riflo_net::InputCallback = Box::new(move |message| {
         if let (Some(callback), Some((kind, a, b, c))) = (input_callback, input_to_ffi(&message)) {
-            callback(user_data.ptr(), kind, a, b, c);
+            invoke_ffi(&input_gate, || callback(user_data.ptr(), kind, a, b, c));
         }
     });
     let monitor_select_slot: MonitorSelectSlot = Arc::new(Mutex::new(None));
     let monitor_cb = {
         let slot = Arc::clone(&monitor_select_slot);
+        let gate = Arc::clone(&callback_gate);
         Box::new(move |monitor_id: u8| {
-            if let Ok(guard) = slot.lock()
-                && let Some((callback, user_data)) = guard.as_ref()
-            {
-                callback(user_data.ptr(), monitor_id);
+            let handler = slot.lock().ok().and_then(|guard| *guard);
+            if let Some((callback, user_data)) = handler {
+                invoke_ffi(&gate, || callback(user_data.ptr(), monitor_id));
             }
         }) as Box<dyn FnMut(u8) + Send>
     };
@@ -1226,17 +1552,28 @@ pub unsafe extern "C" fn riflo_host_accept(
         let host_ref = unsafe { &*host };
         let mut guard = host_ref.session_conn_rx.lock().await;
         // zehirli/bayat conn'leri atla — trusted client'ın re-pair veya kesilmiş bağlantıları
-        // kanalda bekleyebilir; HostSession kapalı conn üzerinde kurulamaz
-        let mut connection = None;
-        while let Some(candidate) = guard.recv().await {
-            if !candidate.is_closed() {
-                connection = Some(candidate);
-                break;
+        // kanalda bekleyebilir; HostSession kapalı conn üzerinde kurulamaz. Shutdown
+        // sinyali ayrıca izlenir: conn_tx clone'u tutan takılmış bir setup task'i
+        // kanalın kapanmasını geciktirse bile accept uyanır.
+        let mut shutdown_rx = host_ref.shutdown_tx.subscribe();
+        let connection = loop {
+            let next = tokio::select! {
+                _ = shutdown_rx.changed() => None,
+                candidate = guard.recv() => candidate,
+            };
+            match next {
+                Some(candidate) if !candidate.is_closed() => break Some(candidate),
+                Some(_) => continue,
+                None => break None,
             }
-        }
+        };
         let connection = connection?;
         drop(guard);
-        let clipboard_cb = clipboard_cb(clipboard_callback, UserData(clipboard_user_data));
+        let clipboard_cb = clipboard_cb(
+            clipboard_callback,
+            UserData(clipboard_user_data),
+            Arc::clone(&callback_gate),
+        );
         let hello_name = unsafe { &*host }
             .device_name
             .read()
@@ -1273,6 +1610,7 @@ pub unsafe extern "C" fn riflo_host_accept(
         ));
         let remote_audio_slot: RemoteAudioSlot = Arc::new(Mutex::new(None));
         let play_slot = Arc::clone(&remote_audio_slot);
+        let play_gate = Arc::clone(&callback_gate);
         tokio::spawn(async move {
             let Ok(mut player) = riflo_net::AudioPlayer::new(3) else {
                 return;
@@ -1298,7 +1636,9 @@ pub unsafe extern "C" fn riflo_host_accept(
                         let pcm = player.pop_playout().to_vec();
                         let handler = play_slot.lock().ok().and_then(|guard| *guard);
                         if let Some((callback, user_data)) = handler {
-                            callback(user_data.ptr(), pcm.as_ptr(), pcm.len());
+                            invoke_ffi(&play_gate, || {
+                                callback(user_data.ptr(), pcm.as_ptr(), pcm.len())
+                            });
                         }
                     }
                 }
@@ -1309,7 +1649,7 @@ pub unsafe extern "C" fn riflo_host_accept(
     match result {
         Some((session, dispatcher, remote_audio_slot)) => {
             let (pending_offers, file_offer_slot, recv_progress_slot) =
-                setup_file_receiver(session.connection());
+                setup_file_receiver(session.connection(), Arc::clone(&callback_gate));
             let boxed = Box::new(RifloSession {
                 kind: Mutex::new(Some(SessionKind::Host(Box::new(session)))),
                 dispatcher,
@@ -1320,6 +1660,7 @@ pub unsafe extern "C" fn riflo_host_accept(
                 monitor_list_slot: Arc::new(Mutex::new(None)),
                 cursor_bitmap_slot: Arc::new(Mutex::new(None)),
                 remote_audio_slot,
+                callback_gate,
             });
             unsafe { *out_session = Box::into_raw(boxed) };
             0
@@ -1444,24 +1785,29 @@ unsafe fn connect_impl(
     audio_user_data: *mut core::ffi::c_void,
     out_session: *mut *mut RifloSession,
 ) -> i32 {
+    let callback_gate = CallbackGate::new();
     let monitor_list_slot: MonitorListSlot = Arc::new(Mutex::new(None));
     let frame_user_data = UserData(frame_user_data);
     let cursor_user_data = UserData(cursor_user_data);
+    let frame_gate = Arc::clone(&callback_gate);
     let frame_cb: riflo_net::FrameCallback = Box::new(move |meta, bytes| {
         if let Some(callback) = frame_callback {
-            callback(
-                frame_user_data.ptr(),
-                meta.capture_ts_ns,
-                meta.codec.as_u8(),
-                meta.keyframe,
-                bytes.as_ptr(),
-                bytes.len(),
-            );
+            invoke_ffi(&frame_gate, || {
+                callback(
+                    frame_user_data.ptr(),
+                    meta.capture_ts_ns,
+                    meta.codec.as_u8(),
+                    meta.keyframe,
+                    bytes.as_ptr(),
+                    bytes.len(),
+                )
+            });
         }
     });
     let cursor_bitmap_slot: CursorBitmapSlot = Arc::new(Mutex::new(None));
     let cursor_cb: riflo_net::InputCallback = {
         let bitmap_slot = Arc::clone(&cursor_bitmap_slot);
+        let cursor_gate = Arc::clone(&callback_gate);
         Box::new(move |message| {
             if let riflo_protocol::InputMessage::CursorBitmap {
                 hash,
@@ -1474,23 +1820,25 @@ unsafe fn connect_impl(
             {
                 let handler = bitmap_slot.lock().ok().and_then(|guard| *guard);
                 if let Some((callback, user_data)) = handler {
-                    callback(
-                        user_data.ptr(),
-                        *hash,
-                        *hotspot_x,
-                        *hotspot_y,
-                        *width,
-                        *height,
-                        rgba.as_ptr(),
-                        rgba.len(),
-                    );
+                    invoke_ffi(&cursor_gate, || {
+                        callback(
+                            user_data.ptr(),
+                            *hash,
+                            *hotspot_x,
+                            *hotspot_y,
+                            *width,
+                            *height,
+                            rgba.as_ptr(),
+                            rgba.len(),
+                        )
+                    });
                 }
                 return;
             }
             if let (Some(callback), Some((kind, a, b, c))) =
                 (cursor_callback, input_to_ffi(&message))
             {
-                callback(cursor_user_data.ptr(), kind, a, b, c);
+                invoke_ffi(&cursor_gate, || callback(cursor_user_data.ptr(), kind, a, b, c));
             }
         })
     };
@@ -1508,19 +1856,24 @@ unsafe fn connect_impl(
             video_tx,
             audio_tx,
         ));
-        let clipboard_cb = clipboard_cb(clipboard_callback, UserData(clipboard_user_data));
+        let clipboard_cb = clipboard_cb(
+            clipboard_callback,
+            UserData(clipboard_user_data),
+            Arc::clone(&callback_gate),
+        );
         let audio_user_data = UserData(audio_user_data);
+        let audio_gate = Arc::clone(&callback_gate);
         let audio_cb: riflo_net::AudioPcmCallback = Box::new(move |pcm| {
             if let Some(callback) = audio_callback {
-                callback(audio_user_data.ptr(), pcm.as_ptr(), pcm.len());
+                invoke_ffi(&audio_gate, || callback(audio_user_data.ptr(), pcm.as_ptr(), pcm.len()));
             }
         });
         let monitor_list_cb: riflo_net::MonitorListCallback = {
             let slot = Arc::clone(&monitor_list_slot);
+            let monitor_gate = Arc::clone(&callback_gate);
             Box::new(move |monitors| {
-                if let Ok(guard) = slot.lock()
-                    && let Some((callback, user_data)) = guard.as_ref()
-                {
+                let handler = slot.lock().ok().and_then(|guard| *guard);
+                if let Some((callback, user_data)) = handler {
                     let mut wire: Vec<RifloMonitorInfo> = monitors
                         .iter()
                         .map(|m| RifloMonitorInfo {
@@ -1534,7 +1887,9 @@ unsafe fn connect_impl(
                             primary: u8::from(m.primary),
                         })
                         .collect();
-                    callback(user_data.ptr(), wire.as_mut_ptr(), wire.len());
+                    invoke_ffi(&monitor_gate, || {
+                        callback(user_data.ptr(), wire.as_mut_ptr(), wire.len())
+                    });
                 }
             })
         };
@@ -1585,7 +1940,7 @@ unsafe fn connect_impl(
     match result {
         Some((session, dispatcher)) => {
             let (pending_offers, file_offer_slot, recv_progress_slot) =
-                setup_file_receiver(session.connection());
+                setup_file_receiver(session.connection(), Arc::clone(&callback_gate));
             let boxed = Box::new(RifloSession {
                 kind: Mutex::new(Some(SessionKind::Client(Box::new(session)))),
                 dispatcher,
@@ -1596,6 +1951,7 @@ unsafe fn connect_impl(
                 monitor_list_slot,
                 cursor_bitmap_slot,
                 remote_audio_slot: Arc::new(Mutex::new(None)),
+                callback_gate,
             });
             unsafe { *out_session = Box::into_raw(boxed) };
             0
@@ -1964,6 +2320,9 @@ pub unsafe extern "C" fn riflo_session_close(session: *mut RifloSession) {
         return;
     }
     let boxed = unsafe { Box::from_raw(session) };
+    // Kapanıştan sonra hiçbir FFI callback user_data'ya dokunmaz; aktif olanlar
+    // bitmeden close dönmez. Swift context release'i bu garantiye dayanır.
+    boxed.callback_gate.close_and_wait();
     if let Ok(mut guard) = boxed.kind.lock()
         && let Some(kind) = guard.take()
     {
@@ -2197,10 +2556,11 @@ pub unsafe extern "C" fn riflo_session_set_chat_callback(
         Err(_) => return -2,
     };
     let user_data = UserData(user_data);
+    let gate = Arc::clone(&unsafe { &*session }.callback_gate);
     let cb: Box<dyn FnMut(String) + Send> = Box::new(move |text| {
         if let Some(callback) = callback {
             if let Ok(cstring) = std::ffi::CString::new(text) {
-                unsafe { callback(user_data.ptr(), cstring.as_ptr()) };
+                invoke_ffi(&gate, || unsafe { callback(user_data.ptr(), cstring.as_ptr()) });
             }
         }
     });
@@ -2643,13 +3003,15 @@ pub unsafe extern "C" fn riflo_session_send_file(
         }
     };
     let user_data = UserData(user_data);
+    let gate = Arc::clone(&unsafe { &*session }.callback_gate);
     static TRANSFER_COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
     let transfer_id = TRANSFER_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let pathbuf = std::path::PathBuf::from(path_text);
     runtime().spawn(async move {
         let progress: Option<riflo_net::ProgressCallback> = progress_callback.map(|callback| {
+            let progress_gate = Arc::clone(&gate);
             Arc::new(move |done: u64, total: u64| {
-                callback(user_data.ptr(), done, total);
+                invoke_ffi(&progress_gate, || callback(user_data.ptr(), done, total));
             }) as riflo_net::ProgressCallback
         });
         let result = riflo_net::send_file(
@@ -2662,7 +3024,7 @@ pub unsafe extern "C" fn riflo_session_send_file(
         .await;
         if let Some(done_callback) = done_callback {
             let status = if result.is_ok() { 0 } else { -3 };
-            done_callback(user_data.ptr(), status);
+            invoke_ffi(&gate, || done_callback(user_data.ptr(), status));
         }
     });
     0
@@ -2697,29 +3059,32 @@ pub unsafe extern "C" fn riflo_session_list_dir(
     };
     let user_data = UserData(user_data);
     let path_owned = path_text.to_string();
+    let gate = Arc::clone(&unsafe { &*session }.callback_gate);
     runtime().spawn(async move {
         let listed = riflo_net::request_directory(&connection, &path_owned).await;
         let status = if listed.is_ok() { 0 } else { -3 };
         if let Ok((canon, entries)) = listed {
             if let (Some(callback), Ok(path_c)) = (entry_callback, std::ffi::CString::new(canon)) {
-                callback(user_data.ptr(), path_c.as_ptr(), 2, 0);
+                invoke_ffi(&gate, || callback(user_data.ptr(), path_c.as_ptr(), 2, 0));
             }
             if let Some(callback) = entry_callback {
                 for entry in entries {
                     let Ok(name) = std::ffi::CString::new(entry.name) else {
                         continue;
                     };
-                    callback(
-                        user_data.ptr(),
-                        name.as_ptr(),
-                        u8::from(entry.is_dir),
-                        entry.size,
-                    );
+                    invoke_ffi(&gate, || {
+                        callback(
+                            user_data.ptr(),
+                            name.as_ptr(),
+                            u8::from(entry.is_dir),
+                            entry.size,
+                        )
+                    });
                 }
             }
         }
         if let Some(done_callback) = done_callback {
-            done_callback(user_data.ptr(), status);
+            invoke_ffi(&gate, || done_callback(user_data.ptr(), status));
         }
     });
     0
@@ -2745,6 +3110,7 @@ pub unsafe extern "C" fn riflo_session_pull_file(
     };
     let user_data = UserData(user_data);
     let path_owned = path_text.to_string();
+    let gate = Arc::clone(&unsafe { &*session }.callback_gate);
     runtime().spawn(async move {
         let status = if riflo_net::request_pull(&connection, &path_owned).await.is_ok() {
             0
@@ -2752,7 +3118,7 @@ pub unsafe extern "C" fn riflo_session_pull_file(
             -3
         };
         if let Some(done_callback) = done_callback {
-            done_callback(user_data.ptr(), status);
+            invoke_ffi(&gate, || done_callback(user_data.ptr(), status));
         }
     });
     0
@@ -2782,6 +3148,7 @@ pub unsafe extern "C" fn riflo_session_send_file_into(
         return -4;
     };
     let user_data = UserData(user_data);
+    let gate = Arc::clone(&unsafe { &*session }.callback_gate);
     let pathbuf = std::path::PathBuf::from(path_text);
     let directory_owned = directory_text.to_string();
     let transfer_id = {
@@ -2790,8 +3157,9 @@ pub unsafe extern "C" fn riflo_session_send_file_into(
     };
     runtime().spawn(async move {
         let progress: Option<riflo_net::ProgressCallback> = progress_callback.map(|callback| {
+            let progress_gate = Arc::clone(&gate);
             Arc::new(move |done: u64, total: u64| {
-                callback(user_data.ptr(), done, total);
+                invoke_ffi(&progress_gate, || callback(user_data.ptr(), done, total));
             }) as riflo_net::ProgressCallback
         });
         let result = riflo_net::send_file_into(
@@ -2804,7 +3172,9 @@ pub unsafe extern "C" fn riflo_session_send_file_into(
         )
         .await;
         if let Some(done_callback) = done_callback {
-            done_callback(user_data.ptr(), if result.is_ok() { 0 } else { -3 });
+            invoke_ffi(&gate, || {
+                done_callback(user_data.ptr(), if result.is_ok() { 0 } else { -3 })
+            });
         }
     });
     0

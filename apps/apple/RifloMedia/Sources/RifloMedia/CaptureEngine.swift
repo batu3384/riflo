@@ -46,11 +46,10 @@ public final class CaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable 
 
     private var activeDisplay: SCDisplay?
 
-    public func start(display: SCDisplay, configuration: CaptureConfiguration) async throws {
-        activeDisplay = display
-        lastDisplay = display
-        lastConfiguration = configuration
-        let filter = SCContentFilter(display: display, excludingWindows: [])
+    /// Tek inşa noktası: updateConfiguration full-replace çalıştığı için fps/çözünürlük
+    /// güncellemeleri TÜM alanları yeniden yazmak zorunda — aksi halde ses kapanır,
+    /// çözünürlük native'e sıçrar, renk uzayı sıfırlanır.
+    private static func streamConfiguration(from configuration: CaptureConfiguration) -> SCStreamConfiguration {
         let streamConfig = SCStreamConfiguration()
         streamConfig.width = configuration.width
         streamConfig.height = configuration.height
@@ -62,6 +61,15 @@ public final class CaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable 
         streamConfig.capturesAudio = configuration.captureAudio
         streamConfig.excludesCurrentProcessAudio = true
         streamConfig.colorSpaceName = CGColorSpace.displayP3
+        return streamConfig
+    }
+
+    public func start(display: SCDisplay, configuration: CaptureConfiguration) async throws {
+        activeDisplay = display
+        lastDisplay = display
+        lastConfiguration = configuration
+        let filter = SCContentFilter(display: display, excludingWindows: [])
+        let streamConfig = Self.streamConfiguration(from: configuration)
 
         let stream = SCStream(filter: filter, configuration: streamConfig, delegate: nil)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: outputQueue)
@@ -86,10 +94,14 @@ public final class CaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable 
     }
 
     public func updateFrameRate(fps: Int) async {
-        guard let stream, fps > 0 else { return }
-        let configuration = SCStreamConfiguration()
-        configuration.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
-        try? await stream.updateConfiguration(configuration)
+        guard let stream, fps > 0, var base = lastConfiguration else { return }
+        let interval = CMTime(value: 1, timescale: CMTimeScale(fps))
+        guard base.minimumFrameInterval != interval else { return }
+        base.minimumFrameInterval = interval
+        do {
+            try await stream.updateConfiguration(Self.streamConfiguration(from: base))
+            lastConfiguration = base
+        } catch {}
     }
 
     /// Dinamik çözünürlük: SCK scaler capture'i hedef boyuta indirir — encode input
@@ -97,19 +109,13 @@ public final class CaptureEngine: NSObject, SCStreamOutput, @unchecked Sendable 
     /// ABR dusuk bant genisliginde algirdiginda kaliteyi bitarta bogulmadan korumanin
     /// tek yolu cozunurlugu dusurmek (muadil parity).
     public func updateResolution(width: Int, height: Int) async {
-        guard let stream, width > 0, height > 0 else { return }
-        guard width != lastConfiguration?.width || height != lastConfiguration?.height else { return }
-        let configuration = SCStreamConfiguration()
-        configuration.width = width
-        configuration.height = height
-        configuration.minimumFrameInterval = lastConfiguration?.minimumFrameInterval ?? CMTime(value: 1, timescale: 60)
-        configuration.queueDepth = lastConfiguration?.queueDepth ?? 4
-        configuration.pixelFormat = lastConfiguration?.pixelFormat ?? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-        configuration.showsCursor = false
+        guard let stream, width > 0, height > 0, var base = lastConfiguration else { return }
+        guard width != base.width || height != base.height else { return }
+        base.width = width
+        base.height = height
         do {
-            try await stream.updateConfiguration(configuration)
-            lastConfiguration?.width = width
-            lastConfiguration?.height = height
+            try await stream.updateConfiguration(Self.streamConfiguration(from: base))
+            lastConfiguration = base
         } catch {}
     }
 

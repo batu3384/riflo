@@ -10,6 +10,18 @@ static INPUT_A: AtomicU32 = AtomicU32::new(0);
 // §7 onay testi — callback yakalanan request_id'yi paylaşır, test thread'i resolve eder
 static APPROVAL_REQUEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+static APPROVAL_IDS: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+extern "C" fn on_approval_request_collect(
+    _user_data: *mut core::ffi::c_void,
+    _peer_hex: *const std::ffi::c_char,
+    request_id: u32,
+) {
+    if let Ok(mut ids) = APPROVAL_IDS.lock() {
+        ids.push(request_id);
+    }
+}
+
 extern "C" fn on_approval_request(
     _user_data: *mut core::ffi::c_void,
     _peer_hex: *const std::ffi::c_char,
@@ -1274,6 +1286,139 @@ fn ffi_host_terminate_peer_closes_only_that_peer() {
 
     unsafe {
         riflo_ffi::riflo_session_close(client_session);
+        riflo_ffi::riflo_client_destroy(client);
+        riflo_ffi::riflo_host_destroy(host);
+    }
+}
+
+/// Shutdown primitive'i bloklu accept'i bekletmeden uyandırmalı; aksi halde
+/// destroy çağrısı accept thread'i hâlâ host handle okurken belleği serbest bırakırdı.
+#[test]
+fn ffi_host_shutdown_wakes_blocked_accept_and_is_idempotent() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    unsafe { std::env::set_var("RIFLO_IDENTITY_MEMORY", "1") };
+    assert_eq!(riflo_ffi::riflo_init(), 0);
+    unsafe { std::env::set_var("RIFLO_IDENTITY_ACCOUNT", "shutdown-host") };
+    let mut host: *mut riflo_ffi::RifloHost = std::ptr::null_mut();
+    assert_eq!(unsafe { riflo_ffi::riflo_host_create(&mut host) }, 0);
+    unsafe { std::env::remove_var("RIFLO_IDENTITY_ACCOUNT") };
+
+    let host_addr = host as usize;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let host = host_addr as *mut riflo_ffi::RifloHost;
+        let callbacks = riflo_ffi::RifloEncoderCallbacks {
+            user_data: std::ptr::null_mut(),
+            on_keyframe_request: Some(on_keyframe),
+            on_bitrate: Some(on_bitrate),
+            on_fps: Some(on_fps),
+            on_quality: None,
+        };
+        let mut session: *mut riflo_ffi::RifloSession = std::ptr::null_mut();
+        let status = unsafe {
+            riflo_ffi::riflo_host_accept(
+                host,
+                callbacks,
+                Some(on_input),
+                std::ptr::null_mut(),
+                Some(on_clipboard),
+                std::ptr::null_mut(),
+                &mut session,
+            )
+        };
+        let _ = tx.send((status, session as usize));
+    });
+    std::thread::sleep(std::time::Duration::from_millis(150));
+
+    let started = std::time::Instant::now();
+    assert_eq!(unsafe { riflo_ffi::riflo_host_shutdown(host) }, 0);
+    assert_eq!(unsafe { riflo_ffi::riflo_host_shutdown(host) }, 0, "idempotent");
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    let (status, session) = rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("blocked accept must wake");
+    assert_ne!(status, 0, "shutdown sonrası accept hata dönmeli");
+    assert_eq!(session, 0, "shutdown'da session çıkmamalı");
+    unsafe { riflo_ffi::riflo_host_destroy(host) };
+}
+
+/// Require-approval beklemede olan yavaş/kötü niyetli ilk aday accept loop'unu
+/// kilitlememeli: ikinci adayın approval isteği ilk karar verilmeden önce çıkmalı.
+#[test]
+fn ffi_approval_candidates_do_not_head_of_line_block() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    unsafe { std::env::set_var("RIFLO_IDENTITY_MEMORY", "1") };
+    assert_eq!(riflo_ffi::riflo_init(), 0);
+    let mut host: *mut riflo_ffi::RifloHost = std::ptr::null_mut();
+    let mut client: *mut riflo_ffi::RifloClient = std::ptr::null_mut();
+    unsafe { std::env::set_var("RIFLO_IDENTITY_ACCOUNT", "hol-host") };
+    assert_eq!(unsafe { riflo_ffi::riflo_host_create(&mut host) }, 0);
+    unsafe { std::env::set_var("RIFLO_IDENTITY_ACCOUNT", "hol-client") };
+    assert_eq!(unsafe { riflo_ffi::riflo_client_create(&mut client) }, 0);
+    unsafe { std::env::remove_var("RIFLO_IDENTITY_ACCOUNT") };
+
+    let mut host_peer_buf = [0_i8; 65];
+    assert_eq!(unsafe { riflo_ffi::riflo_host_peer_id(host, host_peer_buf.as_mut_ptr(), 65) }, 0);
+    let host_peer = unsafe { std::ffi::CStr::from_ptr(host_peer_buf.as_ptr()) }
+        .to_str().expect("peer str").to_owned();
+    let mut client_peer_buf = [0_i8; 65];
+    assert_eq!(unsafe { riflo_ffi::riflo_client_peer_id(client, client_peer_buf.as_mut_ptr(), 65) }, 0);
+    let client_peer = unsafe { std::ffi::CStr::from_ptr(client_peer_buf.as_ptr()) }
+        .to_str().expect("client peer str").to_owned();
+    let host_peer_c = std::ffi::CString::new(host_peer).expect("cstring");
+    let client_peer_c = std::ffi::CString::new(client_peer).expect("cstring");
+    assert_eq!(unsafe { riflo_ffi::riflo_client_trust_peer(client, host_peer_c.as_ptr()) }, 0);
+    assert_eq!(unsafe { riflo_ffi::riflo_host_trust_peer(host, client_peer_c.as_ptr()) }, 0);
+    assert_eq!(unsafe { riflo_ffi::riflo_host_set_require_approval(host, 1) }, 0);
+    assert_eq!(unsafe {
+        riflo_ffi::riflo_host_set_approval_callback(host, Some(on_approval_request_collect), std::ptr::null_mut())
+    }, 0);
+
+    let mut port = 0_u16;
+    assert_eq!(unsafe { riflo_ffi::riflo_host_udp_port(host, &mut port) }, 0);
+    let ip_c = std::ffi::CString::new("127.0.0.1").expect("cstring");
+    let client_addr = client as usize;
+    let ip_text = ip_c.to_str().expect("ip").to_owned();
+    let spawn_connect = |index: usize| {
+        let ip_text = ip_text.clone();
+        let host_peer_c = host_peer_c.clone();
+        std::thread::spawn(move || {
+            let client = client_addr as *mut riflo_ffi::RifloClient;
+            let ip_c = std::ffi::CString::new(ip_text).expect("cstring");
+            let mut session: *mut riflo_ffi::RifloSession = std::ptr::null_mut();
+            let status = unsafe {
+                riflo_ffi::riflo_client_connect(
+                    client, ip_c.as_ptr(), port, host_peer_c.as_ptr(),
+                    Some(on_frame), std::ptr::null_mut(), Some(on_cursor), std::ptr::null_mut(),
+                    None, std::ptr::null_mut(), Some(on_audio), std::ptr::null_mut(),
+                    &mut session,
+                )
+            };
+            (index, status, session as usize)
+        })
+    };
+    let first = spawn_connect(1);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while APPROVAL_IDS.lock().map(|ids| ids.len()).unwrap_or(0) < 1 {
+        assert!(std::time::Instant::now() < deadline, "ilk approval gelmedi");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let second = spawn_connect(2);
+    while APPROVAL_IDS.lock().map(|ids| ids.len()).unwrap_or(0) < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "ikinci approval ilk karar beklenirken gelmedi — accept loop HOL bloklu"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let ids: Vec<u32> = APPROVAL_IDS.lock().expect("ids").drain(..).collect();
+    assert_ne!(ids[0], ids[1], "approval id'leri ayrı olmalı");
+    for id in ids {
+        assert_eq!(unsafe { riflo_ffi::riflo_host_resolve_approval(host, id, 0) }, 0);
+    }
+    let _ = first.join().expect("first join");
+    let _ = second.join().expect("second join");
+    unsafe {
         riflo_ffi::riflo_client_destroy(client);
         riflo_ffi::riflo_host_destroy(host);
     }

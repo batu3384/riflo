@@ -13,6 +13,9 @@ public final class RifloSession: @unchecked Sendable {
     var retainedContext: UnsafeMutableRawPointer?
     var _fileContext: FileTransferContext?
     var _monitorContext: MonitorContext?
+    /// FFI user_data context'leri yalnızca bir kez retain edilir; close'da aynı sayıda release.
+    private var fileContextOpaqueStorage: UnsafeMutableRawPointer?
+    private var monitorContextOpaqueStorage: UnsafeMutableRawPointer?
 
     init(handle: OpaquePointer?, context: UnsafeMutableRawPointer?) {
         self.handle = handle
@@ -119,8 +122,13 @@ public final class RifloSession: @unchecked Sendable {
     }
 
     private func monitorContextOpaque() -> UnsafeMutableRawPointer? {
-        guard let context = monitorContextBox else { return nil }
-        return Unmanaged.passRetained(context).toOpaque()
+        objc_sync_enter(self)
+        defer { objc_sync_exit(self) }
+        if let opaque = monitorContextOpaqueStorage { return opaque }
+        guard let context = _monitorContext else { return nil }
+        let opaque = Unmanaged.passRetained(context).toOpaque()
+        monitorContextOpaqueStorage = opaque
+        return opaque
     }
 
     /// Host: client monitör seçtiğinde çağrılır.
@@ -284,8 +292,13 @@ public final class RifloSession: @unchecked Sendable {
     }
 
     private func contextOpaque() -> UnsafeMutableRawPointer? {
-        guard let context = fileContextBox else { return nil }
-        return Unmanaged.passRetained(context).toOpaque()
+        objc_sync_enter(self)
+        defer { objc_sync_exit(self) }
+        if let opaque = fileContextOpaqueStorage { return opaque }
+        guard let context = _fileContext else { return nil }
+        let opaque = Unmanaged.passRetained(context).toOpaque()
+        fileContextOpaqueStorage = opaque
+        return opaque
     }
 
     /// Bağlantı kaybı algılama — QUIC bağlantısı kapandıysa true.
@@ -296,12 +309,34 @@ public final class RifloSession: @unchecked Sendable {
     }
 
     public func close() {
-        guard let handle else { return }
+        // close hem kullanıcı yolundan hem kopma watchdog'undan gelebilir; handle'ı
+        // iki kez FFI'ye vermek double-free olurdu. Context release ancak Rust
+        // tarafı task'leri shutdown ettikten sonra yapılır.
+        objc_sync_enter(self)
+        guard let handle else {
+            objc_sync_exit(self)
+            return
+        }
         self.handle = nil
+        let retained = retainedContext
+        retainedContext = nil
+        let fileOpaque = fileContextOpaqueStorage
+        fileContextOpaqueStorage = nil
+        let monitorOpaque = monitorContextOpaqueStorage
+        monitorContextOpaqueStorage = nil
+        _fileContext = nil
+        _monitorContext = nil
+        objc_sync_exit(self)
+
         riflo_session_close(handle)
-        if let context = retainedContext {
-            Unmanaged<AnyObject>.fromOpaque(context).release()
-            retainedContext = nil
+        if let retained {
+            Unmanaged<AnyObject>.fromOpaque(retained).release()
+        }
+        if let fileOpaque {
+            Unmanaged<FileTransferContext>.fromOpaque(fileOpaque).release()
+        }
+        if let monitorOpaque {
+            Unmanaged<MonitorContext>.fromOpaque(monitorOpaque).release()
         }
     }
 
