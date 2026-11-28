@@ -257,7 +257,21 @@ pub fn run() -> ! {
     // https scheme zorunlu — http://riflo.localhost secure context sayilmadigi icin
     // WebCodecs (VideoDecoder) tanimlanmiyordu; https ile secure context aciliyor
     #[cfg(target_os = "windows")]
-    let builder = builder.with_https_scheme(true);
+    let builder = {
+        use wry::WebViewBuilderExtWindows;
+        let builder = builder.with_https_scheme(true);
+        // test altyapisi: RIFLO_CDP=1 ile CDP remote debugging acilir (production'da kapali)
+        // default args'lari koruyup uzerine debugging portu ekleniyor (wry dokumani:
+        // with_additional_browser_args default'lari override eder)
+        if std::env::var("RIFLO_CDP").is_ok() {
+            uilog("webui: CDP remote debugging acik (9222)");
+            builder.with_additional_browser_args(
+                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --remote-debugging-port=9222".to_string(),
+            )
+        } else {
+            builder
+        }
+    };
     let builder = builder
         .with_custom_protocol("riflo".to_string(), move |_id, req| {
             // /video — son wire kareyi binary dondurur: [1B codec][1B keyframe][8B seq le][annexb]
