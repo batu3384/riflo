@@ -1,5 +1,7 @@
 # Riflo — Agent Bilgi Tabanı
 
+**COMMIT KURALI (2026-11-28, kullanici talimati)**: Commit mesajlarina hicbir arac imzasi/trailer'i ekleme — "Generated with ...", "Co-Authored-By: ..." satirlari YASAK. Author/committer her zaman `batu <batu3384@gmail.com>`. `batuhan@users.noreply.github.com` gibi uydurma noreply adresleri GitHub'da baska kullanicilara eslenir — 2026-11-28'de tum commit gecmisi bu yuzden filter-repo ile temizlenmek zorunda kalindi (129 committe Devin trailer'i, 2 committe yanlis email). Tekrari halinde yine history rewrite + force push gerekir.
+
 ## GUNCEL DURUM (2026-11-28, commit e39e239 sonrasi) — once bunu oku
 
 Uc platform feature parity TAMAMLANDI ve e2e kanitli. Windows client tam matris
