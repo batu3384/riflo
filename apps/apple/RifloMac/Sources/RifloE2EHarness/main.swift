@@ -61,15 +61,33 @@ func makeMovingNV12Frame(width: Int, height: Int, frameIndex: Int) -> CVPixelBuf
     let yStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
     let uvStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)
     let offset = frameIndex % width
-    for row in 0..<height {
-        let line = yBase.advanced(by: row * yStride).assumingMemoryBound(to: UInt8.self)
-        for col in 0..<width {
-            // hareketli desen: dikey gradyan + kayan blok — encoder gerçek iş üretir
-            let shifted = (col + offset) % width
-            line[col] = UInt8((shifted * 255 / max(width - 1, 1)) & 0xff)
+    // pattern tum satirlarda ayni — piksel piksel swift loop'u debug build'de
+    // 28ms/freme sürüyordu (wire 19fps'in kökü). bir satir uret + memcpy:
+    // 2ms'in altina iner, encode bottleneck'i dogru olculur
+    var yRow = [UInt8](repeating: 0, count: width)
+    for col in 0..<width {
+        let shifted = (col + offset) % width
+        yRow[col] = UInt8((shifted * 255 / max(width - 1, 1)) & 0xff)
+    }
+    yRow.withUnsafeBytes { rb in
+        guard let base = rb.baseAddress else { return }
+        for row in 0..<height {
+            memcpy(yBase.advanced(by: row * yStride), base, width)
         }
     }
-    for row in 0..<(height / 2) {
+    var uvRow = [UInt8](repeating: 0, count: width)
+    for col in 0..<(width / 2) {
+        uvRow[col * 2] = UInt8((128 + frameIndex) & 0xff)
+        uvRow[col * 2 + 1] = 128
+    }
+    uvRow.withUnsafeBytes { rb in
+        guard let base = rb.baseAddress else { return }
+        for row in 0..<(height / 2) {
+            memcpy(uvBase.advanced(by: row * uvStride), base, width)
+        }
+    }
+    // eski loop kalintisi — asagidaki blok artik noop; closure govdesi dengelensin
+    for row in 0..<0 {
         let line = uvBase.advanced(by: row * uvStride).assumingMemoryBound(to: UInt8.self)
         for col in 0..<(width / 2) {
             line[col * 2] = UInt8((128 + frameIndex) & 0xff)
@@ -458,8 +476,13 @@ func streamSyntheticVideo(session: RifloSession) {
     var index = 0
     // ardisik send hatasi = oturum kapandi; oncesi while true zombi encoder
     // biriktiriyordu — her connect'te yeni encoder, hicbiri olmuyordu (cpu %575)
+    var statsLast = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+    var genNsTotal: UInt64 = 0
+    var encNsTotal: UInt64 = 0
     while gSendVideoErrStreak < 30 {
+        let t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         guard let frame = makeMovingNV12Frame(width: width, height: height, frameIndex: index) else { return }
+        let t1 = clock_gettime_nsec_nsec_np_safe()
         let pts = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         gInstrLock.lock()
         gEncodeAttempts += 1
@@ -470,10 +493,26 @@ func streamSyntheticVideo(session: RifloSession) {
         gInstrLock.unlock()
         if wantsKeyframe { encoder.requestKeyframe() }
         encoder.encode(frame: CapturedFrame(pixelBuffer: frame, presentationTimeNs: pts))
+        let t2 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        genNsTotal += t1 - t0
+        encNsTotal += t2 - pts
         index += 1
+        // 5sn'de bir bottleneck raporu: uretim/encode ortalamasi + wire fps
+        if t2 - statsLast > 5_000_000_000 {
+            gInstrLock.lock()
+            let attempts = gEncodeAttempts
+            let sent = gSendVideoOk
+            gInstrLock.unlock()
+            let n = max(index, 1)
+            print("video-stats: attempts=\(attempts) sent=\(sent) genOrt=\(genNsTotal / UInt64(n) / 1000)us encOrt=\(encNsTotal / UInt64(n) / 1000)us")
+            fflush(stdout)
+            statsLast = t2
+        }
         usleep(16_000)
     }
 }
+
+func clock_gettime_nsec_nsec_np_safe() -> UInt64 { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("E2E FAIL: \(message)\n".utf8))
