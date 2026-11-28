@@ -26,6 +26,7 @@ struct UiState {
     session_state: Option<serde_json::Value>,
     chat_pending: Vec<(bool, String)>,
     last_cursor_push: u32,
+    last_monitor_push: usize,
     last_shape_generation: u64,
     monitor_count: u8,
     files_state: Option<serde_json::Value>,
@@ -927,6 +928,15 @@ pub fn run() -> ! {
                 guard.last_shape_generation = shape_generation;
                 guard.dirty = true;
             }
+            // monitör listesi host'tan connect sonrasi async gelir — detaylar
+            // (cozunurluk/primary) degisimde push edilir, js toolbar dropdown'i doldurur
+            let monitor_list_len = crate::client::LAST_MONITORS.lock()
+                .map(|m| m.len())
+                .unwrap_or(0);
+            if monitor_list_len != guard.last_monitor_push {
+                guard.last_monitor_push = monitor_list_len;
+                guard.dirty = true;
+            }
             // host sohbet mesajlari dirty disinda birikir — chat callback'i webui
             // state'ine erisemedigi icin dirty set edemiyor; push loop zorlar
             let host_chat_waiting = crate::shared::HOST_CHAT.lock()
@@ -982,6 +992,17 @@ pub fn run() -> ! {
                                 "rgba_b64": crate::client::base64_encode(&shape.rgba),
                             });
                         }
+                    }
+                }
+                if monitor_list_len > 0 {
+                    if let Ok(monitors) = crate::client::LAST_MONITORS.lock() {
+                        let list: Vec<serde_json::Value> = monitors.iter().map(|m| serde_json::json!({
+                            "id": m.monitor_id,
+                            "width": m.width,
+                            "height": m.height,
+                            "primary": m.primary,
+                        })).collect();
+                        payload["monitors"] = serde_json::json!(list);
                     }
                 }
                 if let Some(ss) = &guard.session_state {

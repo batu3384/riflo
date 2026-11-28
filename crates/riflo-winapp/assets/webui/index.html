@@ -1103,6 +1103,31 @@ function rifloUpdate(payload) {
     document.getElementById('pair-start-area').style.display = '';
     document.getElementById('pair-code-area').style.display = 'none';
   }
+  // monitor detay listesi — session push'undan bagimsiz async gelir;
+  // count-based erken kurulumu cozunurluk/primary detaylariyla ezer
+  if (data.monitors && data.monitors.length) {
+    const pop = document.getElementById('pop-monitor');
+    const sig = String(data.monitors.length) + ':' + data.monitors.map(m => m.width + 'x' + m.height).join(',');
+    if (pop.dataset.detailBuilt !== sig) {
+      pop.dataset.detailBuilt = sig;
+      pop.dataset.built = '1';
+      pop.innerHTML = '';
+      data.monitors.forEach((m, i) => {
+        const b = document.createElement('button');
+        b.className = 'tb-pop-item' + (i === 0 ? ' active' : '');
+        const label = T('Monitör') + ' ' + (i + 1) + ' — ' + m.width + '×' + m.height + (m.primary ? ' · ' + T('birincil') : '');
+        b.innerHTML = '<span class="tick">' + (i === 0 ? '✓' : '') + '</span><span>' + label + '</span>';
+        b.addEventListener('click', () => {
+          pop.querySelectorAll('.tb-pop-item').forEach(x => { x.classList.remove('active'); x.querySelector('.tick').textContent = ''; });
+          b.classList.add('active');
+          b.querySelector('.tick').textContent = '✓';
+          sendCmd({ cmd: 'monitor_set', index: m.id });
+          closePops();
+        });
+        pop.appendChild(b);
+      });
+    }
+  }
   if (data.chat) {
     data.chat.forEach(m => addChatBubble(m.me, m.text));
   }

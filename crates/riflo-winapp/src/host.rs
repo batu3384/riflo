@@ -395,6 +395,21 @@ fn spawn_session(connection: riflo_net::RifloConnection, state: Arc<HostState>) 
         };
 
 
+        // monitör listesi: client bağlanır bağlanmaz gönderilir (macOS HostController
+        // parity'si) — enumeration DXGI capture ile aynı sıralamada, monitor_id
+        // capture output_index'iyle eşleşir
+        {
+            let session_for_monitors = Arc::clone(&session);
+            tokio::spawn(async move {
+                let monitors = riflo_host_win::enumerate_outputs();
+                if !monitors.is_empty() {
+                    let _ = session_for_monitors
+                        .send_control(riflo_protocol::ControlMessage::MonitorList { monitors })
+                        .await;
+                }
+            });
+        }
+
         // gelen sohbet mesajları shared state'e yazılır — webui host-chat drawer'inda
         // gosterilir ve kullanici cevap verebilir (macOS host paneli parity'si;
         // MessageBox cevap veremiyordu). pencereyi one getirmek icin SHOW_WINDOW.

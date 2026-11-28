@@ -23,6 +23,8 @@ pub mod wire;
 
 #[cfg(windows)]
 pub use capture::{AcquiredFrame, DxgiCapture, DxgiFrameInfo};
+#[cfg(feature = "net-session")]
+pub use capture::enumerate_outputs;
 #[cfg(windows)]
 pub use convert::Nv12Converter;
 #[cfg(windows)]

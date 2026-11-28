@@ -147,6 +147,7 @@ struct ClientChannels {
 /// Tek aktif oturum varsayımıyla static yeterli (kişisel kullanım senaryosu);
 /// çoklu oturumda son yayın yapan host kazanır — UI zaten host başına gösterir.
 static LAST_MONITOR_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub static LAST_MONITORS: std::sync::Mutex<Vec<riflo_protocol::MonitorInfo>> = std::sync::Mutex::new(Vec::new());
 
 pub fn monitor_count_for(_session: &Arc<ClientSession>) -> u8 {
     LAST_MONITOR_COUNT.load(std::sync::atomic::Ordering::Relaxed) as u8
@@ -393,6 +394,10 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
                 Box::new(move |monitors: Vec<riflo_protocol::MonitorInfo>| {
                     count.store(monitors.len() as u32, std::sync::atomic::Ordering::Relaxed);
                     LAST_MONITOR_COUNT.store(monitors.len() as u32, std::sync::atomic::Ordering::Relaxed);
+                    if let Ok(mut guard) = LAST_MONITORS.lock() {
+                        *guard = monitors;
+                    }
+                    crate::shared::uilog("client: monitor listesi geldi");
                 })
             },
         },

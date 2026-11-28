@@ -199,3 +199,81 @@ impl Drop for DxgiCapture {
         let _ = self.release_frame();
     }
 }
+
+#[cfg(feature = "net-session")]
+/// Bagli masaustu output'larini DxgiCapture ile ayni siralamada numaralandirir —
+/// monitor_id, capture output_index'iyle birebir eslesmeli yoksa client yanlis
+/// monitore gecer. Tek adapter varsayimi capture ile ayni (hibrit GPU notu orada).
+pub fn enumerate_outputs() -> Vec<riflo_protocol::MonitorInfo> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    use windows::Win32::Graphics::Gdi::{
+        EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS,
+    };
+    unsafe {
+        let mut out = Vec::new();
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else {
+            return out;
+        };
+        let Ok(adapter) = factory.EnumAdapters1(0) else {
+            return out;
+        };
+        let mut monitor_id = 0u8;
+        let mut idx = 0u32;
+        loop {
+            match adapter.EnumOutputs(idx) {
+                Ok(output) => {
+                    idx += 1;
+                    if idx > 8 {
+                        break;
+                    }
+                    let Ok(desc) = output.GetDesc() else { continue };
+                    if !desc.AttachedToDesktop.as_bool() {
+                        continue;
+                    }
+                    let rc = desc.DesktopCoordinates;
+                    let width = (rc.right - rc.left).max(0) as u32;
+                    let height = (rc.bottom - rc.top).max(0) as u32;
+                    // primary masaustu koordinatlarinin orijinindedir
+                    let primary = rc.left == 0 && rc.top == 0;
+                    // yenileme hizi DXGI'de yok — ayni cihaz adiyla Win32'den sor
+                    let name_len = desc
+                        .DeviceName
+                        .iter()
+                        .position(|c| *c == 0)
+                        .unwrap_or(desc.DeviceName.len());
+                    let device_name = windows::core::PCWSTR(desc.DeviceName.as_ptr());
+                    let _ = name_len;
+                    let mut refresh_mhz = 60000u32;
+                    let mut devmode = DEVMODEW {
+                        dmSize: std::mem::size_of::<DEVMODEW>() as u16,
+                        ..Default::default()
+                    };
+                    if EnumDisplaySettingsW(
+                        device_name,
+                        ENUM_CURRENT_SETTINGS,
+                        &mut devmode,
+                    )
+                    .as_bool()
+                        && devmode.dmDisplayFrequency > 0
+                    {
+                        refresh_mhz = devmode.dmDisplayFrequency * 1000;
+                    }
+                    out.push(riflo_protocol::MonitorInfo {
+                        monitor_id,
+                        width,
+                        height,
+                        refresh_mhz,
+                        scale_x100: 100,
+                        position_x: rc.left,
+                        position_y: rc.top,
+                        primary,
+                    });
+                    monitor_id = monitor_id.saturating_add(1);
+                }
+                Err(_) => break,
+            }
+        }
+        out
+    }
+}
+

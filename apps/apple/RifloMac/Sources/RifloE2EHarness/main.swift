@@ -406,6 +406,19 @@ func connectMain() {
             }
             print("e2e-connect: upstream mic testi basladi")
             fflush(stdout)
+            // monitor listesi wire kaniti: windows host enumeration + gonderim zinciri
+            session.setMonitorListHandler { (monitors: [RifloMonitorInfo]) in
+                let desc = monitors.map { "\($0.monitor_id):\($0.width)x\($0.height)\($0.primary != 0 ? "*" : "")" }.joined(separator: ",")
+                let line = "monitorlist:count=\(monitors.count) \(desc)\n"
+                if let d = line.data(using: .utf8) {
+                    if FileManager.default.fileExists(atPath: "/tmp/riflo-host-input.log"),
+                       let h = try? FileHandle(forWritingTo: URL(fileURLWithPath: "/tmp/riflo-host-input.log")) {
+                        h.seekToEndOfFile(); try? h.write(contentsOf: d); try? h.close()
+                    } else {
+                        try? d.write(to: URL(fileURLWithPath: "/tmp/riflo-host-input.log"))
+                    }
+                }
+            }
             // pc->mac reply e2e: webui'den gelen cevap dosyaya yazilir
             session.setChatHandler { (text: String) in
                 if let d = (text + "\n").data(using: .utf8) {
