@@ -43,7 +43,7 @@ kamu dokümanları + riflo repo envanteri. Durumlar: ✅ uçtan uca kanıtlı,
 | Özellik | Muadil | Bizde |
 |---|---|---|
 | Pano senkronu (metin) | Hepsi | ✅ çift yön kanıtlı |
-| Pano PNG/görüntü | Jump/TeamViewer | 🟡 PNG pano var (16MB chunking) — Windows tarafı metin-only |
+| Pano PNG/görüntü | Jump/TeamViewer | ✅ iki yön Windows: RegisterClipboardFormat("PNG") + loop prevention (kod incelendi) |
 | Uzak ses | Hepsi | ✅ WASAPI render + mute |
 | Mikrofon geçişi | TeamViewer/Jump | ✅ Windows mic capture e2e kanıtlı (harness receipt: samples zinciri log'lu) |
 | Dosya transferi | Hepsi | ✅ çift yön byte-exact |
