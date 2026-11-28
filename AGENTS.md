@@ -347,6 +347,24 @@ in git history; deliberately not implemented without PC access.
 - Windows PC %125 DPI scaling kullanıyor — egui logical≠physical piksel.
 - allocate_exact_size, ui.set_max_width cap'ini AŞABİLİR; sağ marj için available_width'ten aritmetik düş.
 
+## P1-4 KAPANDI — Windows host e2e KANITLI (2026-11-28)
+
+Harness --connect client-mode ile PC host'a (BATU/afe70ae7) gercek oturum:
+mDNS discovery -> pair (PIN CDP'den okunur) -> CONNECT PASS -> ~30fps sustained
+video (260 frame/9sn). Windows host capture+encode+network+pairing zinciri ilk
+kez gercek bir client'tan dogrulandi.
+
+**Test protokolu** (tekrarlanabilir):
+1. PC webui'de pair arm: CDP `sendCmd({cmd:'pair_start'})` -> `#pair-code` textContent
+2. PIN'i Mac'te /tmp/riflo-app-pin'e yaz
+3. `RIFLO_CONNECT_PEER=<hex-prefix> .build/debug/RifloE2EHarness --connect` —
+   peer filter LAN'daki diger host'lara gitmeyi onler (harness'a eklendi)
+4. Cikti: tick basina frame sayisi — video akisi + oturum stabilitesi
+
+**Not**: PC host ~30fps veriyor (harness 56fps degil) — capture hedef fps'i
+veya encoder sinirlamasi olabilir, ayrica incelenmeli. Bu test yolu Windows host
+dinamik cozunurluk e2e'sinin de zeminidir: frame boyut degisimi client'ta gozlenir.
+
 ## Dosya transferi e2e KANITLI (2026-11-28)
 
 Windows webui <-> macOS harness her iki yon byte-exact dogrulandi:

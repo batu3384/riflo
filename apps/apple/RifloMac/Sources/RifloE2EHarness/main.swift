@@ -245,8 +245,12 @@ func connectMain() {
     let discoState = DiscoState()
     let discovery = RifloDiscoveryService()
     do {
+        // RIFLO_CONNECT_PEER: hex prefix filtresi — LAN'da birden cok host varken
+        // yanlis cihaza pair denemesi yapmamak icin (Windows host e2e'sinde sart)
+        let peerFilter = ProcessInfo.processInfo.environment["RIFLO_CONNECT_PEER"]
         try discovery.start { event in
             guard case .found(let device) = event else { return }
+            if let filter = peerFilter, !device.peerId.hasPrefix(filter) { return }
             if discoState.found == nil {
                 discoState.found = device
                 discoState.sem.signal()
