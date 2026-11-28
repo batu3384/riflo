@@ -1104,6 +1104,8 @@ function rifloUpdate(payload) {
         openSession(pid, nm);
       }
     } else if (data.session.state === 'connected') {
+    window._reconnectInFlight = false;
+    window._reconnectAttempt = 0;
       document.getElementById('session-status').style.display = 'none';
       if (data.session.monitors === 1) {
         const pop = document.getElementById('pop-monitor');
@@ -1143,6 +1145,7 @@ function rifloUpdate(payload) {
       } else {
         // kullanici kapatmadi — ag kopmasi: macos RemoteSession.scheduleReconnect
         // pattern'i (1/2/4/8sn backoff, 4 deneme, sonra kullaniciya birak)
+        window._reconnectInFlight = false;
         scheduleReconnect();
       }
     } else {
@@ -1635,10 +1638,12 @@ function openSession(peer, name) {
 // ag kopmasinda otomatik yeniden baglanma — backoff 1/2/4/8sn, 4 deneme.
 // reconnect sirasinda session view acik kalir, status overlay durumu gosterir.
 function scheduleReconnect() {
+  window._reconnectInFlight = true;
   window._reconnectAttempt = (window._reconnectAttempt || 0) + 1;
   const attempt = window._reconnectAttempt;
   if (attempt > 4) {
     jslog('reconnect 4 denemede basarisiz — oturum kapatiliyor');
+    window._reconnectInFlight = false;
     window._userClosed = true;
     closeSession();
     return;
@@ -1651,9 +1656,10 @@ function scheduleReconnect() {
   jslog('reconnect deneme ' + attempt + '/4');
   const delay = Math.pow(2, attempt - 1) * 1000;
   setTimeout(() => {
-    window._reconnectInFlight = false;
-    if (window._userClosed) return;
-    // rust tarafina yeniden connect — session-state connected gelince video akar
+    if (window._userClosed) { window._reconnectInFlight = false; return; }
+    // rust tarafina yeniden connect — in-flight connected/failed gelene kadar KALIR:
+    // connect timeout'u backoff'tan uzun surebilir, watchdog bu arada paralel
+    // zincir baslatmamali
     window._sessionOpenedAt = Date.now();
     sendCmd({ cmd: 'connect', peer: window._sessionPeer });
   }, delay);
@@ -1662,6 +1668,7 @@ function scheduleReconnect() {
 function closeSession() {
   window._userClosed = true;
   window._reconnectAttempt = 0;
+  window._reconnectInFlight = false;
   document.getElementById('session-view').classList.remove('open');
   sendCmd({ cmd: 'disconnect' });
   InputFwd.active = false;
