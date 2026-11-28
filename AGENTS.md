@@ -1,3 +1,19 @@
+## webui oturum notlari (2026-11-28 gecesi, commit 8b086b3 sonrasi) — EN GUNCEL
+
+KANITLI ozellikler (hepsi uctan uca): video (HEVC WebCodecs), input (mouse+klavye, letterbox dogru),
+clipboard, chat cift yon (echo testi), dosya transferi (listeleme/navigasyon/pull byte-exact),
+traffic light minimize, uzaktan erisim toggle'i (gercek atomic), filtreler, unut (revoke), kalite
+profili, monitor secimi (tek monitorde disabled item), sidebar collapse, webui default.
+
+FFI tuzagi: riflo_session_send_* fonksiyonlari callback icinden cagrilinca reentrant block_on panic —
+block_on_anywhere helper kullan (riflo-ffi lib.rs runtime() altinda). Yeni send_* FFI fonksiyonu ayni
+helper'i kullanmali.
+
+CDP testi: RIFLO_CDP=1 env + eski WebView2 profil silme gerekli; ssh -L 9222 tunnel + node built-in WebSocket.
+UIA: ssh interactive desktop'u goremez — scheduled task (uia-run.ps1); aria-label peer prefix encode'lu.
+
+tb-settings artik gercek: Metin gonder (unicode injection, inline modal — prompt() kullanma) + baglantiyi kes.
+
 ## WebUI milestone durumu (2026-11-28, commit 7d3f3ed+) — EN GUNCEL, once bunu oku
 
 TAMAMEN KANITLI (uçtan uca, harness ile):

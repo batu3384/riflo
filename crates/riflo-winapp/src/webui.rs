@@ -553,6 +553,8 @@ pub fn run() -> ! {
                     });
                     active_session = Some(session);
                     let mut guard = state.lock().unwrap();
+                    // monitor listesi host'tan sonra gelebilir — en az 1 varsay
+                    let count = count.max(1);
                     guard.monitor_count = count;
                     guard.session_state = Some(serde_json::json!({"state": "connected", "monitors": count}));
                     guard.dirty = true;

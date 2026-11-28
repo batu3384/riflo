@@ -468,6 +468,22 @@ h1.title {
   background: rgb(46,126,217); border: none; color: #fff; border-radius: 50%;
   width: 32px; height: 32px; cursor: pointer; font-size: 14px; flex-shrink: 0;
 }
+#typetext-bar {
+  display: none; position: absolute; left: 50%; transform: translateX(-50%);
+  bottom: 64px; z-index: 30; gap: 8px; padding: 8px;
+  background: rgba(28,28,32,.92); backdrop-filter: blur(20px);
+  border: 1px solid rgba(255,255,255,.1); border-radius: 12px;
+}
+#typetext-bar.open { display: flex; }
+#typetext-input {
+  width: 280px; padding: 7px 12px; border-radius: 8px; font-size: 13px;
+  background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.12);
+  color: #fff; outline: none;
+}
+#typetext-send {
+  padding: 7px 14px; border-radius: 8px; border: none; cursor: pointer;
+  background: #e8489b; color: #fff; font-size: 13px; font-weight: 500;
+}
 .tb-pop {
   position: absolute; bottom: 66px; left: 50%; transform: translateX(-50%); z-index: 31;
   background: rgba(22,28,40,0.94); backdrop-filter: blur(28px) saturate(1.5);
@@ -834,6 +850,14 @@ body { border-radius: 10px; overflow: hidden; }
     <button class="tb-pop-item" data-q="sharp"><span class="tick"></span><span data-l10n="Keskin">Keskin</span></button>
   </div>
   <div class="tb-pop" id="pop-monitor"></div>
+  <div id="typetext-bar">
+    <input id="typetext-input" type="text" data-l10n-placeholder="Uzaktaki oturuma yazılacak metin…" placeholder="Uzaktaki oturuma yazılacak metin…" />
+    <button id="typetext-send" data-l10n="Gönder">Gönder</button>
+  </div>
+  <div class="tb-pop" id="pop-settings">
+    <button class="tb-pop-item" id="pop-typetext"><span class="tick"></span><span data-l10n="Metin gönder…">Metin gönder…</span></button>
+    <button class="tb-pop-item" id="pop-disconnect"><span class="tick"></span><span data-l10n="Bağlantıyı kes">Bağlantıyı kes</span></button>
+  </div>
   <div class="session-toolbar">
     <button class="tb-btn" id="tb-quality" title="Kalite">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></svg>
@@ -1050,6 +1074,16 @@ function rifloUpdate(json) {
       }
     } else if (data.session.state === 'connected') {
       document.getElementById('session-status').style.display = 'none';
+      if (data.session.monitors === 1) {
+        const pop = document.getElementById('pop-monitor');
+        if (!pop.dataset.built) {
+          pop.dataset.built = '1';
+          const b = document.createElement('div');
+          b.className = 'tb-pop-item disabled';
+          b.innerHTML = '<span class="tick"></span><span>' + T('Tek monitör') + '</span>';
+          pop.appendChild(b);
+        }
+      }
       if (data.session.monitors > 1) {
         const pop = document.getElementById('pop-monitor');
         if (!pop.dataset.built) {
@@ -1108,6 +1142,11 @@ const L10N = {
     'Henüz mesaj yok': 'No messages yet',
     'Mesaj yaz…': 'Type a message…',
     'Monitör': 'Display',
+    'Tek monitör': 'Single display',
+    'Metin gönder…': 'Type text…',
+    'Bağlantıyı kes': 'Disconnect',
+    'Uzaktaki oturuma yazılacak metin…': 'Text to type into the remote session…',
+    'Gönder': 'Send',
     'Akıcı': 'Fluent',
     'Keskin': 'Sharp',
     'Dengeli': 'Balanced',
@@ -1507,13 +1546,42 @@ document.getElementById('tb-chat').addEventListener('click', () => {
     document.getElementById('chat-input').focus();
   }
 });
-document.getElementById('tb-settings').addEventListener('click', () => {
-  // oturum ici ayar — kalite popover'i ile ayni islevi gorur simdilik
-  const pop = document.getElementById('pop-quality');
+document.getElementById('tb-settings').addEventListener('click', e => {
+  e.stopPropagation();
+  const pop = document.getElementById('pop-settings');
   const was = pop.classList.contains('open');
   closePops();
   if (!was) pop.classList.add('open');
 });
+document.getElementById('pop-disconnect').addEventListener('click', () => {
+  closePops();
+  closeSession();
+});
+// metin gonder — karakterleri unicode key event olarak input kanalina basar
+function typeTextSend() {
+  const el = document.getElementById('typetext-input');
+  const text = el.value;
+  if (!text) return;
+  el.value = '';
+  document.getElementById('typetext-bar').classList.remove('open');
+  for (const ch of text) {
+    const usage = 0x80000000 | ch.codePointAt(0);
+    sendCmd({ cmd: 'input', kind: 'key', usage, down: 1 });
+    sendCmd({ cmd: 'input', kind: 'key', usage, down: 0 });
+  }
+}
+document.getElementById('pop-typetext').addEventListener('click', () => {
+  closePops();
+  const bar = document.getElementById('typetext-bar');
+  bar.classList.add('open');
+  setTimeout(() => document.getElementById('typetext-input').focus(), 50);
+});
+document.getElementById('typetext-input').addEventListener('keydown', e => {
+  e.stopPropagation();
+  if (e.key === 'Enter') typeTextSend();
+  if (e.key === 'Escape') document.getElementById('typetext-bar').classList.remove('open');
+});
+document.getElementById('typetext-send').addEventListener('click', typeTextSend);
 // files paneli
 const FilesPanel = {
   path: '',
