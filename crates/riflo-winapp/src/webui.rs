@@ -395,6 +395,21 @@ pub fn run() -> ! {
                 Cmd::Connect { peer } => {
                     if let Ok(p) = peer.parse::<PeerId>() {
                         uilog(&format!("webui: connect {peer}"));
+                        // onceki oturumun kapandi/failed push'u beklemede olabilir — dusur,
+                        // yoksa yeni oturum acilir acilmaz js tarafi kapatir (yaris)
+                        {
+                            let mut guard = state.lock().unwrap();
+                            let stale = guard
+                                .session_state
+                                .as_ref()
+                                .and_then(|ss| ss.get("state"))
+                                .and_then(|s| s.as_str())
+                                .map(|s| s == "closed" || s == "failed")
+                                .unwrap_or(false);
+                            if stale {
+                                guard.session_state = None;
+                            }
+                        }
                         crate::client::connect_shared(p, uievent_tx.clone());
                     }
                 }

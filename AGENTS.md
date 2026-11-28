@@ -18,6 +18,16 @@ Dosya gonderme (client->host): tb-send butonu + surukle-birak. GetOpenFileNameW 
 event loop'u BLOKLIYOR — ayri thread'de aciliyor, secim Cmd::FileDrop olarak geri donuyor.
 send_files() toast bildirimi basar (state.notice). windows crate feature: Win32_UI_Controls_Dialogs.
 
+Video decoder output durmasi (2026-11-28, ACIDIRLI ARASTIRMA): harness statik gradyaninda
+wire'dan byte akmaya devam ederken (64kbps) WebCodecs output callback 17 frame'de duruyor,
+queue=0 state=configured. Bitrate/fps stats dogru olcuyor — sorun decoder tarafinda. Suphe:
+harness sentetik capture statik icerikte encoder frame-skip yapiyor ya da delta zinciri bozuk.
+Gercek hareketli icerikte (PC kullanicisi) reproduce edilmeli — edilirse keyframe istegi
+(control channel) ya da decoder reset gerekebilir.
+
+Yaris fix (2026-11-28): disconnect sonrasi hizli reconnect'te bayat closed/failed push'u yeni
+session'i kapatiyordu — Connect cmd'sinde stale state dusuruluyor + js'de openSession 1.5s guard'i.
+
 Pixel parity kaynak degerleri (macos Theme.swift): accent rgb(46,168,255), cyan rgb(64,219,242),
 hue bandi 0.50-0.82 (sum%1000/1000*0.32 — tam wheel DEGIL), mesh bg white 0.05-0.07 + rgb(10,25,51)
 lacivert (mor/magenta YOK). kart glyph: %40 width, stroke 1.1, url(#gg) beyaz-gri gradient,
