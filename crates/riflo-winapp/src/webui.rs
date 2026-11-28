@@ -22,6 +22,8 @@ struct DeviceJson {
 struct UiState {
     devices: HashMap<String, DeviceJson>,
     session_state: Option<serde_json::Value>,
+    chat_pending: Vec<(bool, String)>,
+    monitor_count: u8,
     pair_code: Option<String>,
     dirty: bool,
 }
@@ -37,6 +39,9 @@ enum Cmd {
     Forget { peer: String },
     Setting { key: String, value: serde_json::Value },
     SessionAction(String),
+    ChatSend(String),
+    QualitySet(String),
+    MonitorSet(u8),
     OpenConnectSheet,
     Input(riflo_protocol::InputMessage),
     JsLog { level: String, text: String },
@@ -65,6 +70,9 @@ fn parse_cmd(body: &str) -> Option<Cmd> {
             level: v.get("level").and_then(|x| x.as_str()).unwrap_or("info").to_string(),
             text: v.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string(),
         }),
+        "chat_send" => Some(Cmd::ChatSend(v.get("text")?.as_str()?.to_string())),
+        "quality_set" => Some(Cmd::QualitySet(v.get("profile")?.as_str()?.to_string())),
+        "monitor_set" => Some(Cmd::MonitorSet(v.get("index")?.as_u64()? as u8)),
         other if other.starts_with("session_") => Some(Cmd::SessionAction(other.to_string())),
         _ => None,
     }
@@ -305,6 +313,7 @@ pub fn run() -> ! {
     let mut builder = Some(builder);
     // aktif session input kanallari — session komutlarini iletmek icin
     let mut active_input_tx: Option<tokio::sync::mpsc::UnboundedSender<riflo_protocol::InputMessage>> = None;
+    let mut active_session: Option<std::sync::Arc<riflo_net::ClientSession>> = None;
     let mut active_peer: Option<String> = None;
 
     event_loop.run(move |event, _, control_flow| {
@@ -362,6 +371,7 @@ pub fn run() -> ! {
                     uilog("webui: disconnect");
                     active_input_tx = None;
                     active_peer = None;
+                    active_session = None;
                     let mut guard = state.lock().unwrap();
                     guard.session_state = Some(serde_json::json!({"state": "closed"}));
                     guard.dirty = true;
@@ -388,7 +398,41 @@ pub fn run() -> ! {
                 }
                 Cmd::SessionAction(action) => {
                     uilog(&format!("webui: {action}"));
-                    // kalite/monitors/files/chat — sonraki fazda session kanalina baglanir
+                }
+                Cmd::ChatSend(text) => {
+                    if let Some(session) = &active_session {
+                        let session = Arc::clone(session);
+                        let text2 = text.clone();
+                        rt_handle.spawn(async move {
+                            let _ = session.send_chat(text2).await;
+                        });
+                        let mut guard = state.lock().unwrap();
+                        guard.chat_pending.push((true, text));
+                        guard.dirty = true;
+                    }
+                }
+                Cmd::QualitySet(profile) => {
+                    uilog(&format!("webui: quality_set {profile}"));
+                    if let Some(session) = &active_session {
+                        let session = Arc::clone(session);
+                        let q = match profile.as_str() {
+                            "fluent" => riflo_protocol::Quality::Fluent,
+                            "sharp" => riflo_protocol::Quality::Sharp,
+                            _ => riflo_protocol::Quality::Balanced,
+                        };
+                        rt_handle.spawn(async move {
+                            let _ = session.send_quality_profile(q).await;
+                        });
+                    }
+                }
+                Cmd::MonitorSet(index) => {
+                    uilog(&format!("webui: monitor_set {index}"));
+                    if let Some(session) = &active_session {
+                        let session = Arc::clone(session);
+                        rt_handle.spawn(async move {
+                            let _ = session.select_monitor(index).await;
+                        });
+                    }
                 }
                 Cmd::Input(msg) => {
                     if let Some(tx) = &active_input_tx {
@@ -405,12 +449,26 @@ pub fn run() -> ! {
         // egui UiEvent'lerini isle (connect_shared sonuclari)
         while let Ok(ev) = uievent_rx.try_recv() {
             match ev {
-                crate::app::UiEvent::SessionStarted { peer, session: _, frame_slot: _, input_tx } => {
+                crate::app::UiEvent::SessionStarted { peer, session, frame_slot: _, input_tx } => {
                     uilog(&format!("webui: session started {peer}"));
+                    let count = crate::client::monitor_count_for(&session);
+                    let tx = uievent_tx.clone();
+                    let peer_cb = peer.clone();
+                    session.set_chat_callback(Box::new(move |text| {
+                        let _ = tx.send(crate::app::UiEvent::ChatMessage { peer: peer_cb.clone(), text });
+                    }));
                     active_input_tx = Some(input_tx);
                     active_peer = Some(peer);
+                    active_session = Some(session);
                     let mut guard = state.lock().unwrap();
-                    guard.session_state = Some(serde_json::json!({"state": "connected"}));
+                    guard.monitor_count = count;
+                    guard.session_state = Some(serde_json::json!({"state": "connected", "monitors": count}));
+                    guard.dirty = true;
+                }
+                crate::app::UiEvent::ChatMessage { peer: _, text } => {
+                    uilog(&format!("webui: chat geldi: {}", &text[..text.len().min(40)]));
+                    let mut guard = state.lock().unwrap();
+                    guard.chat_pending.push((false, text));
                     guard.dirty = true;
                 }
                 crate::app::UiEvent::SessionFailed { peer, error } => {
@@ -466,6 +524,12 @@ pub fn run() -> ! {
                 guard.dirty = false;
                 let devices: Vec<&DeviceJson> = guard.devices.values().collect();
                 let mut payload = serde_json::json!({ "devices": devices });
+                if !guard.chat_pending.is_empty() {
+                    let msgs: Vec<serde_json::Value> = guard.chat_pending.drain(..)
+                        .map(|(me, text)| serde_json::json!({"me": me, "text": text}))
+                        .collect();
+                    payload["chat"] = serde_json::json!(msgs);
+                }
                 if let Some(ss) = &guard.session_state {
                     payload["session"] = ss.clone();
                     // session durumu tek seferlik — tekrar gonderme
