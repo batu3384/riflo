@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include <windows.h>
@@ -31,9 +32,9 @@ class HevcMftDecoder {
   HevcMftDecoder& operator=(const HevcMftDecoder&) = delete;
 
   // Decoder'i kurar: donanim tercihli enum, sync MFT, streaming mesajlari.
-  // Boyut bilinmeden kurulur — store HEVC decoder frame size olmadan output
-  // type kabul etmez; ilk MF_E_TRANSFORM_STREAM_CHANGE'de gercek boyutla
-  // output type kurulur (kanitli akis).
+  // Store HEVC decoder output type olmadan input islemedigi icin kanitli
+  // nominal 640x480 type ile baslatilir; ilk MF_E_TRANSFORM_STREAM_CHANGE'de
+  // gercek boyutla output type kurulur.
   // MFStartup burada cagrilir (refcount'lu, coklu cagri guvenli).
   bool Initialize();
 
@@ -73,5 +74,10 @@ class HevcMftDecoder {
 // wire.rs'deki length_prefixed_to_annexb portu.
 void LengthPrefixedToAnnexb(const uint8_t* data, size_t size,
                             std::vector<uint8_t>* out);
+
+// İlk PC dogrulamasinin sinirli teshis logu — method-channel istatistikleri
+// dart tarafinda decodeErrors'i disa acmadigi icin native hata ayiklama tek
+// guvenilir kanal. Per-frame degil yalnizca sinirli kurulum/hata olaylari.
+void NativeVideoLog(const std::string& line);
 
 #endif  // RUNNER_HEVC_DECODER_H_

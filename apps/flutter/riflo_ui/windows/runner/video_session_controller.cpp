@@ -10,33 +10,69 @@ int64_t NowTicks() {
       .count();
 }
 
-inline uint8_t Clamp8(int v) {
+__forceinline uint8_t Clamp8(int v) {
   return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
 }
 
 }  // namespace
 
-void ConvertNv12ToRgba(const uint8_t* nv12, int width, int height,
-                       uint8_t* rgba_out) {
+void ConvertNv12ToRgbaRows(const uint8_t* nv12, int width, int height,
+                           int row_begin, int row_end, uint8_t* rgba_out) {
   const uint8_t* y_plane = nv12;
   const uint8_t* uv_plane = nv12 + static_cast<size_t>(width) * height;
-  for (int row = 0; row < height; ++row) {
-    const uint8_t* y_row = y_plane + static_cast<size_t>(row) * width;
-    const uint8_t* uv_row = uv_plane + static_cast<size_t>(row / 2) * width;
-    uint8_t* out_row = rgba_out + static_cast<size_t>(row) * width * 4;
+  for (int row = row_begin; row < row_end; ++row) {
+    const uint8_t* y_px = y_plane + static_cast<size_t>(row) * width;
+    const uint8_t* uv_px = uv_plane + static_cast<size_t>(row / 2) * width;
+    uint8_t* out_px = rgba_out + static_cast<size_t>(row) * width * 4;
     for (int col = 0; col < width; ++col) {
-      // BT.601 limited -> full range, 8-bit fixed point (<<8).
-      const int c = static_cast<int>(y_row[col]) - 16;
-      const int d = static_cast<int>(uv_row[(col / 2) * 2]) - 128;
-      const int e = static_cast<int>(uv_row[(col / 2) * 2 + 1]) - 128;
+      // BT.601 limited -> full range, 8-bit fixed point (<<8). Debug Windows
+      // build'inde /Od yuzunden multiply/assignment sayisi da kritik — y/uv/out
+      // pointer'lari iterator gibi ilerletilir (per-pixel indeks carpimi yok).
+      const int c = static_cast<int>(*y_px++) - 16;
+      const int d = static_cast<int>(uv_px[0]) - 128;
+      const int e = static_cast<int>(uv_px[1]) - 128;
+      if ((col & 1) != 0) {
+        uv_px += 2;
+      }
       const int r = (298 * c + 409 * e + 128) >> 8;
       const int g = (298 * c - 100 * d - 208 * e + 128) >> 8;
       const int b = (298 * c + 516 * d + 128) >> 8;
-      uint8_t* px = out_row + col * 4;
-      px[0] = Clamp8(r);
-      px[1] = Clamp8(g);
-      px[2] = Clamp8(b);
-      px[3] = 255;
+      out_px[0] = Clamp8(r);
+      out_px[1] = Clamp8(g);
+      out_px[2] = Clamp8(b);
+      out_px[3] = 255;
+      out_px += 4;
+    }
+  }
+}
+
+void ConvertNv12ToRgba(const uint8_t* nv12, int width, int height,
+                       uint8_t* rgba_out) {
+  // 1280x720 debug skaler donusum tek cekirdekte input fps'in cok altinda
+  // kaliyordu; satir bantlari disjoint oldugundan kisa omurlu worker'larla
+  // bolunur. 4 bant i5-10300H'in fiziksel cekirdek sayisini asmadan MFT
+  // worker'in 60fps beslemesine yeterli headroom birakir.
+  constexpr int kBands = 4;
+  if (height < kBands * 8) {
+    ConvertNv12ToRgbaRows(nv12, width, height, 0, height, rgba_out);
+    return;
+  }
+  const int rows_per_band = (height + kBands - 1) / kBands;
+  std::thread workers[kBands - 1];
+  for (int band = 1; band < kBands; ++band) {
+    const int begin = band * rows_per_band;
+    const int end = (begin + rows_per_band < height) ? begin + rows_per_band : height;
+    if (begin >= end) {
+      continue;
+    }
+    workers[band - 1] = std::thread(ConvertNv12ToRgbaRows, nv12, width, height,
+                                    begin, end, rgba_out);
+  }
+  const int first_end = rows_per_band < height ? rows_per_band : height;
+  ConvertNv12ToRgbaRows(nv12, width, height, 0, first_end, rgba_out);
+  for (auto& worker : workers) {
+    if (worker.joinable()) {
+      worker.join();
     }
   }
 }

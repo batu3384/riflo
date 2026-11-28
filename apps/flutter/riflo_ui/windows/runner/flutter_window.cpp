@@ -2,6 +2,7 @@
 
 #include <map>
 #include <optional>
+#include <string>
 #include <variant>
 #include <vector>
 
@@ -87,10 +88,13 @@ bool FlutterWindow::OnCreate() {
   video_channel_->SetMethodCallHandler(
       [controller](const auto& call, auto result) {
         if (call.method_name() == "init") {
+          NativeVideoLog("native: init enter");
+          const int64_t texture_id = controller->EnsureTextureRegistered();
+          NativeVideoLog("native: init texture id=" +
+                         std::to_string(texture_id));
           flutter::EncodableMap map;
           map[flutter::EncodableValue("textureId")] =
-              flutter::EncodableValue(
-                  static_cast<int64_t>(controller->EnsureTextureRegistered()));
+              flutter::EncodableValue(texture_id);
           result->Success(flutter::EncodableValue(map));
           return;
         }

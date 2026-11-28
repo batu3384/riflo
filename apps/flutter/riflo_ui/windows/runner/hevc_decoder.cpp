@@ -1,6 +1,9 @@
 #include "hevc_decoder.h"
 
+#include <atomic>
+#include <cstdio>
 #include <cstring>
+#include <mutex>
 
 #include <mferror.h>
 #include <mfidl.h>
@@ -10,6 +13,14 @@ using Microsoft::WRL::ComPtr;
 namespace {
 
 constexpr uint32_t kDecodeOutputBufferSize = 16 * 1024 * 1024;
+constexpr uint32_t kInitialDecodeWidth = 640;
+constexpr uint32_t kInitialDecodeHeight = 480;
+
+std::string HrHex(HRESULT hr) {
+  char buf[32] = {};
+  sprintf_s(buf, "0x%08lx", static_cast<unsigned long>(hr));
+  return std::string(buf);
+}
 
 // IMFActivate uzerinden MFT dostu adi — teshis icin (kanitli rust portu).
 // Kullanilmiyor ama ilk PC dogrulamasinda hangi decoder'in secildigini
@@ -31,6 +42,27 @@ bool MakeDecodeType(REFGUID subtype, ComPtr<IMFMediaType>* out) {
 }
 
 }  // namespace
+
+void NativeVideoLog(const std::string& line) {
+  static const bool enabled = [] {
+    char value[8] = {};
+    size_t len = 0;
+    return getenv_s(&len, value, sizeof(value), "RIFLO_NATIVE_VIDEO_LOG") == 0 &&
+           len > 1;
+  }();
+  if (!enabled) {
+    return;
+  }
+  static std::mutex log_mutex;
+  std::lock_guard<std::mutex> lock(log_mutex);
+  FILE* file = nullptr;
+  if (fopen_s(&file, "C:\\tmp\\riflo-native-video.log", "a") == 0 &&
+      file != nullptr) {
+    fprintf(file, "[%llu] %s\n", static_cast<unsigned long long>(GetTickCount64()),
+            line.c_str());
+    fclose(file);
+  }
+}
 
 void LengthPrefixedToAnnexb(const uint8_t* data, size_t size,
                             std::vector<uint8_t>* out) {
@@ -85,6 +117,8 @@ bool HevcMftDecoder::Initialize() {
   // donanimsiz da calisir (decode.rs yorumu).
   HRESULT hr = MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, MFT_ENUM_FLAG_SYNCMFT,
                          &input_info, &output_info, &activates, &count);
+  NativeVideoLog("mft: enum hr=" + HrHex(hr) +
+                 " count=" + std::to_string(count));
   if (FAILED(hr) || activates == nullptr || count == 0) {
     return false;
   }
@@ -110,6 +144,7 @@ bool HevcMftDecoder::Initialize() {
     }
   }
   CoTaskMemFree(activates);
+  NativeVideoLog(std::string("mft: initialize ") + (built ? "ok" : "failed"));
   return built;
 }
 
@@ -118,19 +153,55 @@ bool HevcMftDecoder::ConfigureDecoder(ComPtr<IMFTransform> transform) {
   if (!MakeDecodeType(MFVideoFormat_HEVC_ES, &input_type)) {
     return false;
   }
-  // Boyut bilinmiyor: input type minimal birakilir. decode.rs yorumu:
-  // store HEVC decoder output type validasyonunda input frame size okur —
-  // frame size bilinmedigi icin output type hic kurulmaz; ilk stream
-  // change'de gercek boyutla kurulur.
-  if (FAILED(transform->SetInputType(0, input_type.Get(), 0))) {
+  // Store HEVC decoder output type validasyonunda input frame size okur;
+  // output type'siz da input'u islemiyor. Gercek boyut ilk stream change'de
+  // duzeltilir — buradaki 640x480 yalniz decoder'i baslatan kanitli nominal
+  // boyut (riflo-winapp uretim yoluyla ayni).
+  const UINT64 initial_frame_size =
+      (static_cast<UINT64>(kInitialDecodeWidth) << 32) | kInitialDecodeHeight;
+  input_type->SetUINT64(MF_MT_FRAME_SIZE, initial_frame_size);
+  input_type->SetUINT64(MF_MT_FRAME_RATE, (60ULL << 32) | 1);
+  input_type->SetUINT32(MF_MT_INTERLACE_MODE, 2);
+  input_type->SetUINT64(MF_MT_PIXEL_ASPECT_RATIO, (1ULL << 32) | 1);
+  const HRESULT input_hr = transform->SetInputType(0, input_type.Get(), 0);
+  NativeVideoLog("mft: SetInputType " + HrHex(input_hr));
+  if (FAILED(input_hr)) {
     return false;
   }
-  // output type: decoder'in onerdigi ilk tip denenir — boyut bilinmeden
-  // store HEVC decoder reddeder; bu durumda output type'siz devam edilir.
+
+  // Once decoder'in onerdigi ilk tip denenir. Kabul etmezse eksiksiz NV12
+  // type kurulur — decode.rs'deki kanitli akis; store HEVC decoder nominal
+  // range ve frame size attribute'lari olmadan output type'i reddediyor.
+  bool output_set = false;
   ComPtr<IMFMediaType> output_type;
-  if (SUCCEEDED(transform->GetOutputAvailableType(0, 0, &output_type)) &&
-      output_type.Get() != nullptr) {
-    transform->SetOutputType(0, output_type.Get(), 0);
+  const HRESULT available_hr =
+      transform->GetOutputAvailableType(0, 0, &output_type);
+  if (SUCCEEDED(available_hr) && output_type.Get() != nullptr) {
+    const HRESULT proposed_hr =
+        transform->SetOutputType(0, output_type.Get(), 0);
+    output_set = SUCCEEDED(proposed_hr);
+    NativeVideoLog("mft: proposed output " + HrHex(proposed_hr));
+  } else {
+    NativeVideoLog("mft: no proposed output " + HrHex(available_hr));
+  }
+  if (!output_set) {
+    ComPtr<IMFMediaType> handmade;
+    if (!MakeDecodeType(MFVideoFormat_NV12, &handmade)) {
+      return false;
+    }
+    handmade->SetUINT64(MF_MT_FRAME_SIZE, initial_frame_size);
+    handmade->SetUINT64(MF_MT_FRAME_RATE, (60ULL << 32) | 1);
+    handmade->SetUINT32(MF_MT_INTERLACE_MODE, 2);
+    handmade->SetUINT64(MF_MT_PIXEL_ASPECT_RATIO, (1ULL << 32) | 1);
+    handmade->SetUINT32(MF_MT_FIXED_SIZE_SAMPLES, 1);
+    handmade->SetUINT32(MF_MT_ALL_SAMPLES_INDEPENDENT, 1);
+    handmade->SetUINT32(
+        MF_MT_SAMPLE_SIZE, kInitialDecodeWidth * kInitialDecodeHeight * 3 / 2);
+    handmade->SetUINT32(MF_MT_DEFAULT_STRIDE, kInitialDecodeWidth);
+    handmade->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, 1);
+    const HRESULT handmade_hr =
+        transform->SetOutputType(0, handmade.Get(), 0);
+    NativeVideoLog("mft: handmade output " + HrHex(handmade_hr));
   }
 
   ComPtr<IMFSample> output_sample;
@@ -191,11 +262,19 @@ bool HevcMftDecoder::Decode(const uint8_t* data, size_t size,
 
   // decoder input'i kabul etmeyebilir (MF_E_NOTACCEPTING) — drain sonrasi retry
   HRESULT input_result = transform_->ProcessInput(0, input_sample.Get(), 0);
+  static std::atomic<uint32_t> input_log_count = 0;
+  if (input_log_count.fetch_add(1) < 8) {
+    NativeVideoLog("mft: ProcessInput " + HrHex(input_result) +
+                   " bytes=" + std::to_string(annexb_scratch_.size()));
+  }
   if (FAILED(input_result)) {
     if (!DrainOutput(timestamp_hns, out_frames)) {
       return false;
     }
-    if (FAILED(transform_->ProcessInput(0, input_sample.Get(), 0))) {
+    const HRESULT retry_result =
+        transform_->ProcessInput(0, input_sample.Get(), 0);
+    NativeVideoLog("mft: ProcessInput retry " + HrHex(retry_result));
+    if (FAILED(retry_result)) {
       return false;
     }
     return true;
@@ -233,7 +312,14 @@ bool HevcMftDecoder::RefreshOutputType() {
     if (SUCCEEDED(MFCreateMemoryBuffer(size, &buffer))) {
       output_sample_->AddBuffer(buffer.Get());
     }
-    return SUCCEEDED(transform_->SetOutputType(0, candidate.Get(), 0));
+    const HRESULT set_hr = transform_->SetOutputType(0, candidate.Get(), 0);
+    NativeVideoLog("mft: refresh output " + HrHex(set_hr) +
+                   " sampleSize=" + std::to_string(size));
+    return SUCCEEDED(set_hr);
+  }
+  static std::atomic<uint32_t> refresh_fail_logs = 0;
+  if (refresh_fail_logs.fetch_add(1) < 4) {
+    NativeVideoLog("mft: refresh output — nv12 type yok");
   }
   return false;
 }
@@ -263,6 +349,10 @@ bool HevcMftDecoder::DrainOutput(int64_t timestamp_hns,
       data.pEvents->Release();
     }
     if (FAILED(result)) {
+      static std::atomic<uint32_t> output_error_logs = 0;
+      if (output_error_logs.fetch_add(1) < 16) {
+        NativeVideoLog("mft: ProcessOutput err " + HrHex(result));
+      }
       // MF_E_TRANSFORM_STREAM_CHANGE: decoder gercek boyutlari bitstream'den
       // ogrendi — output type yenilenip drain'e devam edilir. Bu olmazsa
       // boyut uyusmazliginda decoder hic kare uretmez.
@@ -280,14 +370,26 @@ bool HevcMftDecoder::DrainOutput(int64_t timestamp_hns,
     }
 
     DWORD total_length = 0;
-    if (SUCCEEDED(output_sample_->GetTotalLength(&total_length)) &&
-        total_length > 0) {
+    const HRESULT length_hr = output_sample_->GetTotalLength(&total_length);
+    static std::atomic<uint32_t> output_success_logs = 0;
+    if (output_success_logs.fetch_add(1) < 8) {
+      NativeVideoLog("mft: ProcessOutput ok len=" +
+                     std::to_string(total_length) +
+                     " lenHr=" + HrHex(length_hr));
+    }
+    if (SUCCEEDED(length_hr) && total_length > 0) {
       ComPtr<IMFMediaBuffer> out_buffer;
       if (SUCCEEDED(output_sample_->GetBufferByIndex(0, &out_buffer)) &&
           out_buffer.Get() != nullptr) {
         uint32_t width = 0;
         uint32_t height = 0;
         OutputDimensions(&width, &height);
+        static std::atomic<uint32_t> dimension_logs = 0;
+        if (dimension_logs.fetch_add(1) < 4) {
+          NativeVideoLog("mft: decoded dimensions " +
+                         std::to_string(width) + "x" +
+                         std::to_string(height));
+        }
 
         DecodedFrame frame;
         frame.width = width;
