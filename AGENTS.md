@@ -17,14 +17,18 @@ tek kare saniliyordu, bitstream corruption decoder kilitlenmesinin kokuydu);
 macOS encoder MaxKeyFrameIntervalDuration=2sn (oncesi periyodik keyframe HIC
 yoktu — wire'da sifir keyframe'in sebebi).
 
-VIDEO PIPELINE TESHIS DURUMU (de6a637 sonrasi): wire dogrulandi — NAL format
-dogru (annexb start code + HEVC TRAIL_R), ring 48 frame ardisk ve keyframe'ler
-MEVCUT (eviction hipotezi curutuldu), gap yok, decoder configured+queue=0.
-Yani client-side pipeline artik saglikli gorunuyor. Decode output'un dusuk
-olcusunun (~3fps) muhtemel koku HOST tarafi: harness encoder pacing'i
-(zombi harness %889 CPU gozlemlenmisti — software encode isareti). VideoToolbox
-hardware encode kullaniyor mu, frame uretim hizi kac fps — siradaki investigasyon
-harness/host tarafinda. Kalici mimari cozum yine F4: push-based binary pipe.
+VIDEO PIPELINE KESIN TESHis (2026-11-28 aksam, olcumlu): wire'dan seqRate=126fps
+geliyor ama decoder output 3fps — %97.6 frame decoder'da drop. Host/encoder
+SAGLIKLI (yuksek fps uretiyor), sorun client WebCodecs tarafinda: keyframe'ler
+decode ediliyor, delta'lar sessizce drop (queue=0, configured, error callback
+ateslenmiyor). Supheliler oncelikli: (1) timestamp seq*33333 — 30fps spacing
+varsayiyor ama stream 126fps geliyor, monotonic-olmayan spacing decoder'i
+karistiriyor olabilir; (2) annexb conversion coklu-NAL frame'lerde; (3) HEVC
+reference chain (VPS/SPS/PPS inline yalnizca keyframe'lerde — delta'larin
+decode edilebilmesi teoride onceki reference'a bagli, keyframe sonrasi ilk
+delta'larin bile drop'u reference tutarsizligina isaret). Ilk test: timestamp'i
+monotonic artan sayacla degistir (seq yerine frame counter * gercek fps araligi).
+Kalici mimari cozum yine F4: push-based binary pipe + proper jitter buffer.
 
 ## webui oturum notlari (2026-11-28 gecesi, commit 8b086b3 sonrasi) — EN GUNCEL
 
