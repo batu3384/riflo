@@ -3,6 +3,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use crate::frb_generated::StreamSink;
 
+mod host_media;
+
 /// FRB 2.11.1'in Dart tarafinda cancellation bildirimi yok; iptal edilen
 /// async-generator ancak porta yeni bir mesaj gelince uyanir. Seyrek event'li
 /// stream'lerde bu mesaj keepalive ile garanti edilir. Gercek event'ler
@@ -26,9 +28,26 @@ fn spike_runtime() -> &'static tokio::runtime::Runtime {
     RT.get_or_init(|| tokio::runtime::Runtime::new().expect("spike runtime"))
 }
 
+#[cfg(target_os = "windows")]
+fn dbglog_path() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("riflo-flutter-dbg.log")
+}
+
+#[cfg(not(target_os = "windows"))]
+fn dbglog_path() -> PathBuf {
+    PathBuf::from("/tmp/riflo-flutter-dbg.log")
+}
+
 fn dbglog(msg: &str) {
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("/tmp/riflo-flutter-dbg.log") {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dbglog_path())
+    {
         let _ = writeln!(f, "{}", msg);
     }
 }
@@ -156,6 +175,7 @@ struct SpikeState {
     advertiser: StdMutex<Option<riflo_net::MdnsAdvertiser>>,
     accept_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
     host_sessions: StdMutex<Vec<Arc<riflo_net::HostSession>>>,
+    host_media: host_media::HostMediaState,
     host_events: tokio::sync::broadcast::Sender<HostEvent>,
     /// PairingState PIN'i guvenlik geregi geri okutamaz; yalnizca UI'da gostermek
     /// icin arm aninda uretilen kopya burada tutulur. Kullanilinca/disarm'da silinir.
@@ -318,6 +338,7 @@ async fn ensure_spike_state(device_name: Option<String>) -> anyhow::Result<Arc<S
         advertiser: StdMutex::new(None),
         accept_task: StdMutex::new(None),
         host_sessions: StdMutex::new(Vec::new()),
+        host_media: host_media::HostMediaState::new(),
         host_events,
         pairing_pin: StdMutex::new(None),
     });
@@ -1271,15 +1292,16 @@ fn spawn_inbound_host_session(connection: riflo_net::RifloConnection, state: Arc
     let peer = connection.remote_peer();
     let device_name = state.device_name.lock().expect("device-name").clone();
     spike_runtime().spawn(async move {
-        // Not: ekran capture/encoder pipeline'i Faz 2 video diliminin konusu. Bu
-        // HostSession transport+control handshake'i gercektir; media gönderen yoktur.
+        // Windows'ta gercek DXGI/MFT host medya motoru; diger platformlarda host_media
+        // transport-only fallback uretir ve mevcut macOS derleme/davranisi korunur.
+        let hooks = state.host_media.session_hooks();
         let session = riflo_net::HostSession::new(
             connection,
-            Arc::new(riflo_net::NoopEncoderControl),
-            Box::new(|_| {}),
-            Box::new(|_| {}),
+            hooks.encoder,
+            hooks.input,
+            hooks.clipboard,
             1100,
-            Box::new(|_| {}),
+            hooks.monitor,
             &device_name,
         ).await;
         let session = match session {
@@ -1293,11 +1315,13 @@ fn spawn_inbound_host_session(connection: riflo_net::RifloConnection, state: Arc
             let _ = state.trusted.touch(&key);
         }
         state.host_sessions.lock().expect("host-sessions").push(Arc::clone(&session));
+        let media_stop = state.host_media.register_session(&session);
         emit_host_event(&state, "session_started", peer);
         while !session.connection().is_closed() {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
         session.shutdown();
+        media_stop.store(true, Ordering::Relaxed);
         state.host_sessions.lock().expect("host-sessions")
             .retain(|item| !Arc::ptr_eq(item, &session));
         emit_host_event(&state, "session_ended", peer);
@@ -1391,7 +1415,8 @@ fn ensure_host_accept_loop(state: &Arc<SpikeState>) {
 }
 
 /// Sharing toggle: mDNS advertise + inbound pairing accept loop.
-/// Media capture bu dilimde yok; trusted session transport seviyesinde kabul edilir.
+/// Windows'ta ilk acilista paylasilan capture/encode/audio pipeline'i da kurulur;
+/// diger platformlarda host_media no-op fallback'tir.
 pub async fn set_sharing_enabled(enabled: bool) -> anyhow::Result<()> {
     let state = require_state()?;
     if enabled {
@@ -1409,6 +1434,7 @@ pub async fn set_sharing_enabled(enabled: bool) -> anyhow::Result<()> {
         ).map_err(|e| anyhow::anyhow!("mdns advertise: {e}"))?;
         *state.advertiser.lock().expect("advertiser") = Some(advertiser);
         state.host_enabled.store(true, Ordering::Relaxed);
+        state.host_media.ensure_started();
         ensure_host_accept_loop(&state);
         dbglog("host: sharing acildi");
         return Ok(());
