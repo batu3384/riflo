@@ -448,6 +448,13 @@ pub fn clipboard_apply_callback() -> impl FnMut(riflo_protocol::ClipboardMessage
             riflo_protocol::ClipboardMessage::Text(text) => ClipboardContent::Text(text),
             riflo_protocol::ClipboardMessage::ImagePng(png) => ClipboardContent::Png(png),
         };
+        // e2e observability: remote pano uygulama kaniti — metin truncate edilir
+        if let ClipboardContent::Text(t) = &content {
+            static CLIP_LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            if CLIP_LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 4 {
+                crate::diag::dlog(&format!("host: remote pano text len={} ilk={:?}", t.len(), &t[..t.len().min(32)]));
+            }
+        }
         let _ = sync.apply_remote(&content);
     }
 }

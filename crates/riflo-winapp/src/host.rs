@@ -332,8 +332,16 @@ fn spawn_session(connection: riflo_net::RifloConnection, state: Arc<HostState>) 
         let injection = Arc::new(InjectionBridge::new());
         let input_callback = {
             let injection = Arc::clone(&injection);
-            Box::new(move |message: riflo_protocol::InputMessage| injection.handle(message))
-                as Box<dyn FnMut(riflo_protocol::InputMessage) + Send>
+            // e2e observability: ilk input event'leri loglanir — mac/ios client'tan
+            // injection zincirinin uctan uca kaniti ssh/winstation tuzagina dusmeden
+            Box::new(move |message: riflo_protocol::InputMessage| {
+                static INPUT_LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                let n = INPUT_LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if n < 6 {
+                    crate::shared::uilog(&format!("host: input #{n} {:?}", std::mem::discriminant(&message)));
+                }
+                injection.handle(message)
+            }) as Box<dyn FnMut(riflo_protocol::InputMessage) + Send>
         };
         let clipboard_callback = Box::new(clipboard_apply_callback())
             as Box<dyn FnMut(riflo_protocol::ClipboardMessage) + Send>;

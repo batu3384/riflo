@@ -343,6 +343,21 @@ func connectMain() {
         )
         print("CONNECT PASS: oturum kuruldu — host onayı kabul edildi")
         fflush(stdout)
+        // input e2e: pc tarafinda cursor pozisyonu degisimi observable kanit.
+        // absolute normalize 0-65535 — 32768,32768 ekran merkezi
+        Thread.detachNewThread {
+            Thread.sleep(forTimeInterval: 2)
+            try? session.sendInput(.mouseMoveAbsolute(x: 32768, y: 32768))
+            Thread.sleep(forTimeInterval: 0.3)
+            try? session.sendInput(.mouseButton(button: 0, down: true))
+            try? session.sendInput(.mouseButton(button: 0, down: false))
+            print("e2e-connect: input gonderildi (merkez+click)")
+            fflush(stdout)
+            // pano e2e: metin host panosuna yazilmali
+            try? session.sendClipboardText("mac-to-pc-pano-e2e")
+            print("e2e-connect: pano gonderildi")
+            fflush(stdout)
+        }
         // onay/red ayrımı: red veya timeout'da host session'ı kapatır —
         // isClosed seyri kararın gerçekten uygulandığını kanıtlar
         for tick in 1...40 {
