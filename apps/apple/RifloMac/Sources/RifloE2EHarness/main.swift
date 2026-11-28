@@ -9,6 +9,7 @@ nonisolated(unsafe) var gSendVideoOk = 0
 /// İstemci anahtar kare istediğinde (decoder ilk kareyi kaçırdıysa) gerçek host gibi yanıt verilir.
 nonisolated(unsafe) var gKeyframeRequested = false
 nonisolated(unsafe) var gSendVideoErr = 0
+nonisolated(unsafe) var gSendVideoErrStreak = 0
 let gInstrLock = NSLock()
 
 // Uçtan uca uygulama harness'i: sentetik kare → donanım encode → gerçek QUIC
@@ -352,7 +353,11 @@ func advertiseOnlyMain() {
                         angle += 0.1
                         let x = Int32(32768 + 20000 * cos(angle))
                         let y = Int32(32768 + 20000 * sin(angle))
-                        try? session.sendCursorPosition(x: x, y: y)
+                        do {
+                            try session.sendCursorPosition(x: x, y: y)
+                        } catch {
+                            break // oturum kapandi — zombi thread birikmesin
+                        }
                         Thread.sleep(forTimeInterval: 0.1)
                     }
                 }
@@ -407,10 +412,12 @@ func streamSyntheticVideo(session: RifloSession) {
                 )
                 gInstrLock.lock()
                 gSendVideoOk += 1
+                gSendVideoErrStreak = 0
                 gInstrLock.unlock()
             } catch {
                 gInstrLock.lock()
                 gSendVideoErr += 1
+                gSendVideoErrStreak += 1
                 gInstrLock.unlock()
             }
         }
@@ -422,12 +429,18 @@ func streamSyntheticVideo(session: RifloSession) {
         // istemci hoparlörden yüksek, sert bir cızırtı çalıyordu.
         let pcm = [Int16](repeating: 0, count: 1920)
         while true {
-            try? session.sendAudioPcm(pcm)
+            do {
+                try session.sendAudioPcm(pcm)
+            } catch {
+                break // oturum kapandi — zombi thread birikmesin
+            }
             usleep(20_000)
         }
     }
     var index = 0
-    while true {
+    // ardisik send hatasi = oturum kapandi; oncesi while true zombi encoder
+    // biriktiriyordu — her connect'te yeni encoder, hicbiri olmuyordu (cpu %575)
+    while gSendVideoErrStreak < 30 {
         guard let frame = makeMovingNV12Frame(width: width, height: height, frameIndex: index) else { return }
         let pts = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         gInstrLock.lock()
@@ -635,10 +648,12 @@ print("e2e-harness: oturum kuruldu, encode başlıyor (offset: \(decodeSink.cloc
                 )
                 gInstrLock.lock()
                 gSendVideoOk += 1
+                gSendVideoErrStreak = 0
                 gInstrLock.unlock()
             } catch {
                 gInstrLock.lock()
                 gSendVideoErr += 1
+                gSendVideoErrStreak += 1
                 gInstrLock.unlock()
             }
         }
