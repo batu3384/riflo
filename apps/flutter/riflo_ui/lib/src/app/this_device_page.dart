@@ -1,0 +1,578 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+
+import '../data/device_directory.dart';
+import '../theme/riflo_theme.dart';
+import '../theme/riflo_theme_ext.dart';
+import 'riflo_strings.dart';
+import 'riflo_widgets.dart';
+
+class ThisDevicePage extends StatefulWidget {
+  const ThisDevicePage({super.key, required this.directory});
+  final RifloDirectory directory;
+
+  @override
+  State<ThisDevicePage> createState() => _ThisDevicePageState();
+}
+
+class _ThisDevicePageState extends State<ThisDevicePage> {
+  Timer? _timer;
+  bool _pairingVisible = false;
+  String _qrPayload = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _refreshPairing(),
+    );
+  }
+
+  Future<void> _refreshPairing() async {
+    if (!_pairingVisible || !widget.directory.localInfo.sharingEnabled) return;
+    final status = await widget.directory.pairingStatus();
+    if (status != 'valid') {
+      try {
+        await widget.directory.beginPairing();
+        await _loadQr();
+      } catch (_) {}
+    }
+  }
+
+  Future<void> _loadQr() async {
+    try {
+      final payload = await widget.directory.pairingQrPayload();
+      if (mounted) setState(() => _qrPayload = payload);
+    } catch (_) {}
+  }
+
+  Future<void> _sharingChanged(bool enabled) async {
+    try {
+      await widget.directory.setSharingEnabled(enabled);
+      if (enabled && _pairingVisible) {
+        await widget.directory.beginPairing();
+        await _loadQr();
+      }
+      if (!enabled) setState(() => _pairingVisible = false);
+    } catch (_) {
+      // Directory stream/poll sonraki dogru state'i geri yazar.
+    }
+  }
+
+  Future<void> _togglePairing() async {
+    if (!_pairingVisible) {
+      try {
+        await widget.directory.beginPairing();
+        await _loadQr();
+        if (mounted) setState(() => _pairingVisible = true);
+      } catch (_) {}
+    } else {
+      await widget.directory.endPairing();
+      if (mounted) setState(() => _pairingVisible = false);
+    }
+  }
+
+  Future<void> _copy(String value) async {
+    await Clipboard.setData(ClipboardData(text: value));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text(S.copied), duration: Duration(seconds: 1)),
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: widget.directory,
+      builder: (context, _) {
+        final local = widget.directory.localInfo;
+        final paired = widget.directory.devices
+            .where((d) => d.isPaired)
+            .toList();
+        return SingleChildScrollView(
+          padding: const EdgeInsets.all(RifloSpacing.thisMacPadding),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(
+                maxWidth: RifloSpacing.thisMacMaxWidth,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(S.thisMac, style: RifloTypography.pageTitle),
+                  const SizedBox(height: RifloSpacing.thisMacSectionSpacing),
+                  _HeroCard(local: local, onChanged: _sharingChanged),
+                  if (local.activeSessions > 0) ...[
+                    const SizedBox(height: RifloSpacingX.x14),
+                    GlassCard(
+                      radius: RifloRadius.banner,
+                      tint: RifloColors.warning,
+                      tintOpacity: RifloGlass.tintActiveBanner,
+                      padding: const EdgeInsets.all(RifloSpacing.bannerPadding),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.warning_amber_rounded,
+                            color: RifloColors.warning,
+                          ),
+                          const SizedBox(width: RifloSpacingX.x10),
+                          Expanded(
+                            child: Text(
+                              S.controlledRemotely,
+                              style: RifloTypography.calloutSemibold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (local.sharingEnabled) ...[
+                    const SizedBox(height: RifloSpacing.thisMacSectionSpacing),
+                    _PairingCard(
+                      visible: _pairingVisible,
+                      pin: local.pairingPin,
+                      qrPayload: _qrPayload,
+                      onToggle: _togglePairing,
+                    ),
+                    const SizedBox(height: RifloSpacing.thisMacSectionSpacing),
+                    _InternetAccessCard(
+                      peerId: local.peerId,
+                      onCopy: () => _copy(local.peerId),
+                    ),
+                    const SizedBox(height: RifloSpacing.thisMacSectionSpacing),
+                    _ClientsCard(devices: paired),
+                  ],
+                  const SizedBox(height: RifloSpacing.thisMacSectionSpacing),
+                  _HostOptionsCard(
+                    peerId: local.peerId,
+                    onCopy: () => _copy(local.peerId),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _HeroCard extends StatelessWidget {
+  const _HeroCard({required this.local, required this.onChanged});
+  final dynamic local;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = local.sharingEnabled as bool;
+    final sessions = local.activeSessions as int;
+    return Container(
+      padding: const EdgeInsets.all(RifloSpacing.heroPadding),
+      decoration: ShapeDecoration(
+        shape: RifloRadius.shape(RifloRadius.hero)
+            .copyWith(side: const BorderSide(color: RifloColors.glassBorder)),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            Colors.white.withValues(alpha: RifloOpacityX.heroFillWhite),
+            enabled
+                ? RifloColors.accent.withValues(
+                    alpha: RifloOpacityX.heroAccentRunning,
+                  )
+                : RifloColors.accent.withValues(
+                    alpha: RifloOpacityX.heroAccentStopped,
+                  ),
+          ],
+        ),
+      ),
+      child: Row(
+        children: [
+          SizedBox(
+            width: RifloSpacingX.heroIconWidth,
+            child: Icon(
+              Icons.desktop_mac,
+              size: RifloSpacingX.x42,
+              color: RifloColors.accent.withValues(alpha: 0.9),
+              weight: 100,
+            ),
+          ),
+          const SizedBox(width: RifloSpacingX.x18),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  local.deviceName as String,
+                  style: RifloTypography.sheetTitle,
+                ),
+                const SizedBox(height: RifloSpacingX.x4),
+                Row(
+                  children: [
+                    StatusDot(
+                      size: RifloSpacingX.hostStatusDot,
+                      pulsing: enabled,
+                      color: enabled
+                          ? RifloColors.online
+                          : RifloColors.statusOff,
+                    ),
+                    const SizedBox(width: RifloSpacingX.x7),
+                    Text(
+                      sessions > 0
+                          ? S.devicesConnected(sessions)
+                          : enabled
+                          ? S.readyForConnections
+                          : S.remoteAccessOff,
+                      style: RifloTypography.callout.copyWith(
+                        color: RifloColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          Column(
+            children: [
+              Text(
+                S.remoteAccess,
+                style: RifloTypography.caption.copyWith(
+                  color: RifloColors.textSecondary,
+                ),
+              ),
+              RifloToggle(value: enabled, onChanged: onChanged),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PairingCard extends StatelessWidget {
+  const _PairingCard({
+    required this.visible,
+    required this.pin,
+    required this.qrPayload,
+    required this.onToggle,
+  });
+  final bool visible;
+  final String pin;
+  final String qrPayload;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    return _SettingsStyleCard(
+      title: S.addNewDevice,
+      detail: S.addNewDeviceDetail,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          RifloButton(
+            label: visible ? S.cancel : S.showPairingCode,
+            prominent: !visible,
+            onPressed: onToggle,
+          ),
+          if (visible) ...[
+            const SizedBox(height: RifloSpacingX.x18),
+            Center(
+              child: Column(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(RifloSpacingX.qrPadding),
+                    decoration: ShapeDecoration(
+                      shape: RifloRadius.shape(RifloRadius.qrBox),
+                      color: RifloColorsX.qrBackground,
+                    ),
+                    child: qrPayload.isEmpty
+                        ? const SizedBox(
+                            width: RifloSpacingX.qrImageSize,
+                            height: RifloSpacingX.qrImageSize,
+                            child: Center(child: CircularProgressIndicator()),
+                          )
+                        : QrImageView(
+                            data: qrPayload,
+                            size: RifloSpacingX.qrImageSize,
+                            eyeStyle: const QrEyeStyle(
+                              eyeShape: QrEyeShape.square,
+                              color: RifloColorsX.qrForeground,
+                            ),
+                            dataModuleStyle: const QrDataModuleStyle(
+                              dataModuleShape: QrDataModuleShape.square,
+                              color: RifloColorsX.qrForeground,
+                            ),
+                          ),
+                  ),
+                  const SizedBox(height: RifloSpacingX.pairingCodeSpacing),
+                  Text(
+                    pin.isEmpty ? '······' : pin,
+                    style: RifloTypography.pairingCode.copyWith(
+                      letterSpacing: 8,
+                    ),
+                  ),
+                  const SizedBox(height: RifloSpacingX.x8),
+                  Text(
+                    S.pairingCodeRenewal,
+                    style: RifloTypography.caption.copyWith(
+                      color: RifloColors.textSecondary,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _InternetAccessCard extends StatelessWidget {
+  const _InternetAccessCard({required this.peerId, required this.onCopy});
+  final String peerId;
+  final VoidCallback onCopy;
+
+  @override
+  Widget build(BuildContext context) {
+    return _SettingsStyleCard(
+      title: S.connectFromOtherNetwork,
+      detail: S.internetAccessDetail,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            S.remoteIdentityInstructions,
+            style: RifloTypography.callout.copyWith(
+              color: RifloColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: RifloSpacingX.x10),
+          SelectableText(
+            peerId,
+            style: RifloTypography.mono.copyWith(
+              fontSize: 11,
+              color: RifloColors.textPrimary,
+            ),
+          ),
+          const SizedBox(height: RifloSpacingX.x8),
+          RifloButton(
+            label: S.copyIdentity,
+            onPressed: peerId.isEmpty ? null : onCopy,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ClientsCard extends StatelessWidget {
+  const _ClientsCard({required this.devices});
+  final List<dynamic> devices;
+
+  @override
+  Widget build(BuildContext context) {
+    return _SettingsStyleCard(
+      title: S.devicesCanConnect,
+      detail: devices.isEmpty ? S.noPairedDevices : null,
+      child: devices.isEmpty
+          ? const SizedBox.shrink()
+          : Column(
+              children: [
+                for (final device in devices)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 10),
+                    child: Row(
+                      children: [
+                        Icon(
+                          device.icon as IconData,
+                          color: RifloColors.accent,
+                          size: 18,
+                        ),
+                        const SizedBox(width: RifloSpacingX.x10),
+                        Expanded(
+                          child: Text(
+                            device.displayName as String,
+                            style: RifloTypography.body,
+                          ),
+                        ),
+                        const StatusDot(color: RifloColors.online, size: 6),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+    );
+  }
+}
+
+class _HostOptionsCard extends StatefulWidget {
+  const _HostOptionsCard({required this.peerId, required this.onCopy});
+  final String peerId;
+  final VoidCallback onCopy;
+
+  @override
+  State<_HostOptionsCard> createState() => _HostOptionsCardState();
+}
+
+class _HostOptionsCardState extends State<_HostOptionsCard> {
+  bool _startAtBoot = false;
+  bool _approval = false;
+  bool _lock = false;
+  bool _blank = false;
+  bool _awake = true;
+
+  @override
+  Widget build(BuildContext context) {
+    return _SettingsStyleCard(
+      title: S.options,
+      child: Column(
+        children: [
+          _option(
+            S.startAtBoot,
+            S.startAtBootDetail,
+            _startAtBoot,
+            (v) => setState(() => _startAtBoot = v),
+          ),
+          _option(
+            S.askApproval,
+            S.askApprovalDetail,
+            _approval,
+            (v) => setState(() => _approval = v),
+          ),
+          _option(
+            S.lockOnSessionEnd,
+            null,
+            _lock,
+            (v) => setState(() => _lock = v),
+          ),
+          _option(
+            S.blankDuringSessions,
+            S.blankDuringSessionsDetail,
+            _blank,
+            (v) => setState(() => _blank = v),
+          ),
+          _option(
+            S.keepAwake,
+            S.keepAwakeDetail,
+            _awake,
+            (v) => setState(() => _awake = v),
+          ),
+          const Divider(height: 24, color: RifloColorsX.hairline),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(S.deviceIdentity, style: RifloTypography.headline),
+                    const SizedBox(height: RifloSpacingX.x4),
+                    SelectableText(
+                      widget.peerId.isEmpty
+                          ? S.identityWhenEnabled
+                          : widget.peerId,
+                      style: RifloTypography.mono.copyWith(
+                        fontSize: 10,
+                        color: RifloColors.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                onPressed: widget.peerId.isEmpty ? null : widget.onCopy,
+                icon: const Icon(Icons.copy_rounded, size: 17),
+                color: RifloColors.textSecondary,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _option(
+    String title,
+    String? detail,
+    bool value,
+    ValueChanged<bool> onChanged,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: RifloTypography.body),
+                if (detail != null)
+                  Text(
+                    detail,
+                    style: RifloTypography.caption.copyWith(
+                      color: RifloColors.textSecondary,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          RifloToggle(value: value, onChanged: onChanged),
+        ],
+      ),
+    );
+  }
+}
+
+class _SettingsStyleCard extends StatelessWidget {
+  const _SettingsStyleCard({
+    required this.title,
+    required this.child,
+    this.detail,
+  });
+  final String title;
+  final String? detail;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(RifloSpacing.settingsCardPadding),
+      decoration: ShapeDecoration(
+        shape: RifloRadius.shape(RifloRadius.card)
+            .copyWith(side: const BorderSide(color: RifloColorsX.hairline)),
+        color: RifloColors.settingsCardFill,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: RifloTypography.sectionHeader),
+          if (detail != null) ...[
+            const SizedBox(height: RifloSpacingX.x6),
+            Text(
+              detail!,
+              style: RifloTypography.callout.copyWith(
+                color: RifloColors.textSecondary,
+              ),
+            ),
+          ],
+          const SizedBox(height: RifloSpacingX.settingsContentSpacing),
+          child,
+        ],
+      ),
+    );
+  }
+}

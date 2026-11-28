@@ -1,0 +1,395 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../data/device_directory.dart';
+import '../data/device_model.dart';
+import '../theme/riflo_theme.dart';
+import '../theme/riflo_theme_ext.dart';
+import 'pairing_sheet.dart';
+import 'riflo_strings.dart';
+import 'riflo_widgets.dart';
+
+class LibraryPage extends StatefulWidget {
+  const LibraryPage({
+    super.key,
+    required this.directory,
+    required this.onOpenDevice,
+  });
+  final RifloDirectory directory;
+  final ValueChanged<RifloDevice> onOpenDevice;
+
+  @override
+  State<LibraryPage> createState() => _LibraryPageState();
+}
+
+class _LibraryPageState extends State<LibraryPage> {
+  String _filter = 'All';
+
+  Future<void> _open(RifloDevice device) async {
+    if (!device.isPaired) {
+      final paired = await showPairingSheet(context, widget.directory, device);
+      if (paired == true) widget.onOpenDevice(device);
+      return;
+    }
+    widget.onOpenDevice(device);
+  }
+
+  Future<void> _confirmForget(RifloDevice device) async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: const Color(0xFF181D26),
+        title: Text(S.forgetDeviceTitle, style: RifloTypography.sheetTitle),
+        content: Text(
+          S.forgetDeviceMessage(device.displayName),
+          style: RifloTypography.body.copyWith(
+            color: RifloColors.textSecondary,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text(S.cancel),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: RifloColors.danger),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text(S.forget),
+          ),
+        ],
+      ),
+    );
+    if (yes == true) await widget.directory.forget(device);
+  }
+
+  List<RifloDevice> _filtered(List<RifloDevice> input) {
+    return input
+        .where(
+          (device) => switch (_filter) {
+            'Online' => device.isOnline,
+            'Mac' => device.platform == DevicePlatform.mac,
+            'Windows' => device.platform == DevicePlatform.windows,
+            _ => true,
+          },
+        )
+        .toList(growable: false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: widget.directory,
+      builder: (context, _) {
+        final compact = MediaQuery.sizeOf(context).width < 760;
+        final nearby = _filtered(
+          widget.directory.nearbyDevices.where((d) => d.isOnline).toList(),
+        );
+        final paired = _filtered(widget.directory.pairedDevices);
+        final allEmpty = nearby.isEmpty && paired.isEmpty;
+        final onlineCount = widget.directory.devices
+            .where((device) => device.isOnline)
+            .length;
+        return LayoutBuilder(
+          builder: (context, constraints) {
+            return SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(
+                compact
+                    ? RifloSpacing.libraryPaddingHCompact
+                    : RifloSpacing.libraryPaddingH,
+                compact
+                    ? RifloSpacing.libraryPaddingTopCompact
+                    : RifloSpacing.libraryPaddingTop,
+                compact
+                    ? RifloSpacing.libraryPaddingHCompact
+                    : RifloSpacing.libraryPaddingH,
+                RifloSpacing.libraryPaddingBottom,
+              ),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: RifloSpacing.libraryMaxWidth,
+                    minHeight: constraints.maxHeight - 40,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        S.yourDevices,
+                        style: compact
+                            ? RifloTypographyX.pageTitleCompact
+                            : RifloTypography.pageTitle,
+                      ),
+                      const SizedBox(height: RifloSpacingX.x6),
+                      Text(
+                        allEmpty
+                            ? S.scanningNetwork
+                            : S.deviceSummary(
+                                widget.directory.devices.length,
+                                onlineCount,
+                              ),
+                        style: RifloTypography.body.copyWith(
+                          color: RifloColors.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: RifloSpacingX.x18),
+                      RemoteEntryCard(
+                        onPressed: () => showConnectByIdentitySheet(
+                          context,
+                          widget.directory,
+                        ),
+                      ),
+                      const SizedBox(
+                        height: RifloSpacing.librarySectionSpacing,
+                      ),
+                      if (!allEmpty)
+                        FilterBar(
+                          selected: _filter,
+                          onChanged: (value) => setState(() => _filter = value),
+                        ),
+                      if (allEmpty)
+                        const Padding(
+                          padding: EdgeInsets.only(top: 38),
+                          child: EmptyLibraryState(),
+                        )
+                      else ...[
+                        if (nearby.isNotEmpty) ...[
+                          const SizedBox(height: RifloSpacingX.x18),
+                          const SectionHeader(
+                            title: S.foundNearby,
+                            detail: S.tapToPair,
+                          ),
+                          const SizedBox(height: RifloSpacingX.x10),
+                          Wrap(
+                            spacing: RifloSpacingX.x10,
+                            runSpacing: RifloSpacingX.x10,
+                            children: [
+                              for (final device in nearby)
+                                NearbyPill(
+                                  device: device,
+                                  onPressed: () => _open(device),
+                                ),
+                            ],
+                          ),
+                        ],
+                        if (paired.isNotEmpty) ...[
+                          const SizedBox(
+                            height: RifloSpacing.librarySectionSpacing,
+                          ),
+                          SectionHeader(
+                            title: S.savedDevices,
+                            detail: S.deviceSummary(
+                              paired.length,
+                              paired.where((d) => d.isOnline).length,
+                            ),
+                          ),
+                          const SizedBox(height: RifloSpacingX.x14),
+                          _DeviceGrid(
+                            compact: compact,
+                            devices: paired,
+                            onOpen: _open,
+                            onForget: _confirmForget,
+                          ),
+                        ],
+                        if (nearby.isEmpty && paired.isEmpty)
+                          SizedBox(
+                            height: RifloSpacingX.filterEmptyMinHeight,
+                            child: Center(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    S.noDevicesInFilter,
+                                    style: RifloTypography.body.copyWith(
+                                      color: RifloColors.textSecondary,
+                                    ),
+                                  ),
+                                  TextButton(
+                                    onPressed: () =>
+                                        setState(() => _filter = 'All'),
+                                    child: const Text(S.showAllDevices),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                      ],
+                      if (!widget.directory.localInfo.sharingEnabled) ...[
+                        const SizedBox(
+                          height: RifloSpacing.librarySectionSpacing,
+                        ),
+                        SharingPromptCard(
+                          onPressed: () =>
+                              widget.directory.setSharingEnabled(true),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class _DeviceGrid extends StatelessWidget {
+  const _DeviceGrid({
+    required this.devices,
+    required this.compact,
+    required this.onOpen,
+    required this.onForget,
+  });
+  final List<RifloDevice> devices;
+  final bool compact;
+  final ValueChanged<RifloDevice> onOpen;
+  final ValueChanged<RifloDevice> onForget;
+
+  @override
+  Widget build(BuildContext context) {
+    if (compact) {
+      return Column(
+        children: [
+          for (final device in devices)
+            Padding(
+              padding: const EdgeInsets.only(
+                bottom: RifloSpacing.gridSpacingCompact,
+              ),
+              child: AspectRatio(
+                aspectRatio: RifloSpacingX.previewAspect,
+                child: DeviceCard(
+                  device: device,
+                  compact: true,
+                  onPressed: () => onOpen(device),
+                  onForget: device.isPaired ? () => onForget(device) : null,
+                ),
+              ),
+            ),
+        ],
+      );
+    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final width = constraints.maxWidth;
+        final spacing = RifloSpacing.gridSpacing;
+        var columns =
+            ((width + spacing) / (RifloSpacing.gridMinCardWidth + spacing))
+                .floor()
+                .clamp(1, 6);
+        while (columns > 1 &&
+            (width - (columns - 1) * spacing) / columns >
+                RifloSpacing.gridMaxCardWidth) {
+          columns++;
+        }
+        final cardWidth = (width - (columns - 1) * spacing) / columns;
+        final cardHeight = cardWidth / RifloSpacingX.previewAspect;
+        return GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          itemCount: devices.length,
+          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: columns,
+            mainAxisSpacing: spacing,
+            crossAxisSpacing: spacing,
+            childAspectRatio: cardWidth / cardHeight,
+          ),
+          itemBuilder: (context, index) {
+            final device = devices[index];
+            return DeviceCard(
+              device: device,
+              onPressed: () => onOpen(device),
+              onForget: device.isPaired ? () => onForget(device) : null,
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class RemoteEntryCard extends StatelessWidget {
+  const RemoteEntryCard({super.key, required this.onPressed});
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Pressable(
+      onPressed: onPressed,
+      child: GlassCard(
+        radius: RifloRadius.remoteEntry,
+        padding: const EdgeInsets.all(RifloSpacing.remoteEntryPadding),
+        child: Row(
+          children: [
+            GlassCircle(
+              size: 40,
+              tint: RifloColors.accent,
+              child: const Icon(
+                Icons.language,
+                color: RifloColors.textBright,
+                size: 19,
+              ),
+            ),
+            const SizedBox(width: RifloSpacingX.x12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(S.connectOtherNetwork, style: RifloTypography.headline),
+                  const SizedBox(height: 2),
+                  Text(
+                    S.connectOtherNetworkDetail,
+                    style: RifloTypography.caption.copyWith(
+                      color: RifloColors.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right, color: RifloColors.textSecondary),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class SharingPromptCard extends StatelessWidget {
+  const SharingPromptCard({super.key, required this.onPressed});
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return GlassCard(
+      tint: RifloColors.accent,
+      tintOpacity: RifloGlass.tintSharingPrompt,
+      padding: const EdgeInsets.all(RifloSpacing.sharingPromptPadding),
+      child: Row(
+        children: [
+          const Icon(Icons.ios_share, color: RifloColors.accent),
+          const SizedBox(width: RifloSpacingX.x14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(S.sharingPromptTitle, style: RifloTypography.headline),
+                const SizedBox(height: RifloSpacingX.x4),
+                Text(
+                  S.sharingPromptDetail,
+                  style: RifloTypography.caption.copyWith(
+                    color: RifloColors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: RifloSpacingX.x12),
+          RifloButton(
+            label: S.turnOnRemoteAccess,
+            prominent: true,
+            onPressed: onPressed,
+          ),
+        ],
+      ),
+    );
+  }
+}

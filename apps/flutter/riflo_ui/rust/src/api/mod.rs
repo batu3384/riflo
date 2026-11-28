@@ -1,4 +1,6 @@
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use crate::frb_generated::StreamSink;
 
 fn spike_runtime() -> &'static tokio::runtime::Runtime {
@@ -83,12 +85,68 @@ pub fn watch_devices(sink: StreamSink<DeviceDto>) {
 use std::collections::HashMap;
 use std::sync::Mutex as StdMutex;
 
+#[derive(Clone)]
+struct HostEvent {
+    kind: &'static str,
+    peer_id_hex: String,
+    name: String,
+}
+
 struct SpikeState {
     endpoint: riflo_net::RifloEndpoint,
     identity: riflo_crypto::DeviceIdentity,
     trusted: Arc<riflo_crypto::TrustedPeers>,
     pairing: Arc<riflo_net::PairingState>,
     discovered: StdMutex<HashMap<String, riflo_net::DiscoveredPeer>>,
+    /// mDNS fullname → peer id eslemesi; Lost event'i yalniz fullname tasir.
+    service_peers: StdMutex<HashMap<String, String>>,
+    device_name: StdMutex<String>,
+    host_enabled: AtomicBool,
+    advertiser: StdMutex<Option<riflo_net::MdnsAdvertiser>>,
+    accept_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
+    host_sessions: StdMutex<Vec<Arc<riflo_net::HostSession>>>,
+    host_events: tokio::sync::broadcast::Sender<HostEvent>,
+    /// PairingState PIN'i guvenlik geregi geri okutamaz; yalnizca UI'da gostermek
+    /// icin arm aninda uretilen kopya burada tutulur. Kullanilinca/disarm'da silinir.
+    pairing_pin: StdMutex<Option<String>>,
+}
+
+/// Dart tarafina giden kesif event'i — found/lost ayrimi offline state icin sart.
+pub struct DeviceEventDto {
+    pub kind: String,
+    pub peer_id_hex: String,
+    pub name: String,
+    pub platform: String,
+    pub addrs: Vec<String>,
+    pub mac_hex: String,
+}
+
+/// Kalici trust kaydi — Settings ve "Bu Mac" listeleri bununla birleşir.
+pub struct TrustedPeerDto {
+    pub peer_id_hex: String,
+    pub name: String,
+    pub paired_at_unix: i64,
+    pub last_used_unix: i64,
+    pub revoked: bool,
+}
+
+/// Yerel cihaz/host durumu — ThisDevice ekraninin tek veri kaynagi.
+pub struct LocalDeviceDto {
+    pub peer_id_hex: String,
+    pub device_name: String,
+    pub platform: String,
+    pub sharing_enabled: bool,
+    pub active_sessions: u32,
+    pub pairing_status: String,
+    /// Gecerli PIN yoksa bos string (FRB Option karsiligini basit tutar).
+    pub pairing_pin: String,
+}
+
+/// Ici host accept loop'undan gelen asenkron degisimler.
+pub struct HostEventDto {
+    pub kind: String,
+    pub peer_id_hex: String,
+    pub name: String,
 }
 
 fn spike_state() -> &'static StdMutex<Option<Arc<SpikeState>>> {
@@ -97,15 +155,69 @@ fn spike_state() -> &'static StdMutex<Option<Arc<SpikeState>>> {
     STATE.get_or_init(|| StdMutex::new(None))
 }
 
-/// Endpoint'i kalici kimlikle kurar — tekrar cagirimda mevcut state'i doner.
-pub async fn init_spike() -> anyhow::Result<String> {
-    if let Some(existing) = spike_state().lock().expect("state").as_ref() {
-        return Ok(peer_debug_hex(&existing.endpoint.local_peer()));
+fn app_data_dir() -> PathBuf {
+    if let Some(custom) = std::env::var_os("RIFLO_FLUTTER_DATA_DIR") {
+        return PathBuf::from(custom);
     }
-    let store = riflo_crypto::FileIdentityStore::new(std::path::PathBuf::from("/tmp/riflo-flutter-identity"));
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("riflo-flutter");
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        return PathBuf::from(appdata).join("RifloFlutter");
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
+        return PathBuf::from(xdg).join("riflo-flutter");
+    }
+    #[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home).join(".local").join("share").join("riflo-flutter");
+    }
+    std::env::temp_dir().join("riflo-flutter")
+}
+
+fn identity_path() -> PathBuf {
+    std::env::var_os("RIFLO_FLUTTER_IDENTITY_FILE")
+        .or_else(|| std::env::var_os("RIFLO_IDENTITY_FILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| app_data_dir().join("identity.key"))
+}
+
+fn trust_path() -> PathBuf {
+    std::env::var_os("RIFLO_FLUTTER_TRUST_FILE")
+        .or_else(|| std::env::var_os("RIFLO_TRUST_FILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| app_data_dir().join("trusted.store"))
+}
+
+fn sanitized_device_name(name: &str) -> String {
+    let trimmed = name.trim();
+    let fallback = if trimmed.is_empty() { "Riflo device" } else { trimmed };
+    let mut end = fallback.len().min(riflo_protocol::MAX_DEVICE_NAME_LEN);
+    while !fallback.is_char_boundary(end) {
+        end -= 1;
+    }
+    fallback[..end].to_owned()
+}
+
+async fn ensure_spike_state(device_name: Option<String>) -> anyhow::Result<Arc<SpikeState>> {
+    if let Some(existing) = spike_state().lock().expect("state").as_ref() {
+        if let Some(name) = device_name {
+            *existing.device_name.lock().expect("device-name") = sanitized_device_name(&name);
+        }
+        return Ok(Arc::clone(existing));
+    }
+
+    let store = riflo_crypto::FileIdentityStore::new(identity_path());
     let identity = riflo_crypto::IdentityStore::load_or_create(&store)
         .map_err(|e| anyhow::anyhow!("identity: {e}"))?;
-    let trusted = Arc::new(riflo_crypto::TrustedPeers::new());
+    let trusted = Arc::new(riflo_crypto::TrustedPeers::persistent_file(trust_path()));
+    trusted.load().map_err(|e| anyhow::anyhow!("trust load: {e}"))?;
     let pairing = Arc::new(riflo_net::PairingState::new());
     let trusted_policy = Arc::clone(&trusted);
     let pairing_policy = Arc::clone(&pairing);
@@ -123,16 +235,39 @@ pub async fn init_spike() -> anyhow::Result<String> {
     );
     let endpoint = riflo_net::RifloEndpoint::bind(config).await?;
     let peer_hex = peer_debug_hex(&endpoint.local_peer());
+    let (host_events, _) = tokio::sync::broadcast::channel(64);
     let state = Arc::new(SpikeState {
         endpoint,
         identity,
         trusted,
         pairing,
         discovered: StdMutex::new(HashMap::new()),
+        service_peers: StdMutex::new(HashMap::new()),
+        device_name: StdMutex::new(sanitized_device_name(
+            device_name.as_deref().unwrap_or("riflo-flutter"),
+        )),
+        host_enabled: AtomicBool::new(false),
+        advertiser: StdMutex::new(None),
+        accept_task: StdMutex::new(None),
+        host_sessions: StdMutex::new(Vec::new()),
+        host_events,
+        pairing_pin: StdMutex::new(None),
     });
-    *spike_state().lock().expect("state") = Some(state);
+    *spike_state().lock().expect("state") = Some(Arc::clone(&state));
     dbglog(&format!("init_spike: endpoint kuruldu {peer_hex}"));
-    Ok(peer_hex)
+    Ok(state)
+}
+
+/// Endpoint'i kalici kimlikle kurar — tekrar cagirimda mevcut state'i doner.
+pub async fn init_spike() -> anyhow::Result<String> {
+    let state = ensure_spike_state(None).await?;
+    Ok(peer_debug_hex(&state.endpoint.local_peer()))
+}
+
+/// Production shell baslatma: OS cihaz adini pairing ilaninda kullanir.
+pub async fn init_device(device_name: String) -> anyhow::Result<LocalDeviceDto> {
+    ensure_spike_state(Some(device_name)).await?;
+    local_device_info()
 }
 
 /// discovery stream'inin state kayitli varyanti — connect icin addr lazim.
@@ -168,29 +303,112 @@ pub fn watch_devices_registered(sink: StreamSink<DeviceDto>) {
     });
 }
 
-/// Pairing: kesfedilmis peer'a connect + client_pair + trust kaydi.
-pub async fn pair_device(peer_hex: String, pin: String) -> anyhow::Result<String> {
-    let state = spike_state().lock().expect("state").clone()
-        .ok_or_else(|| anyhow::anyhow!("init_spike once cagirilmali"))?;
-    let peer = state.discovered.lock().expect("disc").get(&peer_hex).cloned()
-        .ok_or_else(|| anyhow::anyhow!("peer kesfedilmedi: {peer_hex}"))?;
+/// Production discovery stream'i — found ve lost event'lerini ayrık iletir.
+/// Legacy `watch_devices_registered` spike harness'i icin korunur; shell bunu kullanir.
+pub fn watch_device_events(sink: StreamSink<DeviceEventDto>) {
+    spike_runtime().spawn(async move {
+        let browser = match riflo_net::MdnsBrowser::start() {
+            Ok(browser) => browser,
+            Err(e) => {
+                dbglog(&format!("watch-events: browser HATA {:?}", e));
+                return;
+            }
+        };
+        loop {
+            let event = match browser.next_event().await {
+                Ok(event) => event,
+                Err(e) => {
+                    dbglog(&format!("watch-events: next_event HATA {:?}", e));
+                    break;
+                }
+            };
+            let dto = match event {
+                riflo_net::BrowseEvent::Found(peer) => {
+                    let hex = peer_debug_hex(&peer.peer_id);
+                    if let Some(state) = spike_state().lock().expect("state").as_ref() {
+                        state.discovered.lock().expect("disc").insert(hex.clone(), peer.clone());
+                        if let Some(service) = &peer.service_name {
+                            state.service_peers.lock().expect("service-peers")
+                                .insert(service.clone(), hex.clone());
+                        }
+                    }
+                    DeviceEventDto {
+                        kind: "found".to_string(),
+                        peer_id_hex: hex,
+                        name: peer.device_name.clone().unwrap_or_default(),
+                        platform: peer.platform.clone().unwrap_or_default(),
+                        addrs: peer.direct_addrs.iter().map(|a| a.to_string()).collect(),
+                        mac_hex: peer.mac.map(|mac| mac.iter().map(|b| format!("{b:02x}")).collect()).unwrap_or_default(),
+                    }
+                }
+                riflo_net::BrowseEvent::Lost(fullname) => {
+                    let peer_hex = spike_state().lock().expect("state").as_ref().and_then(|state| {
+                        let hex = state.service_peers.lock().expect("service-peers").remove(&fullname);
+                        if let Some(hex) = &hex {
+                            state.discovered.lock().expect("disc").remove(hex);
+                        }
+                        hex
+                    });
+                    let Some(peer_hex) = peer_hex else { continue };
+                    DeviceEventDto {
+                        kind: "lost".to_string(),
+                        peer_id_hex: peer_hex,
+                        name: String::new(),
+                        platform: String::new(),
+                        addrs: Vec::new(),
+                        mac_hex: String::new(),
+                    }
+                }
+            };
+            if sink.add(dto).is_err() {
+                break;
+            }
+        }
+    });
+}
+
+async fn pair_peer(state: Arc<SpikeState>, peer: riflo_net::DiscoveredPeer, pin: String) -> anyhow::Result<String> {
     state.pairing.set_open(true);
     let connection = state.endpoint.connect(&peer).await;
     if connection.is_err() {
         state.pairing.set_open(false);
     }
     let connection = connection.map_err(|e| anyhow::anyhow!("connect: {e}"))?;
-    let outcome = riflo_net::client_pair(&connection, &state.identity, &pin, "riflo-flutter").await
-        .map_err(|e| anyhow::anyhow!("pair: {e}"))?;
+    let client_name = state.device_name.lock().expect("device-name").clone();
+    let outcome = riflo_net::client_pair(&connection, &state.identity, &pin, &client_name).await;
+    state.pairing.set_open(false);
+    let outcome = outcome.map_err(|e| anyhow::anyhow!("pair: {e}"))?;
     dbglog(&format!("pair_device: accepted={}", outcome.accepted));
     if outcome.accepted {
         if let Ok(key) = riflo_crypto::DevicePublicKey::from_bytes(connection.remote_peer().as_bytes()) {
-            let _ = state.trusted.trust_with_name(key, &peer.device_name.clone().unwrap_or_default());
+            let fallback = peer.device_name.clone().unwrap_or_default();
+            let name = if outcome.host_name.is_empty() { fallback } else { outcome.host_name.clone() };
+            let _ = state.trusted.trust_with_name(key, &name);
         }
         Ok(format!("accepted:{}", outcome.host_name))
     } else {
         Ok("rejected".to_string())
     }
+}
+
+/// Pairing: kesfedilmis peer'a connect + client_pair + trust kaydi.
+pub async fn pair_device(peer_hex: String, pin: String) -> anyhow::Result<String> {
+    let state = spike_state().lock().expect("state").clone()
+        .ok_or_else(|| anyhow::anyhow!("init_spike once cagirilmali"))?;
+    let peer = state.discovered.lock().expect("disc").get(&peer_hex).cloned()
+        .ok_or_else(|| anyhow::anyhow!("peer kesfedilmedi: {peer_hex}"))?;
+    pair_peer(state, peer, pin).await
+}
+
+/// Internet yoluyla pairing — direct adres yok; iroh discovery/relay peer id'den cozer.
+pub async fn pair_remote_device(peer_hex: String, pin: String) -> anyhow::Result<String> {
+    let state = spike_state().lock().expect("state").clone()
+        .ok_or_else(|| anyhow::anyhow!("init_spike once cagirilmali"))?;
+    let peer_id: riflo_net::PeerId = peer_hex.trim().parse()
+        .map_err(|e| anyhow::anyhow!("gecersiz peer id: {e}"))?;
+    let peer = state.discovered.lock().expect("disc").get(&peer_hex).cloned()
+        .unwrap_or_else(|| riflo_net::DiscoveredPeer::remote(peer_id));
+    pair_peer(state, peer, pin).await
 }
 
 // --- Faz 2b: connect + video frame stream ---
@@ -200,8 +418,6 @@ pub struct FrameDto {
     pub keyframe: bool,
     pub seq: u32,
 }
-
-use std::sync::atomic::{AtomicU32, Ordering};
 
 static FRAME_COUNT: AtomicU32 = AtomicU32::new(0);
 
@@ -217,7 +433,8 @@ pub async fn connect_device(peer_hex: String, sink: StreamSink<FrameDto>) -> any
     let state = spike_state().lock().expect("state").clone()
         .ok_or_else(|| anyhow::anyhow!("init_spike once cagirilmali"))?;
     let peer = state.discovered.lock().expect("disc").get(&peer_hex).cloned()
-        .ok_or_else(|| anyhow::anyhow!("peer kesfedilmedi"))?;
+        .or_else(|| peer_hex.trim().parse::<riflo_net::PeerId>().ok().map(riflo_net::DiscoveredPeer::remote))
+        .ok_or_else(|| anyhow::anyhow!("peer kesfedilmedi ve kimlik gecersiz"))?;
     let connection = state.endpoint.connect(&peer).await
         .map_err(|e| anyhow::anyhow!("connect: {e}"))?;
     dbglog("connect_device: baglanti kuruldu");
@@ -256,8 +473,19 @@ pub async fn connect_device(peer_hex: String, sink: StreamSink<FrameDto>) -> any
     .await
     .map_err(|e| anyhow::anyhow!("session: {e}"))?;
     dbglog("connect_device: session kuruldu");
+    if let Ok(key) = riflo_crypto::DevicePublicKey::from_bytes(session.connection().remote_peer().as_bytes()) {
+        let _ = state.trusted.touch(&key);
+    }
     *session_slot().lock().expect("l") = Some(Arc::new(session));
     Ok("session-ok".to_string())
+}
+
+/// Aktif client oturumunu kapatir — session sayfasindan cikis ve unutma akisi.
+pub async fn disconnect_device() -> anyhow::Result<()> {
+    if let Some(session) = session_slot().lock().expect("l").take() {
+        session.shutdown();
+    }
+    Ok(())
 }
 
 fn session_slot() -> &'static StdMutex<Option<Arc<riflo_net::ClientSession>>> {
@@ -305,4 +533,322 @@ pub async fn send_scroll_input(dx: i32, dy: i32) -> anyhow::Result<()> {
         .send_input(riflo_protocol::InputMessage::Scroll { dx: dx as i16, dy: dy as i16 })
         .await
         .map_err(|e| anyhow::anyhow!("send_input: {e}"))
+}
+
+// --- Faz 2 slice 2: production shell state, trust ve inbound pairing host'u ---
+
+fn require_state() -> anyhow::Result<Arc<SpikeState>> {
+    spike_state().lock().expect("state").clone()
+        .ok_or_else(|| anyhow::anyhow!("init_device/init_spike once cagirilmali"))
+}
+
+fn pin_status_text(status: riflo_net::PairingPinStatus) -> &'static str {
+    match status {
+        riflo_net::PairingPinStatus::Disarmed => "disarmed",
+        riflo_net::PairingPinStatus::Valid => "valid",
+        riflo_net::PairingPinStatus::Expired => "expired",
+        riflo_net::PairingPinStatus::UsedUp => "used",
+        riflo_net::PairingPinStatus::Exhausted => "exhausted",
+    }
+}
+
+fn active_host_session_count(state: &SpikeState) -> u32 {
+    let mut sessions = state.host_sessions.lock().expect("host-sessions");
+    sessions.retain(|session| !session.connection().is_closed());
+    sessions.len() as u32
+}
+
+/// Yerel cihaz ve host durumu — ThisDevice ekrani bunu poll/stream ile tazeler.
+pub fn local_device_info() -> anyhow::Result<LocalDeviceDto> {
+    let state = require_state()?;
+    let pairing_status = pin_status_text(state.pairing.pin_status()).to_string();
+    let pin = if pairing_status == "valid" {
+        state.pairing_pin.lock().expect("pairing-pin").clone().unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let device_name = state.device_name.lock().expect("device-name").clone();
+    Ok(LocalDeviceDto {
+        peer_id_hex: peer_debug_hex(&state.endpoint.local_peer()),
+        device_name,
+        platform: std::env::consts::OS.to_string(),
+        sharing_enabled: state.host_enabled.load(Ordering::Relaxed),
+        active_sessions: active_host_session_count(&state),
+        pairing_status,
+        pairing_pin: pin,
+    })
+}
+
+/// Kalici trust kayitlari. Revoke edilmis kayitlar da tasinar; UI filtreler.
+pub fn trusted_peer_list() -> anyhow::Result<Vec<TrustedPeerDto>> {
+    let state = require_state()?;
+    let mut records = state.trusted.records()
+        .map_err(|e| anyhow::anyhow!("trust records: {e}"))?;
+    records.sort_by_key(|record| record.public_key.to_hex());
+    Ok(records.into_iter().map(|record| TrustedPeerDto {
+        peer_id_hex: record.public_key.to_hex(),
+        name: record.metadata.name,
+        paired_at_unix: record.metadata.paired_at as i64,
+        last_used_unix: record.metadata.last_used as i64,
+        revoked: record.metadata.revoked,
+    }).collect())
+}
+
+/// Trust kaydini siler ve o peer'in iki yonlu acik oturumlarini kapatir.
+pub async fn revoke_trusted_peer(peer_hex: String) -> anyhow::Result<bool> {
+    let state = require_state()?;
+    let peer_id: riflo_net::PeerId = peer_hex.trim().parse()
+        .map_err(|e| anyhow::anyhow!("gecersiz peer id: {e}"))?;
+    let key = riflo_crypto::DevicePublicKey::from_bytes(peer_id.as_bytes())
+        .map_err(|e| anyhow::anyhow!("gecersiz peer key: {e}"))?;
+    let removed = state.trusted.revoke(&key)
+        .map_err(|e| anyhow::anyhow!("trust revoke: {e}"))?;
+
+    if let Some(session) = session_slot().lock().expect("l").clone() {
+        if session.connection().remote_peer() == peer_id {
+            session.shutdown();
+            *session_slot().lock().expect("l") = None;
+        }
+    }
+    for session in state.host_sessions.lock().expect("host-sessions").iter() {
+        if session.connection().remote_peer() == peer_id {
+            session.shutdown();
+        }
+    }
+    let _ = state.host_events.send(HostEvent {
+        kind: "trust_changed",
+        peer_id_hex: peer_hex,
+        name: String::new(),
+    });
+    Ok(removed)
+}
+
+fn emit_host_event(state: &SpikeState, kind: &'static str, peer: riflo_net::PeerId) {
+    let peer_id_hex = peer_debug_hex(&peer);
+    let name = state.trusted.records().ok()
+        .and_then(|records| records.into_iter().find_map(|record| {
+            (record.public_key.as_bytes() == peer.as_bytes()).then_some(record.metadata.name)
+        }))
+        .unwrap_or_default();
+    let _ = state.host_events.send(HostEvent { kind, peer_id_hex, name });
+}
+
+/// Inbound pairing/session degisimleri — shell trust listesini ve host kartini tazeler.
+pub fn watch_host_events(sink: StreamSink<HostEventDto>) {
+    let Ok(state) = require_state() else { return };
+    let mut rx = state.host_events.subscribe();
+    spike_runtime().spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(event) => {
+                    if sink.add(HostEventDto {
+                        kind: event.kind.to_string(),
+                        peer_id_hex: event.peer_id_hex,
+                        name: event.name,
+                    }).is_err() {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
+fn spawn_inbound_host_session(connection: riflo_net::RifloConnection, state: Arc<SpikeState>) {
+    let peer = connection.remote_peer();
+    let device_name = state.device_name.lock().expect("device-name").clone();
+    spike_runtime().spawn(async move {
+        // Not: ekran capture/encoder pipeline'i Faz 2 video diliminin konusu. Bu
+        // HostSession transport+control handshake'i gercektir; media gönderen yoktur.
+        let session = riflo_net::HostSession::new(
+            connection,
+            Arc::new(riflo_net::NoopEncoderControl),
+            Box::new(|_| {}),
+            Box::new(|_| {}),
+            1100,
+            Box::new(|_| {}),
+            &device_name,
+        ).await;
+        let session = match session {
+            Ok(session) => Arc::new(session),
+            Err(e) => {
+                dbglog(&format!("host: session kurulamadi {e}"));
+                return;
+            }
+        };
+        if let Ok(key) = riflo_crypto::DevicePublicKey::from_bytes(peer.as_bytes()) {
+            let _ = state.trusted.touch(&key);
+        }
+        state.host_sessions.lock().expect("host-sessions").push(Arc::clone(&session));
+        emit_host_event(&state, "session_started", peer);
+        while !session.connection().is_closed() {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+        session.shutdown();
+        state.host_sessions.lock().expect("host-sessions")
+            .retain(|item| !Arc::ptr_eq(item, &session));
+        emit_host_event(&state, "session_ended", peer);
+    });
+}
+
+fn host_accept_loop(state: Arc<SpikeState>) -> tokio::task::JoinHandle<()> {
+    spike_runtime().spawn(async move {
+        let host_pub = *state.identity.public_key().as_bytes();
+        loop {
+            if !state.host_enabled.load(Ordering::Relaxed) {
+                return;
+            }
+            let candidate = match state.endpoint.accept().await {
+                Ok(connection) => connection,
+                Err(_) => return,
+            };
+            if !state.host_enabled.load(Ordering::Relaxed) {
+                candidate.close(6, b"remote access disabled");
+                return;
+            }
+            let peer = candidate.remote_peer();
+            let trusted_key = riflo_crypto::DevicePublicKey::from_bytes(peer.as_bytes()).ok();
+            let is_trusted = trusted_key.as_ref().is_some_and(|key| state.trusted.contains(key));
+            let host_name = state.device_name.lock().expect("device-name").clone();
+
+            if is_trusted {
+                if candidate.is_closed() {
+                    continue;
+                }
+                // Ters asimetri: peer bizde trusted ama o bizi unutmus olabilir.
+                // Ilk stream Pairing ise pairing akisina ver; degilse pushback ile session.
+                let probe = tokio::time::timeout(
+                    std::time::Duration::from_millis(2000),
+                    candidate.accept_bi_stream(),
+                ).await;
+                match probe {
+                    Ok(Ok((kind, send, recv))) => {
+                        if kind == riflo_protocol::StreamKind::Pairing {
+                            let paired = riflo_net::handle_pairing_stream(
+                                &candidate,
+                                &state.pairing,
+                                &state.trusted,
+                                &host_pub,
+                                &host_name,
+                                send,
+                                recv,
+                            ).await.unwrap_or(false);
+                            if paired {
+                                *state.pairing_pin.lock().expect("pairing-pin") = None;
+                                emit_host_event(&state, "paired", peer);
+                            }
+                            continue;
+                        }
+                        candidate.pushback_bi_stream(kind, send, recv).await;
+                    }
+                    Ok(Err(_)) => continue,
+                    Err(_) => {}
+                }
+                spawn_inbound_host_session(candidate, Arc::clone(&state));
+                continue;
+            }
+
+            if state.pairing.is_armed() {
+                let paired = riflo_net::handle_pairing_connection(
+                    &candidate,
+                    &state.pairing,
+                    &state.trusted,
+                    &host_pub,
+                    &host_name,
+                ).await.unwrap_or(false);
+                if paired {
+                    *state.pairing_pin.lock().expect("pairing-pin") = None;
+                    emit_host_event(&state, "paired", peer);
+                } else {
+                    candidate.close(riflo_net::CONNECTION_CLOSE_AUTH_FAILURE, b"untrusted peer");
+                }
+            } else {
+                candidate.close(riflo_net::CONNECTION_CLOSE_AUTH_FAILURE, b"untrusted peer");
+            }
+        }
+    })
+}
+
+fn ensure_host_accept_loop(state: &Arc<SpikeState>) {
+    let mut guard = state.accept_task.lock().expect("accept-task");
+    if guard.as_ref().is_some_and(|task| !task.is_finished()) {
+        return;
+    }
+    *guard = Some(host_accept_loop(Arc::clone(state)));
+}
+
+/// Sharing toggle: mDNS advertise + inbound pairing accept loop.
+/// Media capture bu dilimde yok; trusted session transport seviyesinde kabul edilir.
+pub async fn set_sharing_enabled(enabled: bool) -> anyhow::Result<()> {
+    let state = require_state()?;
+    if enabled {
+        if state.host_enabled.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let ports = state.endpoint.socket_ports()
+            .ok_or_else(|| anyhow::anyhow!("endpoint socket portu yok"))?;
+        let device_name = state.device_name.lock().expect("device-name").clone();
+        let advertiser = riflo_net::MdnsAdvertiser::start(
+            state.endpoint.local_peer(),
+            ports,
+            &device_name,
+            None,
+        ).map_err(|e| anyhow::anyhow!("mdns advertise: {e}"))?;
+        *state.advertiser.lock().expect("advertiser") = Some(advertiser);
+        state.host_enabled.store(true, Ordering::Relaxed);
+        ensure_host_accept_loop(&state);
+        dbglog("host: sharing acildi");
+        return Ok(());
+    }
+
+    state.host_enabled.store(false, Ordering::Relaxed);
+    *state.advertiser.lock().expect("advertiser") = None;
+    if let Some(task) = state.accept_task.lock().expect("accept-task").take() {
+        task.abort();
+    }
+    for session in state.host_sessions.lock().expect("host-sessions").iter() {
+        session.shutdown();
+    }
+    state.pairing.disarm();
+    *state.pairing_pin.lock().expect("pairing-pin") = None;
+    dbglog("host: sharing kapandi");
+    Ok(())
+}
+
+/// Inbound pairing icin tek kullanimlik 6 haneli kod uretir (2 dk TTL).
+pub fn begin_pairing() -> anyhow::Result<String> {
+    let state = require_state()?;
+    if !state.host_enabled.load(Ordering::Relaxed) {
+        return Err(anyhow::anyhow!("uzaktan erisim kapali"));
+    }
+    let pin = state.pairing.arm(120)
+        .map_err(|e| anyhow::anyhow!("pairing arm: {e}"))?;
+    *state.pairing_pin.lock().expect("pairing-pin") = Some(pin.clone());
+    Ok(pin)
+}
+
+pub fn end_pairing() -> anyhow::Result<()> {
+    let state = require_state()?;
+    state.pairing.disarm();
+    *state.pairing_pin.lock().expect("pairing-pin") = None;
+    Ok(())
+}
+
+pub fn pairing_status() -> anyhow::Result<String> {
+    let state = require_state()?;
+    Ok(pin_status_text(state.pairing.pin_status()).to_string())
+}
+
+/// QR payload — LAN ip/port alanlari native host'a ozgu; id+pin internet yolunu acar.
+pub fn pairing_qr_payload() -> anyhow::Result<String> {
+    let state = require_state()?;
+    let pin = state.pairing_pin.lock().expect("pairing-pin").clone()
+        .ok_or_else(|| anyhow::anyhow!("aktif pairing kodu yok"))?;
+    Ok(format!(
+        "riflo://pair?v=1&id={}&pin={}",
+        peer_debug_hex(&state.endpoint.local_peer()),
+        pin
+    ))
 }

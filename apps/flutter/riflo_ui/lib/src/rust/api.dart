@@ -7,8 +7,9 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `dbglog`, `peer_debug_hex`, `session_slot`, `spike_runtime`, `spike_state`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `SpikeState`
+// These functions are ignored because they are not marked as `pub`: `active_host_session_count`, `app_data_dir`, `dbglog`, `emit_host_event`, `ensure_host_accept_loop`, `ensure_spike_state`, `host_accept_loop`, `identity_path`, `pair_peer`, `peer_debug_hex`, `pin_status_text`, `require_state`, `sanitized_device_name`, `session_slot`, `spawn_inbound_host_session`, `spike_runtime`, `spike_state`, `trust_path`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `HostEvent`, `SpikeState`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`
 
 /// Spike dilim 1: crypto katmani — sync, tokio gerektirmez.
 Future<String> generatePeerIdHex() =>
@@ -24,13 +25,28 @@ Stream<DeviceDto> watchDevices() => RustLib.instance.api.crateApiWatchDevices();
 /// Endpoint'i kalici kimlikle kurar — tekrar cagirimda mevcut state'i doner.
 Future<String> initSpike() => RustLib.instance.api.crateApiInitSpike();
 
+/// Production shell baslatma: OS cihaz adini pairing ilaninda kullanir.
+Future<LocalDeviceDto> initDevice({required String deviceName}) =>
+    RustLib.instance.api.crateApiInitDevice(deviceName: deviceName);
+
 /// discovery stream'inin state kayitli varyanti — connect icin addr lazim.
 Stream<DeviceDto> watchDevicesRegistered() =>
     RustLib.instance.api.crateApiWatchDevicesRegistered();
 
+/// Production discovery stream'i — found ve lost event'lerini ayrık iletir.
+/// Legacy `watch_devices_registered` spike harness'i icin korunur; shell bunu kullanir.
+Stream<DeviceEventDto> watchDeviceEvents() =>
+    RustLib.instance.api.crateApiWatchDeviceEvents();
+
 /// Pairing: kesfedilmis peer'a connect + client_pair + trust kaydi.
 Future<String> pairDevice({required String peerHex, required String pin}) =>
     RustLib.instance.api.crateApiPairDevice(peerHex: peerHex, pin: pin);
+
+/// Internet yoluyla pairing — direct adres yok; iroh discovery/relay peer id'den cozer.
+Future<String> pairRemoteDevice({
+  required String peerHex,
+  required String pin,
+}) => RustLib.instance.api.crateApiPairRemoteDevice(peerHex: peerHex, pin: pin);
 
 /// Bagli oturumdan bugune kadar alinan video frame sayisi.
 Future<int> videoFrameCount() => RustLib.instance.api.crateApiVideoFrameCount();
@@ -40,6 +56,10 @@ Future<int> videoFrameCount() => RustLib.instance.api.crateApiVideoFrameCount();
 /// ileride native texture ile yapilacak; bu spike'ta akis kaniti.
 Stream<FrameDto> connectDevice({required String peerHex}) =>
     RustLib.instance.api.crateApiConnectDevice(peerHex: peerHex);
+
+/// Aktif client oturumunu kapatir — session sayfasindan cikis ve unutma akisi.
+Future<void> disconnectDevice() =>
+    RustLib.instance.api.crateApiDisconnectDevice();
 
 /// Aktif oturuma input gonder — koordinatlar host video piksel uzayinda.
 /// action: 0=press, 1=release, 2=move (mouse button icin press/release)
@@ -51,6 +71,38 @@ Future<void> sendMouseInput({
 
 Future<void> sendScrollInput({required int dx, required int dy}) =>
     RustLib.instance.api.crateApiSendScrollInput(dx: dx, dy: dy);
+
+/// Yerel cihaz ve host durumu — ThisDevice ekrani bunu poll/stream ile tazeler.
+Future<LocalDeviceDto> localDeviceInfo() =>
+    RustLib.instance.api.crateApiLocalDeviceInfo();
+
+/// Kalici trust kayitlari. Revoke edilmis kayitlar da tasinar; UI filtreler.
+Future<List<TrustedPeerDto>> trustedPeerList() =>
+    RustLib.instance.api.crateApiTrustedPeerList();
+
+/// Trust kaydini siler ve o peer'in iki yonlu acik oturumlarini kapatir.
+Future<bool> revokeTrustedPeer({required String peerHex}) =>
+    RustLib.instance.api.crateApiRevokeTrustedPeer(peerHex: peerHex);
+
+/// Inbound pairing/session degisimleri — shell trust listesini ve host kartini tazeler.
+Stream<HostEventDto> watchHostEvents() =>
+    RustLib.instance.api.crateApiWatchHostEvents();
+
+/// Sharing toggle: mDNS advertise + inbound pairing accept loop.
+/// Media capture bu dilimde yok; trusted session transport seviyesinde kabul edilir.
+Future<void> setSharingEnabled({required bool enabled}) =>
+    RustLib.instance.api.crateApiSetSharingEnabled(enabled: enabled);
+
+/// Inbound pairing icin tek kullanimlik 6 haneli kod uretir (2 dk TTL).
+Future<String> beginPairing() => RustLib.instance.api.crateApiBeginPairing();
+
+Future<void> endPairing() => RustLib.instance.api.crateApiEndPairing();
+
+Future<String> pairingStatus() => RustLib.instance.api.crateApiPairingStatus();
+
+/// QR payload — LAN ip/port alanlari native host'a ozgu; id+pin internet yolunu acar.
+Future<String> pairingQrPayload() =>
+    RustLib.instance.api.crateApiPairingQrPayload();
 
 /// Dart tarafina giden cihaz dto'su — frb struct olarak serilestirilir.
 class DeviceDto {
@@ -81,6 +133,46 @@ class DeviceDto {
           addrs == other.addrs;
 }
 
+/// Dart tarafina giden kesif event'i — found/lost ayrimi offline state icin sart.
+class DeviceEventDto {
+  final String kind;
+  final String peerIdHex;
+  final String name;
+  final String platform;
+  final List<String> addrs;
+  final String macHex;
+
+  const DeviceEventDto({
+    required this.kind,
+    required this.peerIdHex,
+    required this.name,
+    required this.platform,
+    required this.addrs,
+    required this.macHex,
+  });
+
+  @override
+  int get hashCode =>
+      kind.hashCode ^
+      peerIdHex.hashCode ^
+      name.hashCode ^
+      platform.hashCode ^
+      addrs.hashCode ^
+      macHex.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DeviceEventDto &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          peerIdHex == other.peerIdHex &&
+          name == other.name &&
+          platform == other.platform &&
+          addrs == other.addrs &&
+          macHex == other.macHex;
+}
+
 class FrameDto {
   final Uint8List data;
   final bool keyframe;
@@ -103,4 +195,111 @@ class FrameDto {
           data == other.data &&
           keyframe == other.keyframe &&
           seq == other.seq;
+}
+
+/// Ici host accept loop'undan gelen asenkron degisimler.
+class HostEventDto {
+  final String kind;
+  final String peerIdHex;
+  final String name;
+
+  const HostEventDto({
+    required this.kind,
+    required this.peerIdHex,
+    required this.name,
+  });
+
+  @override
+  int get hashCode => kind.hashCode ^ peerIdHex.hashCode ^ name.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is HostEventDto &&
+          runtimeType == other.runtimeType &&
+          kind == other.kind &&
+          peerIdHex == other.peerIdHex &&
+          name == other.name;
+}
+
+/// Yerel cihaz/host durumu — ThisDevice ekraninin tek veri kaynagi.
+class LocalDeviceDto {
+  final String peerIdHex;
+  final String deviceName;
+  final String platform;
+  final bool sharingEnabled;
+  final int activeSessions;
+  final String pairingStatus;
+
+  /// Gecerli PIN yoksa bos string (FRB Option karsiligini basit tutar).
+  final String pairingPin;
+
+  const LocalDeviceDto({
+    required this.peerIdHex,
+    required this.deviceName,
+    required this.platform,
+    required this.sharingEnabled,
+    required this.activeSessions,
+    required this.pairingStatus,
+    required this.pairingPin,
+  });
+
+  @override
+  int get hashCode =>
+      peerIdHex.hashCode ^
+      deviceName.hashCode ^
+      platform.hashCode ^
+      sharingEnabled.hashCode ^
+      activeSessions.hashCode ^
+      pairingStatus.hashCode ^
+      pairingPin.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is LocalDeviceDto &&
+          runtimeType == other.runtimeType &&
+          peerIdHex == other.peerIdHex &&
+          deviceName == other.deviceName &&
+          platform == other.platform &&
+          sharingEnabled == other.sharingEnabled &&
+          activeSessions == other.activeSessions &&
+          pairingStatus == other.pairingStatus &&
+          pairingPin == other.pairingPin;
+}
+
+/// Kalici trust kaydi — Settings ve "Bu Mac" listeleri bununla birleşir.
+class TrustedPeerDto {
+  final String peerIdHex;
+  final String name;
+  final PlatformInt64 pairedAtUnix;
+  final PlatformInt64 lastUsedUnix;
+  final bool revoked;
+
+  const TrustedPeerDto({
+    required this.peerIdHex,
+    required this.name,
+    required this.pairedAtUnix,
+    required this.lastUsedUnix,
+    required this.revoked,
+  });
+
+  @override
+  int get hashCode =>
+      peerIdHex.hashCode ^
+      name.hashCode ^
+      pairedAtUnix.hashCode ^
+      lastUsedUnix.hashCode ^
+      revoked.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TrustedPeerDto &&
+          runtimeType == other.runtimeType &&
+          peerIdHex == other.peerIdHex &&
+          name == other.name &&
+          pairedAtUnix == other.pairedAtUnix &&
+          lastUsedUnix == other.lastUsedUnix &&
+          revoked == other.revoked;
 }

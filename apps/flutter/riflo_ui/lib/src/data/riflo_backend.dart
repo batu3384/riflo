@@ -1,0 +1,128 @@
+import '../rust/api.dart' as frb;
+import 'device_model.dart';
+
+/// UI'nin ihtiyac duydugu cekirdek sinifi. Widget testleri gercek QUIC/mDNS
+/// olmadan sahte implementasyonla calisir; production FRB implementasyonudur.
+abstract interface class RifloBackend {
+  Future<LocalDeviceInfo> initialize(String deviceName);
+  Stream<DiscoveryEvent> watchDevices();
+  Stream<HostEvent> watchHostEvents();
+  Future<LocalDeviceInfo> localInfo();
+  Future<List<TrustedPeerInfo>> trustedPeers();
+  Future<void> pair(RifloDevice device, String pin);
+  Future<void> pairRemote(String peerId, String pin);
+  Future<void> forget(String peerId);
+  Future<void> setSharingEnabled(bool enabled);
+  Future<String> beginPairing();
+  Future<void> endPairing();
+  Future<String> pairingStatus();
+  Future<String> pairingQrPayload();
+}
+
+class FrbRifloBackend implements RifloBackend {
+  const FrbRifloBackend();
+
+  @override
+  Future<LocalDeviceInfo> initialize(String deviceName) async =>
+      _local(await frb.initDevice(deviceName: deviceName));
+
+  @override
+  Stream<DiscoveryEvent> watchDevices() => frb.watchDeviceEvents().map(
+    (event) => DiscoveryEvent(
+      isFound: event.kind == 'found',
+      peerId: event.peerIdHex,
+      name: event.name,
+      platformText: event.platform,
+      addresses: event.addrs,
+      macHex: event.macHex,
+    ),
+  );
+
+  @override
+  Stream<HostEvent> watchHostEvents() => frb.watchHostEvents().map(
+    (event) =>
+        HostEvent(kind: event.kind, peerId: event.peerIdHex, name: event.name),
+  );
+
+  @override
+  Future<LocalDeviceInfo> localInfo() async =>
+      _local(await frb.localDeviceInfo());
+
+  @override
+  Future<List<TrustedPeerInfo>> trustedPeers() async => [
+    for (final peer in await frb.trustedPeerList())
+      TrustedPeerInfo(
+        id: peer.peerIdHex,
+        name: peer.name,
+        pairedAtUnix: peer.pairedAtUnix,
+        lastUsedUnix: peer.lastUsedUnix,
+        revoked: peer.revoked,
+      ),
+  ];
+
+  @override
+  Future<void> pair(RifloDevice device, String pin) =>
+      _pairResult(frb.pairDevice(peerHex: device.id, pin: pin));
+
+  @override
+  Future<void> pairRemote(String peerId, String pin) =>
+      _pairResult(frb.pairRemoteDevice(peerHex: peerId, pin: pin));
+
+  Future<void> _pairResult(Future<String> operation) async {
+    try {
+      final result = await operation;
+      if (result == 'rejected') {
+        throw const PairingException(PairingErrorKind.wrongOrExpired);
+      }
+    } on PairingException {
+      rethrow;
+    } catch (error) {
+      throw _mapPairError(error);
+    }
+  }
+
+  PairingException _mapPairError(Object error) {
+    final text = '$error'.toLowerCase();
+    if (text.contains('pin') ||
+        text.contains('reject') ||
+        text.contains('auth') ||
+        text.contains('closed')) {
+      return const PairingException(PairingErrorKind.wrongOrExpired);
+    }
+    if (text.contains('timeout') ||
+        text.contains('unreachable') ||
+        text.contains('connect')) {
+      return const PairingException(PairingErrorKind.unreachable);
+    }
+    return PairingException(PairingErrorKind.unknown, '$error');
+  }
+
+  @override
+  Future<void> forget(String peerId) => frb.revokeTrustedPeer(peerHex: peerId);
+
+  @override
+  Future<void> setSharingEnabled(bool enabled) =>
+      frb.setSharingEnabled(enabled: enabled);
+
+  @override
+  Future<String> beginPairing() => frb.beginPairing();
+
+  @override
+  Future<void> endPairing() => frb.endPairing();
+
+  @override
+  Future<String> pairingStatus() => frb.pairingStatus();
+
+  @override
+  Future<String> pairingQrPayload() => frb.pairingQrPayload();
+
+  LocalDeviceInfo _local(frb.LocalDeviceDto dto) => LocalDeviceInfo(
+    peerId: dto.peerIdHex,
+    deviceName: dto.deviceName,
+    platform: dto.platform,
+    sharingEnabled: dto.sharingEnabled,
+    activeSessions: dto.activeSessions,
+    pairingStatus: dto.pairingStatus,
+    pairingPin: dto.pairingPin,
+  );
+}
