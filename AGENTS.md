@@ -1,3 +1,27 @@
+## Cross-platform strateji (2026-11-28 aksam, commit de6a637+) — EN GUNCEL, once bunu oku
+
+Endustri arastirmasi tamam (docs/CROSS-PLATFORM-STRATEGY.md): hicbir ciddi
+firma platform basina elle UI yazmiyor — RustDesk Sciter'i (HTML UI, bizim
+webui'nin tek endustri benzeri) "painful" deyip terk edip Flutter'a gecti;
+TeamViewer Qt; AnyDesk kendi toolkit'i. Flutter pivot onerildi, kullanici
+kariri bekleniyor. F1-F10 adversarial bulgular dokumanda.
+
+Kapanan borclar (hepsi push'lu): F3 IPC object-literal injection fix; F8 egui
+~2900 satir olu kod silindi (shared.rs/frameslot.rs, eframe zinciri cikti);
+tray "goster" zinciri webui'ye baglandi; F4 kismi keyframe recovery
+(seq-gap + decoder-error'da CONTROL_REQUEST_KEYFRAME — protokolde zaten vardi,
+webui hic kullanmiyordu); F2 e2e altyapisi repo'da (scripts/windows-e2e/:
+deploy.sh, cdp-pair.js, cdp-smoke.js, harness-restart.sh); video wire kritik
+bug fix — multi-frame concat len-aware parse (oncesi len okunmadan tum buffer
+tek kare saniliyordu, bitstream corruption decoder kilitlenmesinin kokuydu);
+macOS encoder MaxKeyFrameIntervalDuration=2sn (oncesi periyodik keyframe HIC
+yoktu — wire'da sifir keyframe'in sebebi).
+
+BILINEN DERIN SORUN: decode output ~3fps — wire'da seq'ler saglikli ardisk
+akiyor (gap yok, queue=0, decoder configured) ama frame output az. Siradaki
+teshis: annexb conversion dogrulugu, WebCodecs delta drop davranisi. Kalici
+cozum strateji raporundaki F4: polling yerine push-based binary pipe.
+
 ## webui oturum notlari (2026-11-28 gecesi, commit 8b086b3 sonrasi) — EN GUNCEL
 
 KANITLI ozellikler (hepsi uctan uca): video (HEVC WebCodecs), input (mouse+klavye, letterbox dogru),
