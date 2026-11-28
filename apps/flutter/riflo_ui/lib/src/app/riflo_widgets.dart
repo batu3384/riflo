@@ -55,6 +55,10 @@ class _PressableState extends State<Pressable> {
   }
 }
 
+/// Theme.swift BrandMark — macOS tarafi uygulama ikonunu scaleEffect(1.22) ile
+/// cizer; burada ikonun 1.22 zoom'lu krop'u `assets/brand/riflo-mark.png`
+/// olarak bundle edilir, continuous-corner clip + accent golge birebir.
+/// Asset yuklenemezse SwiftUI'daki `letter` fallback'inin esdegeri cizilir.
 class BrandMark extends StatelessWidget {
   const BrandMark({super.key, this.size = 36});
   final double size;
@@ -65,9 +69,38 @@ class BrandMark extends StatelessWidget {
       width: size,
       height: size,
       decoration: ShapeDecoration(
+        shape: RifloRadius.shape(size * 0.22),
+        shadows: RifloGlass.brandMarkShadow(size),
+      ),
+      child: ClipPath.shape(
+        shape: RifloRadius.shape(size * 0.22),
+        child: Image.asset(
+          'assets/brand/riflo-mark.png',
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          filterQuality: FilterQuality.high,
+          errorBuilder: (context, error, stackTrace) =>
+              _BrandMarkLetter(size: size),
+        ),
+      ),
+    );
+  }
+}
+
+/// Theme.swift `letter` fallback'i — grafit zemin + brand gradyanli R + hairline.
+class _BrandMarkLetter extends StatelessWidget {
+  const _BrandMarkLetter({required this.size});
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: ShapeDecoration(
         shape: RifloRadius.shape(size * 0.28),
         color: RifloColors.brandMarkFill,
-        shadows: RifloGlass.brandMarkShadow(size),
       ),
       child: CustomPaint(
         foregroundPainter: _ShapeStrokePainter(
@@ -75,7 +108,26 @@ class BrandMark extends StatelessWidget {
           RifloColors.brandMarkBorder,
         ),
         child: Center(
-          child: Text('R', style: RifloTypographyX.brandMark(size)),
+          // ShaderMask: gradyan harf bounds'ina oturur — SwiftUI foregroundStyle
+          // gradyani text frame'ine uygular; onceki sabit-rect shader harfin
+          // yalniz gradyanin baslangic dilimini gormesine yol aciyordu.
+          child: ShaderMask(
+            blendMode: BlendMode.srcIn,
+            shaderCallback: (rect) => const LinearGradient(
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+              colors: RifloColors.brandGradientColors,
+            ).createShader(rect),
+            child: Text(
+              'R',
+              style: TextStyle(
+                fontFamily: RifloTypography.fontFamily,
+                fontSize: size * 0.62,
+                fontWeight: FontWeight.w800,
+                color: RifloColors.textBright,
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -365,11 +417,13 @@ class DeviceCard extends StatefulWidget {
     required this.device,
     required this.onPressed,
     this.onForget,
+    this.onWake,
     this.compact = false,
   });
   final RifloDevice device;
   final VoidCallback onPressed;
   final VoidCallback? onForget;
+  final VoidCallback? onWake;
   final bool compact;
 
   @override
@@ -483,6 +537,22 @@ class _DeviceCardState extends State<DeviceCard> {
                                 ),
                               ),
                               const SizedBox(width: RifloSpacingX.x12),
+                              if (widget.onWake != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: Pressable(
+                                    onPressed: widget.onWake,
+                                    child: const GlassCircle(
+                                      size: 38,
+                                      tint: RifloColors.warning,
+                                      child: Icon(
+                                        Icons.bolt,
+                                        size: 17,
+                                        color: RifloColors.textBright,
+                                      ),
+                                    ),
+                                  ),
+                                ),
                               AnimatedOpacity(
                                 opacity: _hovering || widget.compact ? 1 : 0,
                                 duration: RifloMotion.snappyFast,
