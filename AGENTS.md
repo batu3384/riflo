@@ -1,26 +1,24 @@
 # Riflo — Agent Bilgi Tabanı
 
-## AKTIF REGRESSION — session-drop (2026-11-28 gece, cozulmedi)
+## FLUTTER PIVOT — resmi durum (2026-12, session-drop COZULDU)
 
-Semptom: harness --connect PC'ye CONNECT PASS aliyor, audio frame akiyor (audio=1/1920)
-ama ilk tick'te isClosed=true frames=0 — session host tarafindan hemen dusuyor.
-Privacy shield ON/OFF fark etmiyor (elendi). Trust store Roaming\riflo'da
-trusted-peers dosyasi YOK ama CONNECT PASS geliyor — trust keyring'de demek.
+**Session-drop regression KAPANDI (canli PC kaniti):** kok neden protokolde session
+acknowledgement olmamasiydi — client stream'ler acilir acilmaz PASS basiyor, host
+untrusted close'u sonra dusuyordu. Fix: host ilk control mesaji olarak Hello gonderir,
+client ack beklemeden success donmez (typed errors: HostRejectedUntrusted,
+SessionAckTimeout, ClosedBeforeAck; ack timeout 35sn — approval akisi 30sn surebilir).
+Canli kanit: pair sonrasi 15 tick kesintisiz akis (frames 24->442, drop=0, audio),
+reddedilme durumunda artik sahte PASS yerine "host rejected session: untrusted".
 
-Zaman araligi: smoke 5/6 yesil oldugu noktadan (multi-monitor e2e sonrasi) sonra
-bozuldu. Supheli commitler: pairing reverse-asymmetry fix (stream-kind probe —
-accept loop'ta stream yanlis siniflandiriliyor olabilir), monitor retry loop,
-harness monitorlist/select handler ekleri. Bisect: pairing-fix oncesi commit'te
-winapp+harness rebuild edip connect denemeli.
-
-Privacy shield durumu: kod zinciri TAM (tray+webui+shield.rs+settings persist,
-WDA_EXCLUDEFROMCAPTURE macOS modeli) ama e2e hic dogrulanmadi — session-drop
-bitince dogrulanacak: connect + FindWindow("RifloPrivacyShield") + frame akisi.
-
-PC log tuzagi: uilog %LOCALAPPDATA%\riflo-ui.log'a yazar (riflo-launch.ps1'in
-stdout redirect'i YOK — orada arama). launcher env: RIFLO_CDP, WEBVIEW2_USER_DATA_FOLDER,
-RIFLO_WEBUI_HTML=C:\Users\batuhan\riflo-ui.html.
-
+**Flutter pivot ONAYLI ve ileri asamada:** webui'ye hicbir yatirim yapilmiyor —
+bug'lari bilerek fix'lenmedi, Flutter parity sonrasi wholesale silinecek (FAZ5).
+Flutter app durumu: theme replica (token extraction pixel-dogrulamali), shell+
+library+pairing, session core (video pipeline e2e %100 decode efficiency 56-59fps,
+normalized input, stomp-proof monitor picker, chat, clipboard), parity (file transfer
+id-bazli, reconnect backoff, cursor overlay, WoL). Windows PC build+smoke PASS.
+PC erisim: ssh -i ~/.ssh/riflo-pc-test batuhan@192.168.1.146 (BATU hostname CALISMAZ).
+Flutter SDK: /Users/batuhanyuksel/flutter-sdk/bin/flutter (PATH'te degil).
+Detayli faz durumu: docs/EXECUTION-LEDGER.md.
 
 **COMMIT KURALI (2026-11-28, kullanici talimati)**: Commit mesajlarina hicbir arac imzasi/trailer'i ekleme — "Generated with ...", "Co-Authored-By: ..." satirlari YASAK. Author/committer her zaman `batu <batu3384@gmail.com>`. `batuhan@users.noreply.github.com` gibi uydurma noreply adresleri GitHub'da baska kullanicilara eslenir — 2026-11-28'de tum commit gecmisi bu yuzden filter-repo ile temizlenmek zorunda kalindi (129 committe Devin trailer'i, 2 committe yanlis email). Tekrari halinde yine history rewrite + force push gerekir.
 
