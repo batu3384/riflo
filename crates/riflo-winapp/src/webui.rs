@@ -152,7 +152,7 @@ struct WireSlot {
     seq: u64,
     codec: u8,
     keyframe: bool,
-    pts_ns: u64, data: Vec<u8>,
+    pts_ns: u64, written_ms: u64, data: Vec<u8>,
 }
 
 /// son N karelik halka tampon — tek slot polling'de kare kaybina yol aciyordu;
@@ -215,7 +215,8 @@ pub fn run() -> ! {
                 ring.next_seq += 1;
                 let seq = ring.next_seq;
                 let len = wire_lp.len();
-                ring.frames.push_back(WireSlot { seq, codec, keyframe, pts_ns, data: wire_lp });
+                let written_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+                ring.frames.push_back(WireSlot { seq, codec, keyframe, pts_ns, written_ms, data: wire_lp });
                 while ring.frames.len() > WIRE_RING_CAP {
                     ring.frames.pop_front();
                 }
@@ -371,6 +372,8 @@ pub fn run() -> ! {
                     let ring = wire_store_proto.lock().unwrap();
                     let mut buf = Vec::new();
                     // since'tan sonraki tum kareler — ust uste: [codec][key][seq][len][data]
+                    let mut n = 0u32;
+                    let mut oldest_residence_ms = 0u128;
                     for f in ring.frames.iter().filter(|f| f.seq > since) {
                         buf.push(f.codec);
                         buf.push(u8::from(f.keyframe));
@@ -378,6 +381,20 @@ pub fn run() -> ! {
                         buf.extend_from_slice(&f.pts_ns.to_le_bytes());
                         buf.extend_from_slice(&(f.data.len() as u32).to_le_bytes());
                         buf.extend_from_slice(&f.data);
+                        n += 1;
+                        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+                        oldest_residence_ms = oldest_residence_ms.max(now_ms.saturating_sub(f.written_ms) as u128);
+                    }
+                    // ring residence: kare ring'de ne kadar bekliyor — fetch buffering
+                    // bileseni. input roundtrip decomposition'in client-side suphelisi
+                    if n > 0 {
+                        static LAST_LOG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+                        let prev = LAST_LOG.load(std::sync::atomic::Ordering::Relaxed);
+                        if now_ms.saturating_sub(prev) > 4000 {
+                            LAST_LOG.store(now_ms, std::sync::atomic::Ordering::Relaxed);
+                            uilog(&format!("ring-residence: batch={} kare oldest={}ms ringlen={}", n, oldest_residence_ms, ring.frames.len()));
+                        }
                     }
                     buf
                 };

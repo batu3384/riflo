@@ -6,6 +6,10 @@ import RifloMedia
 // Soak enstrümantasyonu — her iki encode akışından (loopback/advertise) erişilebilir.
 nonisolated(unsafe) var gEncodeAttempts = 0
 nonisolated(unsafe) var gEncodeDepthNsTotal: UInt64 = 0
+nonisolated(unsafe) var gLastMouseReceiptNs: UInt64 = 0
+nonisolated(unsafe) var gLastMouseXMeas: UInt16 = 0
+nonisolated(unsafe) var gInputCaptureDelayTotal: UInt64 = 0
+nonisolated(unsafe) var gInputCaptureDelaySamples = 0
 nonisolated(unsafe) var gEncodeDepthSamples = 0
 nonisolated(unsafe) var gSendVideoOk = 0
 /// İstemci anahtar kare istediğinde (decoder ilk kareyi kaçırdıysa) gerçek host gibi yanıt verilir.
@@ -375,6 +379,12 @@ func advertiseOnlyMain() {
                             gInstrLock.lock()
                             gLastMouseX = UInt16(clamping: x)
                             gLastMouseY = UInt16(clamping: y)
+                            // input->capture delay olcumu: receipt anindan frame'in
+                            // pts'ine kadar gecen sure host-side latency bileseni
+                            if x != Int32(gLastMouseXMeas) {
+                                gLastMouseReceiptNs = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+                                gLastMouseXMeas = UInt16(clamping: x)
+                            }
                             gInstrLock.unlock()
                         }
                     },
@@ -549,6 +559,13 @@ func streamSyntheticVideo(session: RifloSession) {
         let pts = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         gInstrLock.lock()
         gEncodeAttempts += 1
+        // input receipt->capture delay: bu frame input'u ilk yansitan frame ise
+        // pts - receipt = host-side input latency bileseni (pacing + boundary)
+        if gLastMouseReceiptNs > 0 && gLastMouseXMeas == UInt16(clamping: Int(gLastMouseX)) && pts >= gLastMouseReceiptNs {
+            gInputCaptureDelayTotal += pts - gLastMouseReceiptNs
+            gInputCaptureDelaySamples += 1
+            gLastMouseReceiptNs = 0 // tek olcum — her input degisiminde yenilenir
+        }
         gInstrLock.unlock()
         gInstrLock.lock()
         let wantsKeyframe = gKeyframeRequested
@@ -568,7 +585,8 @@ func streamSyntheticVideo(session: RifloSession) {
             gInstrLock.unlock()
             let n = max(index, 1)
             let depthOrt = gEncodeDepthSamples > 0 ? gEncodeDepthNsTotal / UInt64(gEncodeDepthSamples) / 1000 : 0
-            print("video-stats: attempts=\(attempts) sent=\(sent) genOrt=\(genNsTotal / UInt64(n) / 1000)us encOrt=\(encNsTotal / UInt64(n) / 1000)us encDepthOrt=\(depthOrt)us")
+            let inpCapOrt = gInputCaptureDelaySamples > 0 ? gInputCaptureDelayTotal / UInt64(gInputCaptureDelaySamples) / 1000 : 0
+            print("video-stats: attempts=\(attempts) sent=\(sent) genOrt=\(genNsTotal / UInt64(n) / 1000)us encOrt=\(encNsTotal / UInt64(n) / 1000)us encDepthOrt=\(depthOrt)us inpCapOrt=\(inpCapOrt)us inpCapN=\(gInputCaptureDelaySamples)")
             fflush(stdout)
             statsLast = t2
         }
