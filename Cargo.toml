@@ -9,6 +9,7 @@ members = [
     "crates/riflo-input",
     "crates/riflo-audio",
     "crates/riflo-ffi",
+    "apps/flutter/riflo_ui/rust",
 ]
 resolver = "3"
 

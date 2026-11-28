@@ -509,3 +509,12 @@ KALAN — öncelik sıralı:
 **Test için kullanıcıya kalan gerçek akış**: (1) firewall "İzin ver" tıkla, (2) riflo-e2e-adv pill'indeki Eşleş'e tıkla → harness PIN'i `/tmp/riflo-test-pin`'de (restart'ta değişir), (3) PIN gir → pair, (4) kart trusted olunca tıkla → connect → video session. Video pipeline (WebCodecs) bu akışla ilk kez doğrulanacak — loglar riflo-ui.log'da, JS console hataları görünmez (webview devtools yok — gerekirse with_devtools(true) eklenmeli).
 
 **Bilinen risk**: HEVC WebCodecs Windows'ta HEVC HW decoder ister — testte çalışmazsa codec negotiation'dan h264 tercihi eklenmeli. wire codec: 1=hevc, 3=h264.
+
+## Flutter pivot spike (2026-11-28, devam eden)
+
+- Flutter SDK: `~/flutter-sdk` (3.50.1 stable, PATH'e eklenmeli)
+- Spike konumu: `apps/flutter/riflo_ui` — rust bridge crate'i workspace üyesi (`apps/flutter/riflo_ui/rust`)
+- FRB: flutter_rust_bridge 2.11.1, codegen `cargo install` ile kurulu, `flutter_rust_bridge_codegen generate` (rust_input: crate::api)
+- Rust bridge API'si `rust/src/api/mod.rs`: `generate_peer_id_hex` + `test_endpoint_bind` (iroh+tokio spike testi)
+- cargokit entegre — flutter build rust'u kendisi derler
+- Kritik spike soruları: (1) iroh async tokio FRB ile çalışıyor mu — test_endpoint_bind kanıtlayacak, (2) Windows build PC'de Flutter+VS build tools ister (cross-compile YOK)
