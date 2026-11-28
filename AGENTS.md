@@ -1,3 +1,16 @@
+## Windows client input e2e kanıtlı (bu oturum)
+
+PC → harness input zinciri uçtan uca doğrulandı:
+- mouseMoveAbsolute koordinat mapping pixel-perfect (canvas merkezi → 640,360 @ 1280x720)
+- mouseButton down/up çiftleri wire'a ulaşıyor
+- keyboard UNICODE_KEY_FLAG|codepoint formatında — protokol standardı (input.rs),
+  cross-platform uyumlu; winapp webui encoding'i doğru
+
+Windows client feature parity kanıt matrisi (hepsi gerçek PC + harness e2e):
+video 60fps HEVC ✓, ses pcm ✓, input mouse+keyboard ✓, chat çift yön ✓,
+dosya transferi her iki yön byte-exact ✓, pano ✓ (protokol), self-heal ✓,
+churn 8-cycle ✓.
+
 ## Chat parity durumu (bu oturum doğrulandı)
 
 Windows CLIENT chat e2e kanıtlı: PC → harness → echo zinciri çift yön çalışıyor
