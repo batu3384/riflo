@@ -1,3 +1,18 @@
+## Faz 1 spike — WINDOWS FIZIBILITESI KANITLANDI (2026-11-28, tam)
+
+PC'de (BATU, yavas disk+internet): Flutter 3.50.1 + cargo 1.100.1 + VS2022 BuildTools zinciriyle
+`flutter build windows --debug` BASARILI (511sn) — `riflo_ui.exe` derlendi ve 8sn crash'siz calisti.
+Bu, iroh+QUIC Rust core'un Windows'ta Flutter'a linklendiğinin kanıtı. macOS'ta zaten kanıtlıydı
+(endpoint bind, mDNS stream, pair+connect, 43fps HEVC frame akışı Dart'a).
+
+**Pivot kararı için tüm teknik sorular cevaplandı.** Kalan Faz 2 işi: video decode/render
+(native VideoToolbox/MFT + Flutter texture), input injection, clipboard, audio, session lifecycle.
+
+PC toolchain kurulum notları (tekrar gerekirse):
+- flutter zip zip64 — tar.exe ve Expand-Archive açamaz, 7-Zip gerekli (`C:\flutter-extract\flutter`)
+- PC'ye dosya aktarımı: scp büyüyen dosyada partial kopyalar — sha256 doğrula
+- repo senkronu: `git bundle` + PC'de clone (auth'suz, LAN hızında)
+
 # Cross-Platform Strateji Değerlendirmesi (2026-11-28)
 
 Endüstri araştırması + Riflo mimarisinin adversarial incelemesi.

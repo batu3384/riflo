@@ -1,3 +1,11 @@
+## Oturum kazanımları (2026-11-28 sabah, push d11f7d7) — EN GÜNCEL
+
+- **Internet mode relay path kanıtlı**: tüm transport testleri LanOnly'ymış — relay/discovery zinciri ilk kez testli (26/26 yeşil). Kritik timing: remote connect ancak `host.online()` sonrası güvenilir (iroh discovery publish gecikmesi). `RifloEndpoint.online()` expose edildi — production'da "uzaktan erişilebilir" durumu bununla işaretlenmeli.
+- **WoL üç platformda tam**: Windows webui offline kartta "Uyandır" butonu (PC testi `wol sonuc true`), Apple tarafı zaten implementeydi.
+- **Windows PNG pano** iki yön implementeymiş — matris kaydı stale'di, düzeltildi.
+- **Flutter PC toolchain**: zip zip64 yüzünden tar.exe/Expand-Archive açamadı; çözüm 7-Zip. `C:\flutter-lan.zip` sha256 Mac'le eşleşiyor. Extract hedefi `C:\flutter-extract\flutter`. rustup+VS2022+cmake hazır.
+- Bilinen tuzak: PC'ye scp BÜYÜYEN dosyada partial kopyalar — sha256 doğrula.
+
 ## Cross-platform strateji (2026-11-28 aksam, commit de6a637+) — EN GUNCEL, once bunu oku
 
 Endustri arastirmasi tamam (docs/CROSS-PLATFORM-STRATEGY.md): hicbir ciddi
