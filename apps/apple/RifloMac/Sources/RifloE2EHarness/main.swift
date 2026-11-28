@@ -307,6 +307,8 @@ func connectMain() {
         var n = 0
         var lastW = 0
         var lastH = 0
+        var audioChunks = 0
+        var audioSamples = 0
         let lock = NSLock()
     }
     let frames = FrameCount()
@@ -339,7 +341,12 @@ func connectMain() {
             },
             onCursor: { _ in },
             onClipboard: { _ in },
-            onAudio: { _ in }
+            onAudio: { samples in
+                frames.lock.lock()
+                frames.audioChunks += 1
+                frames.audioSamples += samples.count
+                frames.lock.unlock()
+            }
         )
         print("CONNECT PASS: oturum kuruldu — host onayı kabul edildi")
         fflush(stdout)
@@ -368,7 +375,7 @@ func connectMain() {
             decodeValidator.lock.lock()
             let dec = decodeValidator.decoded, drp = decodeValidator.dropped, ps = decodeValidator.paramSetsApplied, pm = decodeValidator.paramSetMisses
             decodeValidator.lock.unlock()
-            print("e2e-connect: tick \(tick) isClosed=\(session.isClosed) frames=\(n) decoded=\(dec) dropped=\(drp) paramSets=\(ps) paramMiss=\(pm)")
+            print("e2e-connect: tick \(tick) isClosed=\(session.isClosed) frames=\(n) decoded=\(dec) dropped=\(drp) paramSets=\(ps) paramMiss=\(pm) audio=\(frames.audioChunks)/\(frames.audioSamples)")
             fflush(stdout)
             if session.isClosed { break }
         }
