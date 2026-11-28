@@ -28,5 +28,11 @@
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Riflo aginizdaki cihazlari kesfetmek icin yerel ag erisimi kullanir.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_riflo._udp</string>
+	</array>
 </dict>
 </plist>

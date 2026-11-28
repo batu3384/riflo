@@ -27,8 +27,8 @@ class SpikeHome extends StatefulWidget {
 }
 
 class _SpikeHomeState extends State<SpikeHome> {
-  String _peerId = '—';
   String _endpointResult = 'bekleniyor…';
+  final Map<String, DeviceDto> _devices = {};
 
   @override
   void initState() {
@@ -37,14 +37,15 @@ class _SpikeHomeState extends State<SpikeHome> {
   }
 
   Future<void> _runSpike() async {
-    final peer = await generatePeerIdHex();
-    setState(() => _peerId = peer);
     try {
       final res = await testEndpointBind();
       setState(() => _endpointResult = 'OK: $res');
     } catch (e) {
       setState(() => _endpointResult = 'HATA: $e');
     }
+    watchDevices().listen((device) {
+      setState(() => _devices[device.peerIdHex] = device);
+    });
   }
 
   @override
@@ -56,9 +57,22 @@ class _SpikeHomeState extends State<SpikeHome> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('peer id: $_peerId'),
-            const SizedBox(height: 8),
             Text('endpoint bind: $_endpointResult'),
+            const SizedBox(height: 12),
+            Text('cihazlar: ${_devices.length}'),
+            const SizedBox(height: 4),
+            Expanded(
+              child: ListView(
+                children: [
+                  for (final d in _devices.values)
+                    ListTile(
+                      dense: true,
+                      title: Text(d.name.isEmpty ? '(isimsiz)' : d.name),
+                      subtitle: Text('${d.platform} · ${d.peerIdHex.substring(0, d.peerIdHex.length.clamp(0, 16))}…\n${d.addrs.join(", ")}'),
+                    ),
+                ],
+              ),
+            ),
           ],
         ),
       ),

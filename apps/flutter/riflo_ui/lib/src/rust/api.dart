@@ -15,3 +15,36 @@ Future<String> generatePeerIdHex() =>
 /// LanOnly endpoint bind eder, basariliysa peer id doner.
 Future<String> testEndpointBind() =>
     RustLib.instance.api.crateApiTestEndpointBind();
+
+/// Spike dilim 3 (KRITIK): surekli event akisi — mdns discovery stream'i.
+/// pivotun ikinci teknik sorusu: rust async stream -> dart stream.
+Stream<DeviceDto> watchDevices() => RustLib.instance.api.crateApiWatchDevices();
+
+/// Dart tarafina giden cihaz dto'su — frb struct olarak serilestirilir.
+class DeviceDto {
+  final String peerIdHex;
+  final String name;
+  final String platform;
+  final List<String> addrs;
+
+  const DeviceDto({
+    required this.peerIdHex,
+    required this.name,
+    required this.platform,
+    required this.addrs,
+  });
+
+  @override
+  int get hashCode =>
+      peerIdHex.hashCode ^ name.hashCode ^ platform.hashCode ^ addrs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DeviceDto &&
+          runtimeType == other.runtimeType &&
+          peerIdHex == other.peerIdHex &&
+          name == other.name &&
+          platform == other.platform &&
+          addrs == other.addrs;
+}

@@ -518,3 +518,26 @@ KALAN — öncelik sıralı:
 - Rust bridge API'si `rust/src/api/mod.rs`: `generate_peer_id_hex` + `test_endpoint_bind` (iroh+tokio spike testi)
 - cargokit entegre — flutter build rust'u kendisi derler
 - Kritik spike soruları: (1) iroh async tokio FRB ile çalışıyor mu — test_endpoint_bind kanıtlayacak, (2) Windows build PC'de Flutter+VS build tools ister (cross-compile YOK)
+
+## Flutter spike Faz 1 — KANITLANDI (2026-11-28)
+
+Uc kritik teknik soru da dogrulandi (screenshot: cihaz listesi canli):
+1. iroh+QUIC+tokio async zinciri FRB ile calisiyor (endpoint bind OK)
+2. mDNS discovery rust->dart stream akiyor (StreamSink + watch_devices)
+3. Gercek cihaz kesfi: "Batuhan Mac mini" + harness UI'da listelendi
+
+Bulunan tuzaklar (kritik):
+- sync frb fn icinde tokio::spawn PANIKLER — frb sync fns'i tokio runtime'siz thread pool'da
+  calistirir. Cozum: kendi static runtime'inizi kurun (spike_runtime pattern'i api/mod.rs'de)
+- macOS sandbox: /tmp yazma ve network engellenir — DebugProfile'da sandbox false yapildi
+  (spike icin); prod icin network.client+server entitlement + NSBonjourServices plist'te sart
+- crate adi cargokit konvansiyonu: rust_lib_<appname> olmali
+- SystemConfiguration.framework podspec'te declare edilmeli (iroh netdev bagimliligi)
+- flutter build komutunu MUTLAKA riflo_ui/ icinden calistir (cd kalici degil)
+
+ABR e2e — KANITLANDI: additive increase 8.5/9/9.5/10Mbps tam AIMD 500kbps/interval.
+Onceki "bos log" test altyapisi hatasiydi (log loopback modunda, pc advertise'e baglaniyor).
+
+PC flutter: zip indirme yavas (47MB+/1GB), rustup kurulu, VS2022 BuildTools+MSVC var,
+git+cmake var. Windows flutter build dogrulamasi SONRAKI OTURUMDA — zip tamamlaninca:
+C:\flutter-sdk\bin\flutter.bat + repo clone + flutter build windows.
