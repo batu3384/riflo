@@ -215,7 +215,9 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
     // thread'ler arasında göçer ve COM apartment affinity bozulur; bozulunca decoder
     // input'u yutup hiç output üretmiyordu (izole replay tek thread'de kusursuz çalışıyor)
     let (wire_tx, wire_rx) = std_mpsc::sync_channel::<(u8, bool, i64, Vec<u8>)>(8);
-    {
+    // webui'de wiretap bitstream'i dogrudan js/webcodecs'e tasir — native decode
+    // thread'i bosa cpu yakar; egui'de tap hic kurulmaz, decode sart
+    if crate::client::WIRE_TAP.get().is_none() {
         let frame_tx = Mutex::new(frame_tx);
         std::thread::spawn(move || {
             use riflo_host_win::DecodeCodec;
