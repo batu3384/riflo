@@ -177,3 +177,10 @@ Flutter SDK: /Users/batuhanyuksel/flutter-sdk/bin/flutter (PATHte degil — tam 
 - deadconst stray binary temizlendi
 - sonraki: iki agent bitince integration + son pc smoke -> FAZ5 infaz commit'i -> dogfooding build
 ## checkpoint 17.5: parity batch-1 push lu 5e90fae (settings+approval+shield+migration+keep-awake). kalan: runner agent (tray/rename/installer) -> sonra FAZ5 infaz
+
+## Checkpoint 18 — FAZ5 KAPANDI, PIVOT TAMAM (bfa0b38 push'lu)
+- winapp+webui+cop sunculari TAMAMEN SILINDI: 56 dosya, ~10k satir, lock -1.7k satir
+- final dogrulama: cargo workspace 170 test yesil, flutter 187/187, xwin windows green
+- macos imzali release hazir: dist/Riflo.app + Riflo-0.1.0.dmg (notarize icin tek kullanici aksiyonu: xcrun notarytool store-credentials riflo-notary --team-id 7YVWLQPCG4)
+- installer guncel payload ile derleniyor (28mb, pc'de); service riflo-service.exe ayri crate
+- SABAHA KALAN dogrulamalar: gercek Inno install/upgrade testi, shield/autostart pc runtime, close sirasinda canli session continuity, windows audio playback kulak testi
