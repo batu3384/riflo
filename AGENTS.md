@@ -1,3 +1,44 @@
+## Asimetrik trust deadlock — GERÇEK ÇÖZÜM e2e kanıtlı (2026-11-28 gece, push faa7954) — EN GÜNCEL
+
+Önceki self-heal implementasyonu (996f82e) detection'ı yalnızca setup-error
+path'ine koymuştu — PC e2e testi zincirin üç yerinden koptuğunu gösterdi:
+
+1. **Deadlock'un asıl üreticisi**: pairing-armed host untrusted client'ı pairing
+   connection'ı olarak kabul eder; client session stream'i açınca eski kod sessizce
+   `return Ok(false)` diyordu — hiçbir close sinyali yok, client "session started"
+   sanıyor, host application hiç görmüyor. Fix: pairing.rs non-pairing stream'de
+   CONNECTION_CLOSE_AUTH_FAILURE close. **Pairing-armed hostlar untrusted client'ı
+   endpoint'te reject ETMEZ — trust policy `pairing.is_armed()` yüzünden geçer.**
+2. **Post-setup race**: ClientSession::new host yanıtı beklemez — close setup
+   tamamlandıktan SONRA gelir. winapp'te 100ms poll monitor + ffi'de post-setup
+   is_closed kontrolü eklendi.
+3. **webui race-protection tuzağı**: 1.5sn stale-drop penceresi LAN'da milisaniye
+   içinde dönen untrusted rejection'ı hep yutuyordu — untrusted artık stale
+   kontrolünden ÖNCE işleniyor.
+
+E2E kanıt zinciri (gerçek PC): deadlock → detect → revoke → re-pair sheet →
+pin pair → host trust file persist (`afe70ae7a7 BATU` girdisi) → connect →
+video akışı. cdp-pair.js notu: trusted+online cihazlarda pair butonu OLMAZ —
+"esles tikla: yok" + empty-peer pair hatası bu durumun semptomu.
+
+## Windows video pipeline bulguları (aynı oturum)
+
+- **WebView2 bg throttling**: kilitli/occluded konsolda Chromium timer'ları 1Hz'e
+  düşer — video 1fps + stall watchdog sahte reconnect loop'u. Fix: üç browser
+  argümanı (Discord/Teams kalıbı) + watchdog document.hidden guard. Sonrası
+  kilitli konsolda ~62fps.
+- **HEVC decode Windows'ta kırık**: webcodecs hevc hardware decode karelerin
+  çoğunu yutuyor (1-2fps) vs h264 (7-25fps) — bilinen issue, hvcc description
+  tam çözmüyor. Caps'ten HEVC biti düşürüldü — host h264 gönderiyor.
+  shortcut: hevc bit 0, windows hevc decode düzelince geri aç. Harness codec
+  testi: `--codec h264` argümanıyla restart.
+- **CDP WebView2 runtime 158**: `--remote-debugging-port` default EBWebView
+  user-data-dir ile YOKSAYILIYOR (chromium 136+ kısıtı) — WEBVIEW2_USER_DATA_FOLDER
+  custom path şart. wmic windows 11'de yok — EncodedCommand veya scp ps1 dosyası.
+- ssh tunnel Windows'a: `localhost` IPv6'ya çözülüp sessizce fail edebilir —
+  `127.0.0.1` explicit kullan; ölü ssh'lar portu tutar, lsof ile kontrol.
+- RIFLO_WEBUI_HTML=C:\path\index.html — rebuild'siz html iterasyonu.
+
 ## Windows PC deploy/CDP tuzakları (2026-11-28 akşam)
 
 - **Zombi webview2**: `taskkill /IM riflo.exe` parent'ı öldürür ama msedgewebview2
