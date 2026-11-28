@@ -192,3 +192,74 @@ pub async fn pair_device(peer_hex: String, pin: String) -> anyhow::Result<String
         Ok("rejected".to_string())
     }
 }
+
+// --- Faz 2b: connect + video frame stream ---
+
+pub struct FrameDto {
+    pub data: Vec<u8>,
+    pub keyframe: bool,
+    pub seq: u32,
+}
+
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static FRAME_COUNT: AtomicU32 = AtomicU32::new(0);
+
+/// Bagli oturumdan bugune kadar alinan video frame sayisi.
+pub fn video_frame_count() -> u32 {
+    FRAME_COUNT.load(Ordering::Relaxed)
+}
+
+/// Trusted peer'a baglanir, video frame'lerini sink'e aktarir.
+/// Her frame ham HEVC bitstream (annexb) — decode dart tarafinda degil
+/// ileride native texture ile yapilacak; bu spike'ta akis kaniti.
+pub async fn connect_device(peer_hex: String, sink: StreamSink<FrameDto>) -> anyhow::Result<String> {
+    let state = spike_state().lock().expect("state").clone()
+        .ok_or_else(|| anyhow::anyhow!("init_spike once cagirilmali"))?;
+    let peer = state.discovered.lock().expect("disc").get(&peer_hex).cloned()
+        .ok_or_else(|| anyhow::anyhow!("peer kesfedilmedi"))?;
+    let connection = state.endpoint.connect(&peer).await
+        .map_err(|e| anyhow::anyhow!("connect: {e}"))?;
+    dbglog("connect_device: baglanti kuruldu");
+
+    let (video_tx, video_rx) = tokio::sync::mpsc::channel(64);
+    let (audio_tx, audio_rx) = tokio::sync::mpsc::channel(64);
+    let dispatcher = Arc::new(riflo_net::DatagramDispatcher::start(
+        connection.clone(),
+        video_tx,
+        audio_tx,
+    ));
+
+    let frame_cb: riflo_net::FrameCallback = Box::new(move |meta, bytes| {
+        FRAME_COUNT.fetch_add(1, Ordering::Relaxed);
+        let _ = sink.add(FrameDto {
+            data: bytes.to_vec(),
+            keyframe: meta.keyframe,
+            seq: meta.frame_seq,
+        });
+    });
+
+    let session = riflo_net::ClientSession::new(
+        connection,
+        dispatcher,
+        riflo_net::ClientMediaPipeline {
+            video_rx,
+            audio_rx,
+            frame_callback: frame_cb,
+            cursor_callback: Box::new(|_| {}),
+            clipboard_callback: Box::new(|_| {}),
+            audio_pcm_callback: Box::new(|_| {}),
+            monitor_list_callback: Box::new(|_| {}),
+        },
+        riflo_core::ReassemblerConfig::default(),
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("session: {e}"))?;
+    dbglog("connect_device: session kuruldu");
+    // session'in yasamasi icin state benzeri static'te tutulmasi gerekir
+    use std::sync::OnceLock;
+    static SESSION: OnceLock<StdMutex<Option<Arc<riflo_net::ClientSession>>>> = OnceLock::new();
+    SESSION.get_or_init(|| StdMutex::new(None));
+    *SESSION.get().expect("s").lock().expect("l") = Some(Arc::new(session));
+    Ok("session-ok".to_string())
+}

@@ -32,6 +32,15 @@ Stream<DeviceDto> watchDevicesRegistered() =>
 Future<String> pairDevice({required String peerHex, required String pin}) =>
     RustLib.instance.api.crateApiPairDevice(peerHex: peerHex, pin: pin);
 
+/// Bagli oturumdan bugune kadar alinan video frame sayisi.
+Future<int> videoFrameCount() => RustLib.instance.api.crateApiVideoFrameCount();
+
+/// Trusted peer'a baglanir, video frame'lerini sink'e aktarir.
+/// Her frame ham HEVC bitstream (annexb) — decode dart tarafinda degil
+/// ileride native texture ile yapilacak; bu spike'ta akis kaniti.
+Stream<FrameDto> connectDevice({required String peerHex}) =>
+    RustLib.instance.api.crateApiConnectDevice(peerHex: peerHex);
+
 /// Dart tarafina giden cihaz dto'su — frb struct olarak serilestirilir.
 class DeviceDto {
   final String peerIdHex;
@@ -59,4 +68,28 @@ class DeviceDto {
           name == other.name &&
           platform == other.platform &&
           addrs == other.addrs;
+}
+
+class FrameDto {
+  final Uint8List data;
+  final bool keyframe;
+  final int seq;
+
+  const FrameDto({
+    required this.data,
+    required this.keyframe,
+    required this.seq,
+  });
+
+  @override
+  int get hashCode => data.hashCode ^ keyframe.hashCode ^ seq.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FrameDto &&
+          runtimeType == other.runtimeType &&
+          data == other.data &&
+          keyframe == other.keyframe &&
+          seq == other.seq;
 }

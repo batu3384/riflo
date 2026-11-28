@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'src/rust/api.dart';
@@ -32,6 +33,9 @@ class _SpikeHomeState extends State<SpikeHome> {
   String _endpointResult = 'init…';
   final Map<String, DeviceDto> _devices = {};
   final Map<String, String> _pairResults = {};
+  final Map<String, String> _connectResults = {};
+  int _frameCount = 0;
+  String _activeSession = '';
 
   @override
   void initState() {
@@ -62,6 +66,10 @@ class _SpikeHomeState extends State<SpikeHome> {
           try {
             final res = await pairDevice(peerHex: harness.peerIdHex, pin: pin);
             setState(() => _pairResults[harness.peerIdHex] = res);
+            if (res.startsWith('accepted')) {
+              await Future.delayed(const Duration(seconds: 1));
+              unawaited(_connect(harness));
+            }
           } catch (e) {
             setState(() => _pairResults[harness.peerIdHex] = 'HATA: $e');
           }
@@ -102,6 +110,28 @@ class _SpikeHomeState extends State<SpikeHome> {
     }
   }
 
+  Future<void> _connect(DeviceDto d) async {
+    setState(() => _connectResults[d.peerIdHex] = 'baglaniyor…');
+    try {
+      connectDevice(peerHex: d.peerIdHex).listen((frame) {
+        // frame akisi canli — sayac pollaniyor
+      }, onError: (_) {});
+      setState(() {
+        _connectResults[d.peerIdHex] = 'stream acik';
+        _activeSession = d.peerIdHex;
+      });
+      // frame sayacini poll et — akis kaniti
+      while (_activeSession == d.peerIdHex && mounted) {
+        await Future.delayed(const Duration(seconds: 1));
+        final count = await videoFrameCount();
+        setState(() => _frameCount = count);
+      }
+    } catch (e) {
+      setState(() => _connectResults[d.peerIdHex] = 'HATA: $e');
+    }
+  }
+
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -113,6 +143,8 @@ class _SpikeHomeState extends State<SpikeHome> {
           children: [
             Text(_endpointResult, style: const TextStyle(fontSize: 11)),
             const SizedBox(height: 8),
+            if (_frameCount > 0)
+              Text('video frame: $_frameCount', style: const TextStyle(color: Colors.greenAccent)),
             Text('cihazlar: ${_devices.length}'),
             Expanded(
               child: ListView(
@@ -122,15 +154,25 @@ class _SpikeHomeState extends State<SpikeHome> {
                       dense: true,
                       title: Text(d.name.isEmpty ? '(isimsiz)' : d.name),
                       subtitle: Text(
-                        '${d.platform} · ${d.peerIdHex.substring(0, d.peerIdHex.length.clamp(0, 12))}…\n${_pairResults[d.peerIdHex] ?? d.addrs.join(", ")}',
+                        '${d.platform} · ${d.peerIdHex.substring(0, d.peerIdHex.length.clamp(0, 12))}…\n${_connectResults[d.peerIdHex] ?? _pairResults[d.peerIdHex] ?? d.addrs.join(", ")}',
                         style: TextStyle(
                           fontSize: 11,
                           color: (_pairResults[d.peerIdHex] ?? '').startsWith('accepted') ? Colors.greenAccent : null,
                         ),
                       ),
-                      trailing: FilledButton.tonal(
-                        onPressed: () => _pairDialog(d),
-                        child: const Text('Pair'),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          FilledButton.tonal(
+                            onPressed: () => _pairDialog(d),
+                            child: const Text('Pair'),
+                          ),
+                          const SizedBox(width: 6),
+                          FilledButton(
+                            onPressed: () => _connect(d),
+                            child: const Text('Bağlan'),
+                          ),
+                        ],
                       ),
                     ),
                 ],
