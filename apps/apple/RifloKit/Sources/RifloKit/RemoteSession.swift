@@ -21,7 +21,8 @@ public final class RemoteSession: Identifiable {
         case connected
         /// bağlantı koptu, kendiliğinden yeniden kuruluyor (deneme sayısı)
         case reconnecting(Int)
-        case failed(String)
+        /// untrusted: host bu cihazı tanımıyor — yeniden denemek boşuna, re-pair gerekli
+        case failed(String, untrusted: Bool)
         case ended
     }
 
@@ -91,19 +92,56 @@ public final class RemoteSession: Identifiable {
         public let size: UInt64
     }
 
-    public var incomingOffer: RifloSession.IncomingFileOffer?
+    /// Bekleyen gelen dosya teklifleri — transfer id sıralı kuyruk. Tekli slot
+    /// olsaydı ardışık iki teklifte ilki yanıtsız kalırdı; uyarı birinci teklifi
+    /// gösterir, karar verilince sıradaki belirir.
+    public private(set) var incomingOffers: [RifloSession.IncomingFileOffer] = []
+    public var incomingOffer: RifloSession.IncomingFileOffer? { incomingOffers.first }
     public private(set) var remotePath = ""
     public private(set) var remoteFiles: [RemoteFile] = []
     public private(set) var remoteListError: String?
-    private var expectedDownload: String?
-    public private(set) var transferText: String?
-    public private(set) var transferActive = false
-    public private(set) var transferFraction: Double?
-    public private(set) var transferTone: TransferTone = .success
-    private var lastProgressPaint = Date.distantPast
+    /// Pull ile istenip teklifi beklenen dosya adları (multiset) — aynı anda
+    /// birden çok indirme istenebilir; teklif gelince ada göre otomatik kabul edilir.
+    private var expectedDownloads: [String: Int] = [:]
 
-    public enum TransferTone: Equatable {
-        case active, success, failed, cancelled
+    /// Aktarım satırı — her aktarım kendi ilerlemesini raporlar; eşzamanlı
+    /// aktarımlar tekil transferText slot'unda birbirini eziyordu.
+    public struct TransferItem: Equatable, Identifiable {
+        public enum Direction: Equatable { case sending, receiving, notice }
+        public enum Status: Equatable { case active, success, failed, cancelled }
+        /// Satır kimliği — wire transfer id değil (göndermelerde wire id client'a hiç gelmez).
+        public let id: UInt32
+        public var name: String
+        public var direction: Direction
+        public var fraction: Double?
+        public var status: Status
+        public var text: String
+    }
+
+    public private(set) var transfers: [TransferItem] = []
+    private var nextTransferRow: UInt32 = 1
+    /// wire transfer id → satır id (yalnız alım yönü; gönderme satırları closure'da row id taşır)
+    private var recvRows: [UInt32: UInt32] = [:]
+    /// dosya adı → pull sırasında açılmış satır kuyruğu (teklif gelip kabul edilince
+    /// wire id'ye bağlanır; aynı adlı eşzamanlı indirmeler geliş sırasıyla eşleşir)
+    private var pendingPullRows: [String: [UInt32]] = [:]
+    private var progressPaint: [UInt32: Date] = [:]
+
+    private func pushPendingPull(_ name: String, row: UInt32) {
+        pendingPullRows[name, default: []].append(row)
+    }
+
+    private func popPendingPull(_ name: String) -> UInt32? {
+        guard var queue = pendingPullRows[name], !queue.isEmpty else { return nil }
+        let row = queue.removeFirst()
+        pendingPullRows[name] = queue.isEmpty ? nil : queue
+        return row
+    }
+
+    private func dropPendingPull(_ name: String, row: UInt32) {
+        guard var queue = pendingPullRows[name], let index = queue.firstIndex(of: row) else { return }
+        queue.remove(at: index)
+        pendingPullRows[name] = queue.isEmpty ? nil : queue
     }
     public var audioMuted = false {
         didSet { audio.setMuted(audioMuted) }
@@ -216,7 +254,6 @@ public final class RemoteSession: Identifiable {
         })
         state = .connecting
         let target = device.connectTarget
-        let deviceId = device.id
         let client = client
         let decoder = decoder
         let audio = audio
@@ -284,10 +321,12 @@ public final class RemoteSession: Identifiable {
                 await self?.didConnect(session)
             } catch {
                 // asimetrik trust self-heal: host bizi tanımıyorsa stale trust kaydını
-                // düşür — sonraki deneme doğrudan connect yerine eşleştirme akışı açar
+                // düşür — sonraki deneme doğrudan connect yerine eşleştirme akışı açar.
+                // reconnect döngüsüne girmek boşuna: karşı taraf bizi tanımadıkça her
+                // deneme aynı redle biter.
                 if case .untrustedByHost = (error as? RifloError) ?? .closed {
-                    try? client.revokePeer(deviceId)
-                    NotificationCenter.default.post(name: .rifloTrustDidChange, object: nil)
+                    await self?.failUntrusted()
+                    return
                 }
                 let message = (error as? RifloError)?.userFacingMessage ?? L10n.s("Bağlantı kurulamadı.")
                 await self?.didFail(message)
@@ -320,11 +359,10 @@ public final class RemoteSession: Identifiable {
         session.setFileOfferHandler { offer in
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                if self.expectedDownload == offer.name {
-                    self.expectedDownload = nil
+                if self.consumeExpectedDownload(offer.name) {
                     self.acceptDownload(offer)
-                } else {
-                    self.incomingOffer = offer
+                } else if !self.incomingOffers.contains(where: { $0.transferId == offer.transferId }) {
+                    self.incomingOffers.append(offer)
                 }
             }
         }
@@ -336,8 +374,8 @@ public final class RemoteSession: Identifiable {
                 if self.chatMessages.count > 200 { self.chatMessages.removeFirst(self.chatMessages.count - 200) }
             }
         }
-        session.setRecvProgressHandler { _, done, total, status in
-            Task { @MainActor [weak self] in self?.receiveProgress(done: done, total: total, status: status) }
+        session.setRecvProgressHandler { transferId, done, total, status in
+            Task { @MainActor [weak self] in self?.receiveProgress(transferId: transferId, done: done, total: total, status: status) }
         }
         // auto-reconnect sonrası host varsayılana döner (monitör span, kalite dengeli)
         // ama picker eskiyi gösterir — kullanıcı seçimleri her bağlantıda yeniden gönderilir
@@ -370,7 +408,18 @@ public final class RemoteSession: Identifiable {
             return
         }
         guard state == .connecting else { return }
-        state = .failed(message)
+        state = .failed(message, untrusted: false)
+        teardown()
+    }
+
+    /// Host bu cihazı tanımıyor (asimetrik trust ya da pairing-armed red): stale trust
+    /// kaydı düşürülür, dizin cihazı eşleşmemişe çeker — kullanıcı dokununca pairing
+    /// sheet açılır. Yeniden bağlanmayı denemek boşuna olduğu için reconnect atlanır.
+    private func failUntrusted() {
+        guard isAlive else { return }
+        try? client.revokePeer(device.id)
+        NotificationCenter.default.post(name: .rifloTrustDidChange, object: nil)
+        state = .failed(RifloError.untrustedByHost.userFacingMessage, untrusted: true)
         teardown()
     }
 
@@ -381,7 +430,7 @@ public final class RemoteSession: Identifiable {
     private func scheduleReconnect(_ message: String) {
         teardown()
         guard reconnectAttempt < 4 else {
-            state = .failed(message)
+            state = .failed(message, untrusted: false)
             return
         }
         reconnectAttempt += 1
@@ -432,6 +481,17 @@ public final class RemoteSession: Identifiable {
         // refcon üzerinden motora döner — use-after-free riski; reconnect'te
         // parametreler zaten ilk keyframe ile yeniden kurulur
         decoder.stop()
+        // bağlantıyla birlikte wire stream'leri de ölür: aktif aktarım satırlarının
+        // done callback'i bir daha gelmez — sonsuza dek dönen spinner kalmasın diye
+        // hepsi terminal duruma çekilir (linger sonrası listeden düşerler)
+        let activeRows = transfers.filter { $0.status == .active }
+        for item in activeRows {
+            finishTransfer(row: item.id, text: L10n.f("%@ — bağlantı koptu", item.name), status: .failed)
+        }
+        recvRows.removeAll()
+        pendingPullRows.removeAll()
+        expectedDownloads.removeAll()
+        incomingOffers.removeAll()
         let box = box
         Task.detached { box.close() }
     }
@@ -450,19 +510,25 @@ public final class RemoteSession: Identifiable {
             let pts = sink.lastPts
             // ölçüm FFI'de 800 ms'ye kadar bloklar: Swift'in sınırlı ortak havuzunu
             // değil kendi kuyruğunu meşgul etsin
-            let probe = await withCheckedContinuation { (continuation: CheckedContinuation<(closed: Bool, rtt: UInt32?, latency: Int64?), Never>) in
+            let probe = await withCheckedContinuation { (continuation: CheckedContinuation<(closed: Bool, untrusted: Bool, rtt: UInt32?, latency: Int64?), Never>) in
                 Self.probeQueue.async {
-                    guard let session = box.session else { return continuation.resume(returning: (true, nil, nil)) }
+                    guard let session = box.session else { return continuation.resume(returning: (true, false, nil, nil)) }
                     var latency: Int64?
                     let last = pts.get()
                     if let offset = session.hostClockOffsetNs(), last > 0 {
                         latency = Int64(RifloSession.monotonicTimeNs()) + offset - Int64(last)
                     }
-                    continuation.resume(returning: (session.isClosed, session.measureRtt(), latency))
+                    continuation.resume(returning: (session.isClosed, session.closedAsUntrusted, session.measureRtt(), latency))
                 }
             }
             guard !Task.isCancelled else { return }
             if probe.rtt != nil { everAnswered = true; missedPings = 0 } else if everAnswered { missedPings += 1 }
+            // pairing-armed ya da trust'i silmiş host bağlantıyı kurulumdan SONRA
+            // auth-failure ile kapatabilir — reconnect boşuna olur, re-pair gerekir
+            if probe.closed, probe.untrusted {
+                failUntrusted()
+                return
+            }
             if probe.closed || missedPings >= 4 {
                 scheduleReconnect(L10n.s("Bağlantı koptu."))
                 return
@@ -646,8 +712,20 @@ public final class RemoteSession: Identifiable {
     // MARK: Dosya
 
     public func acceptIncomingOffer() {
-        guard let offer = incomingOffer, let session = box.session else { return }
-        incomingOffer = nil
+        guard let offer = incomingOffers.first, let session = box.session else { return }
+        incomingOffers.removeFirst()
+        accept(offer, verb: .receiving, session: session)
+    }
+
+    public func rejectIncomingOffer() {
+        guard let offer = incomingOffers.first, let session = box.session else { return }
+        incomingOffers.removeFirst()
+        try? session.rejectFile(transferId: offer.transferId)
+    }
+
+    /// Teklifi kabul edip aktarım satırını wire transfer id'ye bağlar — bu id ile
+    /// gelen ilerleme olayları doğru satıra yazılır (eşzamanlı alımlar karışmaz).
+    private func accept(_ offer: RifloSession.IncomingFileOffer, verb: TransferVerb, session: RifloSession) {
         #if os(macOS)
         let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         #else
@@ -655,21 +733,17 @@ public final class RemoteSession: Identifiable {
         #endif
         guard let folder else { return }
         let dest = Self.uniqueDestination(in: folder, name: offer.name)
+        // pull sırasında açılmış bekleme satırı varsa onu devral — kullanıcı
+        // indirmeye dokunduğu anda gördüğü satır ilerlemeyi sürdürsün
+        let pendingRow = popPendingPull(offer.name)
         do {
             try session.acceptFile(transferId: offer.transferId, destPath: dest.path)
-            transferActive = true
-            transferTone = .active
-            transferFraction = nil
-            transferText = L10n.f("%@ alınıyor…", dest.lastPathComponent)
+            let row = pendingRow
+                ?? beginTransfer(name: dest.lastPathComponent, direction: .receiving, text: "\(dest.lastPathComponent) \(verb.word)…")
+            recvRows[offer.transferId] = row
         } catch {
-            finishTransfer(L10n.s("Dosya alınamadı"), tone: .failed)
+            finishTransfer(row: pendingRow, text: L10n.s("Dosya alınamadı"), status: .failed)
         }
-    }
-
-    public func rejectIncomingOffer() {
-        guard let offer = incomingOffer, let session = box.session else { return }
-        incomingOffer = nil
-        try? session.rejectFile(transferId: offer.transferId)
     }
 
     public var remoteFolderTitle: String {
@@ -724,21 +798,23 @@ public final class RemoteSession: Identifiable {
 
     public func downloadRemote(_ file: RemoteFile) {
         guard !file.isDirectory, let session = box.session else { return }
-        expectedDownload = file.name
-        transferActive = true
-        transferTone = .active
-        transferText = L10n.f("%@ indiriliyor…", file.name)
+        expectDownload(file.name)
+        // satır dokunuş anında görünür; teklif gelip kabul edilince wire id'ye bağlanır
+        let row = beginTransfer(name: file.name, direction: .receiving, text: "\(file.name) \(TransferVerb.downloading.word)…")
+        pushPendingPull(file.name, row: row)
         do {
             try session.pullFile(path: file.path) { status in
                 Task { @MainActor [weak self] in
                     guard let self, status != 0 else { return }
-                    self.expectedDownload = nil
-                    self.finishTransfer(L10n.f("İndirilemedi: %@", file.name), tone: .failed)
+                    self.cancelExpectedDownload(file.name)
+                    self.dropPendingPull(file.name, row: row)
+                    self.finishTransfer(row: row, text: L10n.f("İndirilemedi: %@", file.name), status: .failed)
                 }
             }
         } catch {
-            expectedDownload = nil
-            finishTransfer(L10n.f("İndirilemedi: %@", file.name), tone: .failed)
+            cancelExpectedDownload(file.name)
+            dropPendingPull(file.name, row: row)
+            finishTransfer(row: row, text: L10n.f("İndirilemedi: %@", file.name), status: .failed)
         }
     }
 
@@ -747,43 +823,27 @@ public final class RemoteSession: Identifiable {
         let directory = remotePath
         let scoped = url.startAccessingSecurityScopedResource()
         let name = url.lastPathComponent
-        transferActive = true
-        transferTone = .active
-        transferText = L10n.f("%@ yükleniyor…", name)
+        let row = beginTransfer(name: name, direction: .sending, text: "\(name) \(TransferVerb.uploading.word)…")
         Task.detached { [weak self] in
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
                 try session.sendFile(into: directory, path: url.path) { done, total in
-                    Task { @MainActor [weak self] in self?.progress(name: name, done: done, total: total, verb: .uploading) }
+                    Task { @MainActor [weak self] in self?.progress(row: row, done: done, total: total, verb: .uploading) }
                 } done: { status in
                     Task { @MainActor [weak self] in
-                        self?.finishTransfer(status == 0 ? L10n.f("%@ klasöre kondu", name) : L10n.f("Yüklenemedi: %@", name), tone: status == 0 ? .success : .failed)
+                        self?.finishTransfer(row: row, text: status == 0 ? L10n.f("%@ klasöre kondu", name) : L10n.f("Yüklenemedi: %@", name), status: status == 0 ? .success : .failed)
                         if status == 0 { self?.refreshRemote(path: directory) }
                     }
                 }
             } catch {
-                await self?.finishTransfer(L10n.f("Yüklenemedi: %@", name), tone: .failed)
+                await self?.finishTransfer(row: row, text: L10n.f("Yüklenemedi: %@", name), status: .failed)
             }
         }
     }
 
     private func acceptDownload(_ offer: RifloSession.IncomingFileOffer) {
         guard let session = box.session else { return }
-        #if os(macOS)
-        let folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-        #else
-        let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
-        #endif
-        guard let folder else { return }
-        let dest = Self.uniqueDestination(in: folder, name: offer.name)
-        do {
-            try session.acceptFile(transferId: offer.transferId, destPath: dest.path)
-            transferActive = true
-            transferTone = .active
-            transferText = L10n.f("%@ indiriliyor…", dest.lastPathComponent)
-        } catch {
-            finishTransfer(L10n.s("İndirilemedi"), tone: .failed)
-        }
+        accept(offer, verb: .downloading, session: session)
     }
 
     public private(set) var microphoneOn = false
@@ -814,7 +874,7 @@ public final class RemoteSession: Identifiable {
                     self.microphone?.stop()
                     self.microphone = nil
                     self.microphoneOn = false
-                    self.finishTransfer(L10n.s("Mikrofon açılamadı"), tone: .failed)
+                    self.postNotice(L10n.s("Mikrofon açılamadı"))
                 }
             }
         }
@@ -823,36 +883,46 @@ public final class RemoteSession: Identifiable {
     public func sendFile(url: URL) {
         guard let session = box.session else { return }
         let scoped = url.startAccessingSecurityScopedResource()
-        transferActive = true
-        transferTone = .active
-        transferFraction = nil
-        lastProgressPaint = .distantPast
-        transferText = L10n.f("%@ gönderiliyor…", url.lastPathComponent)
         let path = url.path
         let name = url.lastPathComponent
+        let row = beginTransfer(name: name, direction: .sending, text: "\(name) \(TransferVerb.sending.word)…")
         Task.detached { [weak self] in
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
                 try session.sendFile(path: path) { done, total in
-                    Task { @MainActor [weak self] in self?.progress(name: name, done: done, total: total, verb: .sending) }
+                    Task { @MainActor [weak self] in self?.progress(row: row, done: done, total: total, verb: .sending) }
                 } done: { status in
                     Task { @MainActor [weak self] in
-                        self?.finishTransfer(status == 0 ? L10n.f("%@ gönderildi", name) : L10n.f("Gönderilemedi: %@", name), tone: status == 0 ? .success : .failed)
+                        self?.finishTransfer(row: row, text: status == 0 ? L10n.f("%@ gönderildi", name) : L10n.f("Gönderilemedi: %@", name), status: status == 0 ? .success : .failed)
                     }
                 }
             } catch {
-                await self?.finishTransfer(L10n.f("Gönderilemedi: %@", name), tone: .failed)
+                await self?.finishTransfer(row: row, text: L10n.f("Gönderilemedi: %@", name), status: .failed)
             }
         }
     }
 
-    private func receiveProgress(done: UInt64, total: UInt64, status: Int32) {
-        switch status {
-        case 0: progress(name: nil, done: done, total: total, verb: .receiving)
-        case 1: finishTransfer(downloadsLabel)
-        case -2: finishTransfer(L10n.s("Aktarım iptal edildi"), tone: .cancelled)
-        default: finishTransfer(L10n.s("Dosya alınamadı"), tone: .failed)
+    private func receiveProgress(transferId: UInt32, done: UInt64, total: UInt64, status: Int32) {
+        if status == 0 {
+            let row = recvRows[transferId] ?? bindOrphanReceive(transferId: transferId)
+            progress(row: row, done: done, total: total, verb: .receiving)
+            return
         }
+        guard let row = recvRows[transferId] else { return }
+        let name = transfers.first { $0.id == row }?.name ?? L10n.s("Dosya")
+        switch status {
+        case 1: finishTransfer(row: row, text: "\(name) — \(downloadsLabel)", status: .success)
+        case -2: finishTransfer(row: row, text: L10n.f("%@ aktarımı iptal edildi", name), status: .cancelled)
+        default: finishTransfer(row: row, text: L10n.f("%@ alınamadı", name), status: .failed)
+        }
+    }
+
+    /// Kabulü atlanmış ya da satır bağlantısı kurulamamış alım — yine de kendi
+    /// transfer id'siyle izlenir, başka aktarımın satırına yazılmaz.
+    private func bindOrphanReceive(transferId: UInt32) -> UInt32 {
+        let row = beginTransfer(name: L10n.s("Dosya"), direction: .receiving, text: "\(L10n.s("Dosya")) \(TransferVerb.receiving.word)…")
+        recvRows[transferId] = row
+        return row
     }
 
     private var downloadsLabel: String {
@@ -864,41 +934,87 @@ public final class RemoteSession: Identifiable {
     }
 
     enum TransferVerb {
-        case receiving, uploading, sending
+        case receiving, downloading, uploading, sending
         var word: String {
             switch self {
             case .receiving: L10n.s("alınıyor")
+            case .downloading: L10n.s("indiriliyor")
             case .uploading: L10n.s("yükleniyor")
             case .sending: L10n.s("gönderiliyor")
             }
         }
     }
 
-    private func progress(name: String?, done: UInt64, total: UInt64, verb: TransferVerb) {
-        guard total > 0 else { return }
-        let fraction = min(1, Double(done) / Double(total))
-        let now = Date()
-        // Parça başına çizim video karesini böler; saniyede en fazla on güncelleme.
-        if transferFraction != nil, fraction < 1, now.timeIntervalSince(lastProgressPaint) < 0.1 { return }
-        lastProgressPaint = now
-        transferActive = true
-        transferTone = .active
-        let percent = Int((fraction * 100).rounded())
-        transferFraction = fraction
-        let base = (name.map { "\($0) " } ?? L10n.s("Dosya ")) + verb.word
-        transferText = L10n.isEnglish ? "\(base) · \(percent)%" : "\(base) · %\(percent)"
+    private func expectDownload(_ name: String) {
+        expectedDownloads[name, default: 0] += 1
     }
 
-    private func finishTransfer(_ text: String, tone: TransferTone = .success) {
-        transferActive = false
-        transferFraction = nil
-        transferTone = tone
-        lastProgressPaint = .distantPast
-        transferText = text
+    private func consumeExpectedDownload(_ name: String) -> Bool {
+        guard let count = expectedDownloads[name], count > 0 else { return false }
+        if count == 1 { expectedDownloads.removeValue(forKey: name) } else { expectedDownloads[name] = count - 1 }
+        return true
+    }
+
+    private func cancelExpectedDownload(_ name: String) {
+        _ = consumeExpectedDownload(name)
+    }
+
+    @discardableResult
+    private func beginTransfer(name: String, direction: TransferItem.Direction, text: String) -> UInt32 {
+        let row = nextTransferRow
+        nextTransferRow += 1
+        transfers.append(TransferItem(id: row, name: name, direction: direction, fraction: nil, status: .active, text: text))
+        return row
+    }
+
+    private func progress(row: UInt32, done: UInt64, total: UInt64, verb: TransferVerb) {
+        // terminal duruma çekilmiş satıra geç gelen ilerleme (iptal/bitiş yarışı)
+        // satırı aktife döndürüp sonsuza dek ekranda tutmasın
+        guard total > 0, let index = transfers.firstIndex(where: { $0.id == row }),
+              transfers[index].status == .active else { return }
+        let fraction = min(1, Double(done) / Double(total))
+        let now = Date()
+        // Parça başına çizim video karesini böler; satır başına saniyede en fazla on güncelleme.
+        if let last = progressPaint[row], fraction < 1, now.timeIntervalSince(last) < 0.1 { return }
+        progressPaint[row] = now
+        let percent = Int((fraction * 100).rounded())
+        transfers[index].fraction = fraction
+        let base = "\(transfers[index].name) \(verb.word)"
+        transfers[index].text = L10n.isEnglish ? "\(base) · \(percent)%" : "\(base) · %\(percent)"
+    }
+
+    /// Aktarımı terminal duruma çeker; satır dört saniye görünür kalıp silinir.
+    /// `row == nil` çağrıya özel satırı olmayan hatalar için tek kullanımlık
+    /// notice satırı açar (ör. kabul daha başlamadan başarısız oldu).
+    private func finishTransfer(row: UInt32?, text: String, status: TransferItem.Status = .success) {
+        guard let row else {
+            postNotice(text, status: status)
+            return
+        }
+        guard let index = transfers.firstIndex(where: { $0.id == row }) else { return }
+        transfers[index].status = status
+        transfers[index].fraction = nil
+        transfers[index].text = text
+        progressPaint.removeValue(forKey: row)
+        recvRows = recvRows.filter { $0.value != row }
+        scheduleTransferLinger(row: row)
+    }
+
+    /// Aktarım dışı kısa bildirim (mikrofon hatası vb.) — toast'ta dört saniye kalır.
+    private func postNotice(_ text: String, status: TransferItem.Status = .failed) {
+        let row = nextTransferRow
+        nextTransferRow += 1
+        transfers.append(TransferItem(id: row, name: "", direction: .notice, fraction: nil, status: status, text: text))
+        scheduleTransferLinger(row: row)
+    }
+
+    private func scheduleTransferLinger(row: UInt32) {
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(4))
-            guard let self, !self.transferActive, self.transferText == text else { return }
-            self.transferText = nil
+            guard let self, let index = self.transfers.firstIndex(where: { $0.id == row }),
+                  self.transfers[index].status != .active else { return }
+            self.transfers.remove(at: index)
+            self.progressPaint.removeValue(forKey: row)
         }
     }
 

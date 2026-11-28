@@ -235,18 +235,34 @@ public final class RifloSession: @unchecked Sendable {
         done: @escaping (Int32) -> Void
     ) throws {
         let context = ensureFileContext()
-        context.onDirEntry = entry
-        context.onDirDone = done
-        try path.withCString { cstr in
-            try require(riflo_session_list_dir(handle, cstr, dirEntryCCallback, dirDoneCCallback, contextOpaque()))
+        let operation = DirOperationContext()
+        operation.onEntry = entry
+        operation.onDone = done
+        operation.owner = context
+        context.retainOperation(operation)
+        do {
+            try path.withCString { cstr in
+                try require(riflo_session_list_dir(handle, cstr, dirEntryCCallback, dirDoneCCallback, Unmanaged.passUnretained(operation).toOpaque()))
+            }
+        } catch {
+            context.releaseOperation(operation)
+            throw error
         }
     }
 
     public func pullFile(path: String, done: @escaping (Int32) -> Void) throws {
         let context = ensureFileContext()
-        context.onDirDone = done
-        try path.withCString { cstr in
-            try require(riflo_session_pull_file(handle, cstr, dirDoneCCallback, contextOpaque()))
+        let operation = DirOperationContext()
+        operation.onDone = done
+        operation.owner = context
+        context.retainOperation(operation)
+        do {
+            try path.withCString { cstr in
+                try require(riflo_session_pull_file(handle, cstr, dirDoneCCallback, Unmanaged.passUnretained(operation).toOpaque()))
+            }
+        } catch {
+            context.releaseOperation(operation)
+            throw error
         }
     }
 
@@ -257,12 +273,18 @@ public final class RifloSession: @unchecked Sendable {
         done: @escaping (Int32) -> Void = { _ in }
     ) throws {
         let context = ensureFileContext()
-        context.onProgress = progress
-        context.onDone = done
-        try path.withCString { pathC in
-            try directory.withCString { dirC in
-                try require(riflo_session_send_file_into(handle, pathC, dirC, fileProgressCCallback, fileDoneCCallback, contextOpaque()))
+        let operation = SendTransferContext(onProgress: progress, onDone: done)
+        operation.owner = context
+        context.retainOperation(operation)
+        do {
+            try path.withCString { pathC in
+                try directory.withCString { dirC in
+                    try require(riflo_session_send_file_into(handle, pathC, dirC, fileProgressCCallback, fileDoneCCallback, Unmanaged.passUnretained(operation).toOpaque()))
+                }
             }
+        } catch {
+            context.releaseOperation(operation)
+            throw error
         }
     }
 
@@ -272,10 +294,16 @@ public final class RifloSession: @unchecked Sendable {
         done: @escaping (Int32) -> Void = { _ in }
     ) throws {
         let context = ensureFileContext()
-        context.onProgress = progress
-        context.onDone = done
-        try path.withCString { cstr in
-            try require(riflo_session_send_file(handle, cstr, fileProgressCCallback, fileDoneCCallback, contextOpaque()))
+        let operation = SendTransferContext(onProgress: progress, onDone: done)
+        operation.owner = context
+        context.retainOperation(operation)
+        do {
+            try path.withCString { cstr in
+                try require(riflo_session_send_file(handle, cstr, fileProgressCCallback, fileDoneCCallback, Unmanaged.passUnretained(operation).toOpaque()))
+            }
+        } catch {
+            context.releaseOperation(operation)
+            throw error
         }
     }
 
@@ -306,6 +334,14 @@ public final class RifloSession: @unchecked Sendable {
     public var isClosed: Bool {
         guard let handle else { return true }
         return riflo_session_is_closed(handle) == 1
+    }
+
+    /// Host trust-red close'uyla (untrusted/pairing-armed rejection) kapattıysa true.
+    /// Asimetrik trust self-heal: client stale trust kaydını düşürüp re-pair akışı açmalı —
+    /// generic reconnect bu durumda boşuna denenir.
+    public var closedAsUntrusted: Bool {
+        guard let handle else { return false }
+        return riflo_session_closed_untrusted(handle) == 1
     }
 
     public func close() {
@@ -625,11 +661,58 @@ extension RifloClientHandle {
 final class FileTransferContext {
     var onOffer: (RifloSession.IncomingFileOffer) -> Void = { _ in }
     var onChat: ((String) -> Void)?
-    var onProgress: (UInt64, UInt64) -> Void = { _, _ in }
-    var onDone: (Int32) -> Void = { _ in }
     var onRecvProgress: (UInt32, UInt64, UInt64, Int32) -> Void = { _, _, _, _ in }
-    var onDirEntry: (String, UInt8, UInt64) -> Void = { _, _, _ in }
-    var onDirDone: (Int32) -> Void = { _ in }
+    /// Eşzamanlı aktarımlar için işlem başına context kaydı. user_data paylaşılan
+    /// tekil context olsaydı ikinci gönderme birincinin callback'lerini eziyordu;
+    /// FFI her çağrının user_data'sını ayrı taşıdığı için işlem nesnesi doğrudan
+    /// oraya konur — kayıt yalnızca nesneyi canlı tutar (done'da düşer, oturum
+    /// kapanırsa context ile birlikte yok olur; CallbackGate kapanış sonrası
+    /// hiçbir callback'in bu pointer'lara dokunmayacağını garanti eder).
+    private let operationsLock = NSLock()
+    private var operations: [ObjectIdentifier: AnyObject] = [:]
+
+    func retainOperation(_ operation: AnyObject) {
+        operationsLock.lock()
+        operations[ObjectIdentifier(operation)] = operation
+        operationsLock.unlock()
+    }
+
+    func releaseOperation(_ operation: AnyObject) {
+        operationsLock.lock()
+        operations.removeValue(forKey: ObjectIdentifier(operation))
+        operationsLock.unlock()
+    }
+}
+
+/// Gönderme aktarımının işlem başına callback'leri — eşzamanlı göndermeler
+/// birbirinin ilerlemesini ezmez.
+final class SendTransferContext {
+    let onProgress: (UInt64, UInt64) -> Void
+    let onDone: (Int32) -> Void
+    weak var owner: FileTransferContext?
+
+    init(onProgress: @escaping (UInt64, UInt64) -> Void, onDone: @escaping (Int32) -> Void) {
+        self.onProgress = onProgress
+        self.onDone = onDone
+    }
+
+    func finish(status: Int32) {
+        onDone(status)
+        owner?.releaseOperation(self)
+    }
+}
+
+/// Klasör listeleme / pull isteği — ikisi aynı C callback çiftini paylaşır;
+/// işlem başına context sayesinde eşzamanlı istekler karışmaz.
+final class DirOperationContext {
+    var onEntry: ((String, UInt8, UInt64) -> Void)?
+    var onDone: (Int32) -> Void = { _ in }
+    weak var owner: FileTransferContext?
+
+    func finish(status: Int32) {
+        onDone(status)
+        owner?.releaseOperation(self)
+    }
 }
 
 private let chatCCallback: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?) -> Void = { userData, text in
@@ -648,8 +731,8 @@ private let fileOfferCCallback: @convention(c) (UnsafeMutableRawPointer?, UInt32
 
 private let fileProgressCCallback: @convention(c) (UnsafeMutableRawPointer?, UInt64, UInt64) -> Void = { userData, done, total in
     guard let userData else { return }
-    let context = Unmanaged<FileTransferContext>.fromOpaque(userData).takeUnretainedValue()
-    context.onProgress(done, total)
+    let operation = Unmanaged<SendTransferContext>.fromOpaque(userData).takeUnretainedValue()
+    operation.onProgress(done, total)
 }
 
 private let recvProgressCCallback: @convention(c) (UnsafeMutableRawPointer?, UInt32, UInt64, UInt64, Int32) -> Void = { userData, transferId, done, total, status in
@@ -660,18 +743,18 @@ private let recvProgressCCallback: @convention(c) (UnsafeMutableRawPointer?, UIn
 
 private let fileDoneCCallback: @convention(c) (UnsafeMutableRawPointer?, Int32) -> Void = { userData, status in
     guard let userData else { return }
-    let context = Unmanaged<FileTransferContext>.fromOpaque(userData).takeUnretainedValue()
-    context.onDone(status)
+    let operation = Unmanaged<SendTransferContext>.fromOpaque(userData).takeUnretainedValue()
+    operation.finish(status: status)
 }
 
 private let dirEntryCCallback: @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UInt8, UInt64) -> Void = { userData, name, flag, size in
     guard let userData, let name else { return }
-    let context = Unmanaged<FileTransferContext>.fromOpaque(userData).takeUnretainedValue()
-    context.onDirEntry(String(cString: name), flag, size)
+    let operation = Unmanaged<DirOperationContext>.fromOpaque(userData).takeUnretainedValue()
+    operation.onEntry?(String(cString: name), flag, size)
 }
 
 private let dirDoneCCallback: @convention(c) (UnsafeMutableRawPointer?, Int32) -> Void = { userData, status in
     guard let userData else { return }
-    let context = Unmanaged<FileTransferContext>.fromOpaque(userData).takeUnretainedValue()
-    context.onDirDone(status)
+    let operation = Unmanaged<DirOperationContext>.fromOpaque(userData).takeUnretainedValue()
+    operation.finish(status: status)
 }

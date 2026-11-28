@@ -35,18 +35,27 @@ struct SessionStatusOverlay: View {
                     .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 Button("\(L10n.s("Bağlantıyı kes"))", action: onClose).buttonStyle(.glass)
             }
-        case .failed(let message):
+        case .failed(let message, let untrusted):
             card {
-                Image(systemName: "wifi.exclamationmark")
+                Image(systemName: untrusted ? "lock.slash" : "wifi.exclamationmark")
                     .font(.system(size: 34, weight: .light))
                     .foregroundStyle(Riflo.warning)
-                Text(L10n.s("Bağlantı kurulamadı")).font(.headline)
+                Text(untrusted ? L10n.s("Yeniden eşleştirme gerekli") : L10n.s("Bağlantı kurulamadı")).font(.headline)
                 Text(message).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                HStack {
-                    Button("\(L10n.s("Kapat"))", action: onClose).buttonStyle(.glass)
-                    Button("\(L10n.s("Tekrar dene"))") { session.reconnect() }
+                if untrusted {
+                    // yeniden denemek boşuna: host bu cihazı tanımadıkça her deneme
+                    // aynı redle biter — kullanıcı listeye dönüp cihaza dokunarak
+                    // yeni kodla eşleştirme akışını açar
+                    Button("\(L10n.s("Cihazlara dön"))", action: onClose)
                         .buttonStyle(.glassProminent)
                         .keyboardShortcut(.defaultAction)
+                } else {
+                    HStack {
+                        Button("\(L10n.s("Kapat"))", action: onClose).buttonStyle(.glass)
+                        Button("\(L10n.s("Tekrar dene"))") { session.reconnect() }
+                            .buttonStyle(.glassProminent)
+                            .keyboardShortcut(.defaultAction)
+                    }
                 }
             }
         case .connected where session.videoPaused:
@@ -128,30 +137,24 @@ struct SessionStatsLabel: View {
     }
 }
 
-/// Dosya aktarımı bildirimi — alttan kayan cam şerit.
+/// Dosya aktarımı bildirimi — alttan kayan cam şerit. Her aktarım kendi satırında
+/// ilerler; eşzamanlı aktarımlar üst üste listelenir (en fazla üç satır + doluluk sayacı).
 struct TransferToast: View {
     @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     let session: RemoteSession
+
+    private static let maxRows = 3
+
     var body: some View {
-        if let text = session.transferText {
+        if !session.transfers.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    transferMark
-                    Text(text).font(.callout.weight(.medium)).lineLimit(1)
-                        .accessibilityIdentifier("riflo-transfer-progress")
+                ForEach(session.transfers.prefix(Self.maxRows)) { item in
+                    row(item, marked: item.id == session.transfers.first?.id)
                 }
-                if session.transferTone == .active, let fraction = session.transferFraction {
-                    Capsule()
-                        .fill(.white.opacity(0.16))
-                        .frame(width: 240, height: 4)
-                        .overlay(alignment: .leading) {
-                            Capsule()
-                                .fill(Riflo.brand)
-                                .frame(width: max(4, 240 * fraction), height: 4)
-                        }
-                        .clipShape(Capsule())
-                        .accessibilityLabel(L10n.s("Aktarım ilerlemesi"))
-                        .accessibilityValue(L10n.f("%d yüzde", Int((fraction * 100).rounded())))
+                if session.transfers.count > Self.maxRows {
+                    Text(L10n.f("+%d aktarım", session.transfers.count - Self.maxRows))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, 12)
@@ -161,8 +164,31 @@ struct TransferToast: View {
         }
     }
 
-    @ViewBuilder private var transferMark: some View {
-        switch session.transferTone {
+    private func row(_ item: RemoteSession.TransferItem, marked: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                transferMark(item)
+                Text(item.text).font(.callout.weight(.medium)).lineLimit(1)
+                    .if(marked) { $0.accessibilityIdentifier("riflo-transfer-progress") }
+            }
+            if item.status == .active, let fraction = item.fraction {
+                Capsule()
+                    .fill(.white.opacity(0.16))
+                    .frame(width: 240, height: 4)
+                    .overlay(alignment: .leading) {
+                        Capsule()
+                            .fill(Riflo.brand)
+                            .frame(width: max(4, 240 * fraction), height: 4)
+                    }
+                    .clipShape(Capsule())
+                    .accessibilityLabel(L10n.s("Aktarım ilerlemesi"))
+                    .accessibilityValue(L10n.f("%d yüzde", Int((fraction * 100).rounded())))
+            }
+        }
+    }
+
+    @ViewBuilder private func transferMark(_ item: RemoteSession.TransferItem) -> some View {
+        switch item.status {
         case .active:
             ProgressView().controlSize(.small)
         case .success:
@@ -172,6 +198,12 @@ struct TransferToast: View {
         case .cancelled:
             Image(systemName: "minus.circle.fill").foregroundStyle(Riflo.warning)
         }
+    }
+}
+
+private extension View {
+    @ViewBuilder func `if`<Content: View>(_ condition: Bool, transform: (Self) -> Content) -> some View {
+        if condition { transform(self) } else { self }
     }
 }
 

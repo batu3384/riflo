@@ -69,7 +69,7 @@ public struct SessionWindowView: View {
                 Spacer()
                 TransferToast(session: session).padding(.bottom, 18)
             }
-            .animation(.snappy, value: session.transferText)
+            .animation(.snappy, value: session.transfers)
         }
         .ignoresSafeArea()
         .navigationTitle(session.device.displayName)

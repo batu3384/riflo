@@ -64,9 +64,9 @@ public struct FileBrowser: View {
                 }
             }
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: false) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                session.uploadIntoRemote(url: url)
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result {
+                urls.forEach(session.uploadIntoRemote)
             }
         }
         .onAppear { session.refreshRemote() }
