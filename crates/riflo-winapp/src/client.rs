@@ -90,10 +90,16 @@ pub fn pair_and_save(peer_text: Option<&str>, pin: &str) -> Result<(), String> {
         // ffi kalıbı: eşleşme bağlantısı için trust policy'yi geçici aç —
         // aksi halde connect() henüz güvenilmeyen peer'i anında reddeder
         pairing.set_open(true);
-        let connection = endpoint
-            .connect(&discovered)
-            .await
-            .map_err(|e| format!("bağlantı kurulamadı: {e}"));
+        let connection = match tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            endpoint.connect(&discovered),
+        )
+        .await
+        {
+            Ok(Ok(conn)) => Ok(conn),
+            Ok(Err(e)) => Err(format!("bağlantı kurulamadı: {e}")),
+            Err(_) => Err("bağlantı kurulamadı: 10sn zaman aşımı".to_string()),
+        };
         let device_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Windows PC".into());
         let connection = match connection {
             Ok(conn) => conn,
@@ -200,10 +206,16 @@ async fn setup(peer: Option<PeerId>) -> Result<ClientChannels, String> {
         }
         None => discover_host(8).await?,
     };
-    let connection = endpoint
-        .connect(&discovered)
-        .await
-        .map_err(|e| format!("bağlantı kurulamadı (eşleşme var mı?): {e}"))?;
+    // 10sn tavan: iroh default idle/hole-punch timeout'u 30sn+ — otomatik
+    // reconnect zincirinin her denemesi bu kadar beklerse recovery dakikalara uzar.
+    // LAN <1sn, relay hole-punch tipik 3-8sn; timeout'ta ust katman retry eder
+    let connection = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        endpoint.connect(&discovered),
+    )
+    .await
+    .map_err(|_| "bağlantı kurulamadı (eşleşme var mı?): 10sn zaman aşımı".to_string())?
+    .map_err(|e| format!("bağlantı kurulamadı (eşleşme var mı?): {e}"))?;
 
     let (video_tx, video_rx) = tokio_mpsc::channel(64);
     let (audio_tx, audio_rx) = tokio_mpsc::channel(64);

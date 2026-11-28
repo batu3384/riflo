@@ -39,13 +39,18 @@ Kalici mimari cozum yine F4: push-based binary pipe + proper jitter buffer.
 - in-flight race fix'i yapildi: connect gonderildikten sonra timeout suresince watchdog paralel
   zincir baslatiyordu (log'da 1/4->2/4->1/4 pattern'i) — artik in-flight connected/4-deneme/
   closeSession'a kadar kaliyor.
-- ACIK: uctan uca recovery (SIGSTOP/SIGCONT ile peer-id-koruyan test) henuz dogrulanamadi.
-  Bilinen engeller: (1) connect timeout uzun — backoff penceresi 15sn ama her connect 10-30sn
-  surebilir, test en az 90sn beklemeli; (2) harness RIFLO_IDENTITY_MEMORY=1 ile restart'ta
-  peer id degisir — kill-testiyle recovery imkansiz, SIGSTOP/SIGCONT sart; (3) olu Bonjour
-  kayitlari TTL 120sn 'online' gorunur — test /tmp/riflo-test-peer hedeflemeli.
-- Degerli aday iyilestirme: connect timeout'u reconnect senaryosunda kisaltmak (iroh endpoint
-  config) — recovery latency'sini belirleyen ana faktor.
+- Recovery kanit durumu (2026-12): reconnect zincirinde ayni peer'a yeni session KURULDU
+  (riflo-ui.log'da tekrar 'session started' + harness dosya transferi control channel'dan geldi).
+  connect timeout 10sn'ye indirildi (iroh default 30sn+ idi — recovery latency'yi bu belirliyordu).
+- KRITIK DOM BUG FIX: scheduleReconnect 'session-status' DIV'ine textContent yaziyordu —
+  child'lari (spinner+session-status-text) kalici siliyor, sonraki openSession null'a yazip
+  patliyordu. Recovery'nin calismamasinin asil sebebi buydu, QUIC degil.
+- KALAN test-altyapi engeli: SIGSTOP/SIGCONT harness'in video thread'lerini olduruyor
+  (recovery testinde reconnect sonrasi video gelmedi ama temiz harness'ta smoke 6/6 PASS).
+  Tam e2e video-recovery kaniti icin harness'a persistent-identity yolu lazim
+  (RIFLO_IDENTITY_MEMORY=1 restart'ta peer degistiriyor; keychain GUI prompt riski var —
+  en temizi DeviceIdentity::from_seed env destegi, ornegin RIFLO_IDENTITY_SEED hex).
+- olu Bonjour kayitlari TTL 120sn 'online' gorunur — test /tmp/riflo-test-peer hedeflemeli.
 
 ## webui oturum notlari (2026-11-28 gecesi, commit 8b086b3 sonrasi) — EN GUNCEL
 

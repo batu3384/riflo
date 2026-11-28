@@ -1652,7 +1652,10 @@ function scheduleReconnect() {
   InputFwd.active = false;
   const st = document.getElementById('session-status');
   st.style.display = '';
-  st.textContent = (T('Bağlantı koptu') || 'Bağlantı koptu') + ' — ' + attempt + '/4 ' + (T('yeniden deneniyor') || 'yeniden deneniyor') + '…';
+  // textContent'i STATUS-TEXT cocuguna yaz — st.textContent spinner+text
+  // child'larini kalici siler ve sonraki openSession null'a yazar (dom bug'i)
+  const stt = document.getElementById('session-status-text');
+  if (stt) stt.textContent = (T('Bağlantı koptu') || 'Bağlantı koptu') + ' — ' + attempt + '/4 ' + (T('yeniden deneniyor') || 'yeniden deneniyor') + '…';
   jslog('reconnect deneme ' + attempt + '/4');
   const delay = Math.pow(2, attempt - 1) * 1000;
   setTimeout(() => {

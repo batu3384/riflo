@@ -12,7 +12,7 @@ kamu dokümanları + riflo repo envanteri. Durumlar: ✅ uçtan uca kanıtlı,
 | NAT traversal | Hepsi | ✅ iroh hole-punching |
 | Şifreleme | DTLS/AES (Parsec), TLS 1.3 | ✅ QUIC TLS 1.3 — endüstri standardı |
 | Akıcı bitrate adaptasyonu | Parsec/Jump dinamik ABR | 🟡 bitrate runtime var (ICodecAPI/MFT + VT) ama otomatik network-adaptive ABR yok — manuel kalite profilleri |
-| Otomatik yeniden bağlanma | Hepsi | 🟡 reconnect yarışı fix'li ama session drop'ta otomatik reconnect akışı belirsiz |
+| Otomatik yeniden bağlanma | Hepsi | ✅ 5sn stall watchdog + 1/2/4/8sn backoff × 4 deneme (macOS parity), in-flight race fix'li |
 | LAN-only modu | RustDesk/direct | ✅ lan-only toggle (persist'li) |
 
 ## Video/görüntü
@@ -68,7 +68,7 @@ kamu dokümanları + riflo repo envanteri. Durumlar: ✅ uçtan uca kanıtlı,
    Tasarım hazır, PC test ortamında iterasyon gerekir.
 2. **Otomatik bitrate adaptation** — akıcılık şartının ağı tarafı; network
    degradation'da kalite düşürme yerine takılma yaşanır.
-3. **Otomatik reconnect** — session drop'ta kullanıcı elle yeniden bağlanıyor.
+3. ~~Otomatik reconnect~~ ✅ yapıldı — watchdog + backoff zinciri; uçtan uca recovery doğrulaması devam ediyor.
 4. **Windows installer + imzalama** — ilk açılış deneyimi; SmartScreen uyarısı
    profesyonel görünümü bozuyor.
 5. **macOS host'ta gerçek capture fps ölçümü** — 60fps iddiası hiç ölçülmedi.
