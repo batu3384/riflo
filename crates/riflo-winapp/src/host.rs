@@ -369,21 +369,22 @@ fn spawn_session(connection: riflo_net::RifloConnection, state: Arc<HostState>) 
         };
 
 
-        // gelen sohbet mesajları kullanıcıya görünür kılınır — MessageBox kendi
-        // thread'inde blokladığı için accept döngüsü ve tray pump etkilenmez
-        session.set_chat_callback(Box::new(|text| {
-            std::thread::spawn(move || unsafe {
-                use windows::Win32::UI::WindowsAndMessaging::{
-                    MB_ICONINFORMATION, MB_OK, MessageBoxW,
-                };
-                use windows::core::HSTRING;
-                let _ = MessageBoxW(
-                    None,
-                    &HSTRING::from(text),
-                    &HSTRING::from("Riflo — Sohbet"),
-                    MB_OK | MB_ICONINFORMATION,
-                );
-            });
+        // gelen sohbet mesajları shared state'e yazılır — webui host-chat drawer'inda
+        // gosterilir ve kullanici cevap verebilir (macOS host paneli parity'si;
+        // MessageBox cevap veremiyordu). pencereyi one getirmek icin SHOW_WINDOW.
+        let session_weak = std::sync::Arc::downgrade(&session);
+        session.set_chat_callback(Box::new(move |text| {
+            let mut guard = match crate::shared::HOST_CHAT.lock() {
+                Ok(g) => g,
+                Err(_) => return,
+            };
+            guard.messages.push((false, text));
+            if guard.messages.len() > 200 {
+                guard.messages.remove(0);
+            }
+            guard.unread = guard.unread.saturating_add(1);
+            guard.session = Some(session_weak.clone());
+            crate::shared::SHOW_WINDOW.store(true, std::sync::atomic::Ordering::Relaxed);
         }));
 
         // uzak dosya gezgini + aktarım: eşleşmiş cihaz listeleyebilir, çekebilir

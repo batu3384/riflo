@@ -49,6 +49,8 @@ enum Cmd {
     Setting { key: String, value: serde_json::Value },
     SessionAction(String),
     ChatSend(String),
+    ChatHostSend(String),
+    HostChatRead,
     QualitySet(String),
     MonitorSet(u8),
     FilesList(String),
@@ -94,6 +96,8 @@ fn parse_cmd(body: &str) -> Option<Cmd> {
             text: v.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string(),
         }),
         "chat_send" => Some(Cmd::ChatSend(v.get("text")?.as_str()?.to_string())),
+        "chat_host_send" => Some(Cmd::ChatHostSend(v.get("text")?.as_str()?.to_string())),
+        "host_chat_read" => Some(Cmd::HostChatRead),
         "files_list" => Some(Cmd::FilesList(v.get("path")?.as_str()?.to_string())),
         "files_pull" => Some(Cmd::FilesPull(v.get("path")?.as_str()?.to_string())),
         "file_send" => Some(Cmd::FileSend),
@@ -736,6 +740,26 @@ pub fn run() -> ! {
                         guard.dirty = true;
                     }
                 }
+                Cmd::ChatHostSend(text) => {
+                    // son mesaj gelen host session'a cevap — macOS host paneli parity
+                    let target = crate::shared::HOST_CHAT.lock().ok()
+                        .and_then(|hc| hc.session.as_ref().and_then(|w| w.upgrade()));
+                    if let Some(session) = target {
+                        let text2 = text.clone();
+                        rt_handle.spawn(async move {
+                            let _ = session.send_chat(text2).await;
+                        });
+                        if let Ok(mut hc) = crate::shared::HOST_CHAT.lock() {
+                            hc.messages.push((true, text));
+                        }
+                        state.lock().unwrap().dirty = true;
+                    }
+                }
+                Cmd::HostChatRead => {
+                    if let Ok(mut hc) = crate::shared::HOST_CHAT.lock() {
+                        hc.unread = 0;
+                    }
+                }
                 Cmd::QualitySet(profile) => {
                     uilog(&format!("webui: quality_set {profile}"));
                     if let Some(session) = &active_session {
@@ -894,6 +918,14 @@ pub fn run() -> ! {
                 guard.last_cursor_push = cursor_packed;
                 guard.dirty = true;
             }
+            // host sohbet mesajlari dirty disinda birikir — chat callback'i webui
+            // state'ine erisemedigi icin dirty set edemiyor; push loop zorlar
+            let host_chat_waiting = crate::shared::HOST_CHAT.lock()
+                .map(|hc| !hc.messages.is_empty())
+                .unwrap_or(false);
+            if host_chat_waiting {
+                guard.dirty = true;
+            }
             if guard.dirty {
                 guard.dirty = false;
                 let devices: Vec<&DeviceJson> = guard.devices.values().collect();
@@ -909,6 +941,18 @@ pub fn run() -> ! {
                 }
                 if let Some(notice) = guard.notice.take() {
                     payload["notice"] = serde_json::Value::String(notice);
+                }
+                // host tarafi sohbet — mesajlar tek seferlik drain, unread badge kalici
+                if let Ok(mut hc) = crate::shared::HOST_CHAT.lock() {
+                    if !hc.messages.is_empty() {
+                        let msgs: Vec<serde_json::Value> = hc.messages.drain(..)
+                            .map(|(me, text)| serde_json::json!({"me": me, "text": text}))
+                            .collect();
+                        payload["host_chat"] = serde_json::json!(msgs);
+                    }
+                    if hc.unread > 0 {
+                        payload["host_chat_unread"] = serde_json::json!(hc.unread);
+                    }
                 }
                 if cursor_packed != 0 {
                     payload["cursor"] = serde_json::json!({

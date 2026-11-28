@@ -371,6 +371,21 @@ func connectMain() {
             try? session.sendClipboardText("mac-to-pc-pano-e2e")
             print("e2e-connect: pano gonderildi")
             fflush(stdout)
+            // host-chat ux e2e: pc webui host-chat drawer'inda gorunmeli
+            try? session.sendChat("pc-host-chat-e2e merhaba")
+            print("e2e-connect: chat gonderildi")
+            fflush(stdout)
+            // pc->mac reply e2e: webui'den gelen cevap dosyaya yazilir
+            session.setChatHandler { (text: String) in
+                if let d = (text + "\n").data(using: .utf8) {
+                    if FileManager.default.fileExists(atPath: "/tmp/riflo-connect-chat.log"),
+                       let h = try? FileHandle(forWritingTo: URL(fileURLWithPath: "/tmp/riflo-connect-chat.log")) {
+                        h.seekToEndOfFile(); try? h.write(contentsOf: d); try? h.close()
+                    } else {
+                        try? d.write(to: URL(fileURLWithPath: "/tmp/riflo-connect-chat.log"))
+                    }
+                }
+            }
         }
         // onay/red ayrımı: red veya timeout'da host session'ı kapatır —
         // isClosed seyri kararın gerçekten uygulandığını kanıtlar

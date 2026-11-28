@@ -37,3 +37,23 @@ pub enum UiEvent {
 
 /// Tray menüsünden "pencereyi göster" isteği — event loop kontrol edip öne getirir.
 pub static SHOW_WINDOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Host tarafi sohbet durumu — host.rs chat callback'i yazar, webui okur.
+/// Cevap gondermek icin son aktif host session'i weak ref ile tutulur.
+pub struct HostChatState {
+    /// (from_me, text) sirasiyla — webui state push'a eklenir
+    pub messages: Vec<(bool, String)>,
+    /// cevap gonderilecek oturum — son mesaj gelen host session
+    pub session: Option<std::sync::Weak<riflo_net::HostSession>>,
+    /// okunmamis sayisi badge icin
+    pub unread: u32,
+}
+
+pub static HOST_CHAT: std::sync::LazyLock<std::sync::Mutex<HostChatState>> =
+    std::sync::LazyLock::new(|| {
+        std::sync::Mutex::new(HostChatState {
+            messages: Vec::new(),
+            session: None,
+            unread: 0,
+        })
+    });
