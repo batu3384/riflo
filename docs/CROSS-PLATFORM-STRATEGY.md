@@ -8,6 +8,17 @@ Bu, iroh+QUIC Rust core'un Windows'ta Flutter'a linklendiğinin kanıtı. macOS'
 **Pivot kararı için tüm teknik sorular cevaplandı.** Kalan Faz 2 işi: video decode/render
 (native VideoToolbox/MFT + Flutter texture), input injection, clipboard, audio, session lifecycle.
 
+### Faz 2 video render tasarımı (implementasyon planı)
+1. Rust → Dart HEVC frame stream zaten çalışıyor (43fps kanıtlı)
+2. Dart → native method channel: frame bytes + keyframe flag (macOS Runner Swift'te)
+3. Native decode: macOS VideoToolbox (VTDecompressionSession), Windows MFT — mevcut
+   RifloMedia/MftDecoder pattern'lerinin Flutter runner'a portu
+4. Texture: CVPixelBuffer/ID3D11Texture2D → FlutterTextureRegistry (FlutterMetalTexture)
+5. Dart: Texture widget — input gesture'lar bu widget üzerinde yakalanır
+
+ Kalan Faz 2 işi: video decode/render
+(native VideoToolbox/MFT + Flutter texture), input injection, clipboard, audio, session lifecycle.
+
 PC toolchain kurulum notları (tekrar gerekirse):
 - flutter zip zip64 — tar.exe ve Expand-Archive açamaz, 7-Zip gerekli (`C:\flutter-extract\flutter`)
 - PC'ye dosya aktarımı: scp büyüyen dosyada partial kopyalar — sha256 doğrula
