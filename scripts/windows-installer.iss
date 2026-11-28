@@ -1,11 +1,24 @@
 ; Riflo Windows installer — Inno Setup 6
-; build: iscc scripts/windows-installer.iss (PC'de, dist\windows\riflo.exe hazir olmali)
+; build: iscc windows-installer.iss (scripts\ dizininden; once flutter release
+; bundle ve dist\windows\riflo-service.exe hazir olmali)
 ; kod imzalama yok — SmartScreen uyarisi beklenir (imza sonrasi kalkar)
+;
+; Legacy migration notlari:
+; - Eski payload tek parca winapp dist\windows\riflo.exe idi; artik Flutter
+;   release bundle recursive kurulur (riflo.exe + flutter_windows.dll +
+;   rust_lib_riflo_ui.dll + data\).
+; - Servis komutlari artik agent'in icinde degil; ayrı riflo-service.exe SCM
+;   yasam dongusunu tasir ve sibling riflo.exe'yi masaustu oturumunda baslatir.
+; - Close artik arka plana gizlenir; upgrade oncesi setup'in Restart Manager /
+;   CloseApplications akisinin process'i kapatabilmesi gerekir. Tray Exit tek
+;   kullanici tarafli temiz cikis yoludur.
 
 #define AppName "Riflo"
 #define AppVersion "0.1.0"
 #define AppPublisher "Batuhan Yuksel"
 #define AppExeName "riflo.exe"
+#define FlutterReleaseDir "..\apps\flutter\riflo_ui\build\windows\x64\runner\Release"
+#define ServicePayload "..\dist\windows\riflo-service.exe"
 
 [Setup]
 AppId={{23C3BF5B-DD99-5D27-BCA7-0892FF44A72F}
@@ -22,10 +35,18 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=admin
 WizardStyle=modern
+; runner'ın single-instance mutex'i. Close artık process'i kapatmadığı için
+; upgrade/uninstall öncesi kullanıcıya açık prompt verilir; tray Exit gerekir.
+AppMutex=RifloGuiSingleInstance
 ; servis kurulumu admin ister — kullanici bazli kurulum ileride secenek olabilir
 
 [Files]
-Source: "..\dist\windows\riflo.exe"; DestDir: "{app}"; Flags: ignoreversion
+; Flutter release output bir bütün olarak taşınır — data\ icudtl.dat,
+; flutter_assets ve release app.so alt ağacı zorunlu. riflo_ui.exe binary
+; rename öncesi stale build artefaktıdır; eski build dizinlerinde kalabildiği
+; için açıkça dışlanır.
+Source: "{#FlutterReleaseDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "riflo_ui.exe"
+Source: "{#ServicePayload}"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\Riflo"; Filename: "{app}\{#AppExeName}"
@@ -36,13 +57,14 @@ Name: "desktopicon"; Description: "Masaüstü kısayolu"; GroupDescription: "Ek 
 Name: "installservice"; Description: "Windows servisi olarak kur (oturum açılmadan erişim)"; GroupDescription: "Ek görevler:"
 
 [Run]
-; servis kurulumu secildiyse — riflo.exe service-install zaten kurdugu mekanizma
-Filename: "{app}\{#AppExeName}"; Parameters: "service-install --quiet"; Tasks: installservice; Flags: runhidden waituntilterminated
+; Servis yasam dongusu standalone exe'de; agent riflo.exe servisin sibling
+; kontratidir (crates/riflo-winservice AGENT_EXE_NAME).
+Filename: "{app}\riflo-service.exe"; Parameters: "--service-install --quiet"; Tasks: installservice; Flags: runhidden waituntilterminated
 Filename: "{app}\{#AppExeName}"; Description: "Riflo'yu başlat"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 ; kaldirilmadan once servisi temizle
-Filename: "{app}\{#AppExeName}"; Parameters: "service-remove --quiet"; Flags: runhidden waituntilterminated; RunOnceId: "removeservice"
+Filename: "{app}\riflo-service.exe"; Parameters: "--service-remove --quiet"; Flags: runhidden waituntilterminated; RunOnceId: "removeservice"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"

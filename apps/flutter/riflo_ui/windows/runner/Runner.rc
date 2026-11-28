@@ -90,11 +90,11 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "ai.riflo" "\0"
-            VALUE "FileDescription", "riflo_ui" "\0"
+            VALUE "FileDescription", "Riflo" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "Riflo" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 ai.riflo. All rights reserved." "\0"
-            VALUE "OriginalFilename", "riflo_ui.exe" "\0"
+            VALUE "OriginalFilename", "riflo.exe" "\0"
             VALUE "ProductName", "Riflo" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END

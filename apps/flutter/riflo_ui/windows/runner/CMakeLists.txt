@@ -10,6 +10,7 @@ add_executable(${BINARY_NAME} WIN32
   "flutter_window.cpp"
   "hevc_decoder.cpp"
   "main.cpp"
+  "tray_icon.cpp"
   "utils.cpp"
   "video_session_controller.cpp"
   "wasapi_audio_renderer.cpp"

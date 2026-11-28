@@ -8,6 +8,7 @@
 
 #include <memory>
 
+#include "tray_icon.h"
 #include "video_session_controller.h"
 #include "wasapi_audio_renderer.h"
 #include "win32_window.h"
@@ -27,8 +28,13 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  void RestoreFromTray();
+
   // The project to run.
   flutter::DartProject project_;
+
+  // Tray icon window handle'ı sahiplenir; window destroy edilirken kaldırılır.
+  TrayIcon tray_icon_;
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
@@ -46,6 +52,10 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<WasapiAudioRenderer> audio_renderer_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       audio_channel_;
+
+  // riflo/shell — Dart tray/status gibi native shell yuzeyini besler.
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      shell_channel_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

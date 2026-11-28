@@ -1,5 +1,7 @@
 #include "flutter_window.h"
 
+#include <shellapi.h>
+
 #include <map>
 #include <optional>
 #include <string>
@@ -18,6 +20,26 @@ namespace {
 //   frame    -> kuyruk derinligi (int) — dart backpressure sinyali
 //   stats    -> kumulatif sayac map'i
 //   shutdown -> oturum decoder yikimi, texture kaydi korunur
+
+std::wstring Utf16FromUtf8(const std::string& utf8) {
+  if (utf8.empty() || utf8.size() > 256) {
+    return std::wstring();
+  }
+  const int input_length = static_cast<int>(utf8.size());
+  const int output_length = MultiByteToWideChar(
+      CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), input_length, nullptr, 0);
+  if (output_length <= 0) {
+    return std::wstring();
+  }
+  std::wstring output(static_cast<size_t>(output_length), L'\0');
+  const int written = MultiByteToWideChar(
+      CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(), input_length, output.data(),
+      output_length);
+  if (written != output_length) {
+    return std::wstring();
+  }
+  return output;
+}
 
 flutter::EncodableValue StatsToEncodable(
     const VideoSessionController::Stats& stats) {
@@ -67,6 +89,7 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  tray_icon_.Create(GetHandle());
 
   // riflo/video kanali — texture registrar'a plugin registrar uzerinden
   // erisilir (windows embedder'da engine wrapper'i texture_registrar
@@ -237,6 +260,42 @@ bool FlutterWindow::OnCreate() {
         result->NotImplemented();
       });
 
+  // riflo/shell kontrati: Dart tarafi localized tray durum metnini
+  // `setTrayStatus` + {"text": string} ile push eder. Native taraf metni
+  // yorumlamaz; boylece l10n ve active-session sayisi Dart/FRB tarafinda kalir.
+  shell_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          video_registrar_->messenger(), "riflo/shell",
+          &flutter::StandardMethodCodec::GetInstance());
+  auto* tray = &tray_icon_;
+  shell_channel_->SetMethodCallHandler(
+      [tray](const auto& call, auto result) {
+        if (call.method_name() != "setTrayStatus") {
+          result->NotImplemented();
+          return;
+        }
+        if (!call.arguments() ||
+            !std::holds_alternative<flutter::EncodableMap>(*call.arguments())) {
+          result->Error("bad_args", "setTrayStatus map bekliyor");
+          return;
+        }
+        const auto& args = std::get<flutter::EncodableMap>(*call.arguments());
+        const auto text_it = args.find(flutter::EncodableValue("text"));
+        if (text_it == args.end() ||
+            !std::holds_alternative<std::string>(text_it->second)) {
+          result->Error("bad_args", "setTrayStatus text eksik");
+          return;
+        }
+        const std::wstring text =
+            Utf16FromUtf8(std::get<std::string>(text_it->second));
+        if (text.empty()) {
+          result->Error("bad_args", "setTrayStatus text bos/gecersiz");
+          return;
+        }
+        tray->SetStatusText(text);
+        result->Success();
+      });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });
@@ -250,8 +309,14 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
-  // Video/ses zincirleri engine'den once yikilir — worker thread'lerin son
+  tray_icon_.Remove();
+
+  // Video/ses/shell zincirleri engine'den once yikilir — worker thread'lerin son
   // isi engine kaynaklarina dokunabilir; handler temizlenmeden yikilmaz.
+  if (shell_channel_) {
+    shell_channel_->SetMethodCallHandler(nullptr);
+    shell_channel_ = nullptr;
+  }
   if (audio_channel_) {
     audio_channel_->SetMethodCallHandler(nullptr);
     audio_channel_ = nullptr;
@@ -273,10 +338,69 @@ void FlutterWindow::OnDestroy() {
   Win32Window::OnDestroy();
 }
 
+void FlutterWindow::RestoreFromTray() {
+  HWND hwnd = GetHandle();
+  if (hwnd == nullptr) {
+    return;
+  }
+  ShowWindow(hwnd, SW_SHOW);
+  if (IsIconic(hwnd)) {
+    ShowWindow(hwnd, SW_RESTORE);
+  }
+  BringWindowToTop(hwnd);
+  SetForegroundWindow(hwnd);
+}
+
 LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  // Restart Manager (Inno upgrade/uninstall) ve Windows oturum kapanışı ayrımı:
+  // kullanıcı X'i arka plana gizler, fakat ENDSESSION gerçek çıkıştır. RM önce
+  // QUERYENDSESSION/ENDSESSION_CLOSEAPP gönderir; buna razı olmazsak setup
+  // process'i force-kill etmek zorunda kalır veya hidden instance dosyayı kilitler.
+  if (message == WM_QUERYENDSESSION) {
+    return TRUE;
+  }
+  if (message == WM_ENDSESSION && wparam != 0) {
+    PostQuitMessage(0);
+    return 0;
+  }
+
+  // Close pencereyi yok etmez; host session'ları process içinde yaşamaya devam
+  // eder. Gerçek kullanıcı çıkışı tray Exit ile message pump'tan yapılır.
+  if (message == WM_CLOSE) {
+    ShowWindow(hwnd, SW_HIDE);
+    return 0;
+  }
+
+  if (message == TrayIcon::kCallbackMessage) {
+    const UINT tray_mouse_message = LOWORD(lparam);
+    if (tray_mouse_message == WM_LBUTTONUP ||
+        tray_mouse_message == WM_LBUTTONDBLCLK ||
+        tray_mouse_message == NIN_SELECT) {
+      RestoreFromTray();
+    } else if (tray_mouse_message == WM_RBUTTONUP ||
+               tray_mouse_message == WM_CONTEXTMENU) {
+      tray_icon_.ShowContextMenu();
+    }
+    return 0;
+  }
+
+  if (message == WM_COMMAND) {
+    const WORD command = LOWORD(wparam);
+    if (command == static_cast<WORD>(TrayIcon::kCommandShow)) {
+      RestoreFromTray();
+      return 0;
+    }
+    if (command == static_cast<WORD>(TrayIcon::kCommandExit)) {
+      // Window bu message pump turundan sonra normal destructor zinciriyle
+      // kapanır; böylece Flutter engine ve render thread'leri temiz yıkılır.
+      PostQuitMessage(0);
+      return 0;
+    }
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =

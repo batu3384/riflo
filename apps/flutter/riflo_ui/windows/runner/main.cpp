@@ -5,8 +5,38 @@
 #include "flutter_window.h"
 #include "utils.h"
 
+namespace {
+
+constexpr wchar_t kWindowTitle[] = L"Riflo";
+constexpr wchar_t kSingleInstanceMutexName[] = L"Local\\RifloGuiSingleInstance";
+
+void FocusExistingInstance() {
+  HWND existing = FindWindowW(nullptr, kWindowTitle);
+  if (existing == nullptr) {
+    return;
+  }
+  ShowWindow(existing, SW_SHOW);
+  if (IsIconic(existing)) {
+    ShowWindow(existing, SW_RESTORE);
+  }
+  BringWindowToTop(existing);
+  SetForegroundWindow(existing);
+}
+
+}  // namespace
+
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
+  // Tek instance: mutex proses boyunca bilinçli kapatılmaz. İkinci instance
+  // mevcut gizli/minimize pencereyi geri açıp hemen çıkar (winapp parity).
+  HANDLE instance_mutex =
+      CreateMutexW(nullptr, TRUE, kSingleInstanceMutexName);
+  if (instance_mutex != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {
+    CloseHandle(instance_mutex);
+    FocusExistingInstance();
+    return EXIT_SUCCESS;
+  }
+
   // Attach to console when present (e.g., 'flutter run') or create a
   // new console when running with a debugger.
   if (!::AttachConsole(ATTACH_PARENT_PROCESS) && ::IsDebuggerPresent()) {
@@ -27,7 +57,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
-  if (!window.Create(L"Riflo", origin, size)) {
+  if (!window.Create(kWindowTitle, origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

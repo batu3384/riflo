@@ -93,8 +93,9 @@ bool WasapiAudioRenderer::EnsureWasapiLocked() {
     return false;
   }
   auto* state = new WasapiState();
-  if (FAILED(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr,
-                              reinterpret_cast<void**>(&state->client)))) {
+  if (FAILED(device->Activate(
+          __uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+          reinterpret_cast<void**>(state->client.GetAddressOf())))) {
     delete state;
     return false;
   }

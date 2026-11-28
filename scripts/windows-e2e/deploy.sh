@@ -1,15 +1,53 @@
 #!/bin/bash
-# windows test pc'sine build+deploy+restart — cross-compile xwin ile.
-# kullanim: ./scripts/windows-e2e/deploy.sh
-# onkosul: ssh key ~/.ssh/riflo-pc-test, pc'de winrun.ps1 (scheduled task launcher)
-set -e
+# Flutter Windows test PC deploy — mac'te cross-build YOK.
+# Akis: HEAD tar archive + yalnizca bu script'in sahip oldugu windows/script
+# yollarinin working-tree overlay'i -> PC'de temiz extract -> flutter build
+# windows -> release/debug bundle'in tamami C:\Users\batuhan\riflo-flutter'a
+# robocopy -> interactive scheduled task ile riflo.exe baslat.
+# Multi-agent repo kurali: rust/, lib/, crates/ icin COMMITLENMEMIS degisiklikler
+# kasitli deploy edilmez; onlari ancak HEAD'e girdikten sonra alirsiniz.
+# kullanim: ./scripts/windows-e2e/deploy.sh [release|debug]
+set -euo pipefail
 cd "$(dirname "$0")/../.."
-cargo xwin build --release -p riflo-winapp --bin riflo --target x86_64-pc-windows-msvc 2>&1 | grep -E "^error|Finished" | tail -1
-# zombi webview2 süreçleri parent ölümünden sonra hayatta kalıp user-data-dir'i
-# kilitli tutuyor — yeni instance CDP debug portunu açamıyor (9222 listening
-# gelmiyor ya da kısa süre sonra kapanıyor). ikisi de öldürülmeli.
-ssh -i ~/.ssh/riflo-pc-test batuhan@192.168.1.146 "taskkill /F /IM riflo.exe 2>nul & taskkill /F /IM msedgewebview2.exe 2>nul & schtasks /End /TN riflo-test 2>nul" >/dev/null 2>&1 || true
-sleep 2
-scp -i ~/.ssh/riflo-pc-test target/x86_64-pc-windows-msvc/release/riflo.exe batuhan@192.168.1.146:riflo.exe >/dev/null
-ssh -i ~/.ssh/riflo-pc-test batuhan@192.168.1.146 "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\Users\\batuhan\\winrun.ps1" 2>&1 | tail -1
-echo "deployed — smoke icin: ssh -N -L 9222:localhost:9222 -i ~/.ssh/riflo-pc-test batuhan@192.168.1.146 & node scripts/windows-e2e/cdp-smoke.js"
+
+MODE="${1:-release}"
+case "$MODE" in
+  release|debug) ;;
+  *) echo "kullanim: $0 [release|debug]" >&2; exit 2 ;;
+esac
+CONFIG=$([[ "$MODE" == "release" ]] && echo Release || echo Debug)
+
+PC_HOST="${RIFLO_PC_HOST:-192.168.1.146}"
+PC_USER="${RIFLO_PC_USER:-batuhan}"
+PC_KEY="${RIFLO_PC_KEY:-$HOME/.ssh/riflo-pc-test}"
+PC="$PC_USER@$PC_HOST"
+SSH=(ssh -i "$PC_KEY" "$PC")
+SCP=(scp -i "$PC_KEY")
+
+TMPDIR_LOCAL=$(mktemp -d /tmp/riflo-win-deploy.XXXXXX)
+trap 'rm -rf "$TMPDIR_LOCAL"' EXIT
+ARCHIVE="$TMPDIR_LOCAL/riflo-flutter-src.tar"
+MANIFEST="$TMPDIR_LOCAL/owned-files.list"
+STAGE="$TMPDIR_LOCAL/src"
+mkdir -p "$STAGE"
+
+# Baseline mutlaka HEAD: parallel agent'larin dirty rust/lib/crates working-tree
+# degisiklikleri deploy'a sizmasin. Sahip olunan yollar sonra working-tree'den
+# overlay edilir; boylece bu task'in commit'siz dogrulama degisiklikleri yine
+# PC'ye gider. --no-xattrs sart — yoksa Windows tar AppleDouble ._* uretir.
+git archive HEAD | tar -xf - -C "$STAGE"
+rm -rf "$STAGE/apps/flutter/riflo_ui/windows" \
+  "$STAGE/scripts/windows-e2e" \
+  "$STAGE/scripts/windows-installer.iss"
+git ls-files -z --cached --others --exclude-standard -- \
+  apps/flutter/riflo_ui/windows \
+  scripts/windows-e2e \
+  scripts/windows-installer.iss > "$MANIFEST"
+COPYFILE_DISABLE=1 tar --no-xattrs --null -T "$MANIFEST" -cf - | tar -xf - -C "$STAGE"
+(cd "$STAGE" && COPYFILE_DISABLE=1 tar --no-xattrs -cf "$ARCHIVE" .)
+sha256=$(shasum -a 256 "$ARCHIVE" | awk '{print $1}')
+echo "source archive: $(du -h "$ARCHIVE" | awk '{print $1}') sha256=$sha256"
+
+"${SCP[@]}" "$ARCHIVE" "$PC:riflo-flutter-src.tar" >/dev/null
+"${SCP[@]}" scripts/windows-e2e/pc-deploy.ps1 "$PC:riflo-flutter-deploy.ps1" >/dev/null
+"${SSH[@]}" "powershell -NoProfile -ExecutionPolicy Bypass -File C:\\Users\\batuhan\\riflo-flutter-deploy.ps1 -Configuration $CONFIG"
