@@ -38,7 +38,7 @@ cd apps/apple/RifloMac && swift build       # macOS app
 scripts/package-macos-app.sh release        # → dist/Riflo.app
 ```
 
-Prerequisites: Rust (stable), Xcode 26 / Swift 6, `brew install x264` (sharp mode), [`cargo-xwin`](https://github.com/rust-cross/cargo-xwin) for the Windows target. iOS packaging: `scripts/testflight-ios.sh`. Windows build: `cargo xwin build --release --target x86_64-pc-windows-msvc -p riflo-winapp`.
+Prerequisites: Rust (stable), Xcode 26 / Swift 6, `brew install x264` (sharp mode), [`cargo-xwin`](https://github.com/rust-cross/cargo-xwin) for the Windows target. iOS packaging: `scripts/testflight-ios.sh`. Windows: the app is Flutter (`apps/flutter/riflo_ui`) — built on a Windows PC with `flutter build windows` (see `scripts/windows-e2e/` for the deploy pipeline); the Rust bridge cross-checks from macOS via `cargo xwin check -p rust_lib_riflo_ui --target x86_64-pc-windows-msvc`.
 
 Then: launch Riflo on the Mac, enable remote access, show the pairing QR — scan it from the iPhone or enter the code on another device. Done.
 
@@ -65,7 +65,8 @@ flowchart LR
 
 | Path | Role |
 |---|---|
-| `crates/` | Rust core: `riflo-net` (QUIC/iroh transport, sessions, pairing), `riflo-protocol` (wire format), `riflo-ffi` (C ABI), `riflo-winapp` + `riflo-host-win` (Windows host/client) |
+| `crates/` | Rust core: `riflo-net` (QUIC/iroh transport, sessions, pairing), `riflo-protocol` (wire format), `riflo-ffi` (C ABI), `riflo-host-win` (Windows capture/encode/input) + `riflo-winservice` (Session-0 agent) |
+| `apps/flutter/riflo_ui` | Windows app — Flutter UI + Rust bridge (`rust_lib_riflo_ui`), host and client |
 | `apps/apple/RifloMedia` | Capture, encode, decode, Metal rendering, input injection |
 | `apps/apple/RifloKit` | Shared macOS+iOS session engine, UI, localization |
 | `apps/apple/RifloMac`, `RifloIOSApp` | Platform apps |
@@ -82,7 +83,7 @@ Every device generates its own Ed25519 key pair, stored in the OS keychain/crede
 | Host (controlled) | ✅ | — | ✅* |
 | Client (controlling) | ✅ | ✅ | ✅* |
 
-\* Windows builds compile and pass all tests cross-platform but have not yet been validated on real hardware.
+\* Windows (Flutter app) host and client verified end-to-end on real hardware — video, audio, input, clipboard, chat, files, mic. Service (lock-screen/UAC) support is partial.
 
 ## License
 

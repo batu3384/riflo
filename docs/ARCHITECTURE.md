@@ -1,6 +1,6 @@
 # Riflo Architecture Specification
 
-Status: target specification. Implementation 2026-11-26: C ABI (`riflo-ffi`), no UniFFI. The Windows interface is `riflo-winapp` (tray + native window); no WinUI 3. No `RifloService`. Session, clipboard and file transfer live in `riflo-net`. The current work list is in `AGENTS.md`.  
+Status: target specification. Implementation 2026-11-26: C ABI (`riflo-ffi`), no UniFFI. Windows app: Flutter (`apps/flutter/riflo_ui`) — the legacy native `riflo-winapp` (tray + webui) was retired in FAZ5; no WinUI 3. Session-0 lifecycle: `riflo-winservice`. Session, clipboard and file transfer live in `riflo-net`. The current work list is in `AGENTS.md`.  
 Scope: low-latency remote desktop between macOS, Windows and iOS, LAN-first.
 
 ## 1. Architectural Goals

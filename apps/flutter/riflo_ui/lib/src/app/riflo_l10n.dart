@@ -227,6 +227,7 @@ class RifloL10n extends ChangeNotifier {
     'keepAwakeDetail': 'While remote access is on, the Mac does not sleep when idle; required for internet connections. The display still turns off.',
     'deviceIdentity': 'Device identity',
     'identityWhenEnabled': 'Created when remote access turns on',
+    'trayOneDeviceControlling': 'A device is controlling this Mac',
     // -- settings
     'settings': 'Settings',
     'language': 'Language',
@@ -419,6 +420,7 @@ class RifloL10n extends ChangeNotifier {
     'keepAwakeDetail': 'Uzaktan erişim açıkken Mac boşta uyumaz; internetten bağlanabilmek için gerekli. Ekran yine kapanır.',
     'deviceIdentity': 'Cihaz kimliği',
     'identityWhenEnabled': 'Uzaktan erişim açılınca oluşur',
+    'trayOneDeviceControlling': 'Bir cihaz bu Mac\'i kontrol ediyor',
     // -- settings
     'settings': 'Ayarlar',
     'language': 'Dil',

@@ -70,7 +70,8 @@ flutter:
     - assets/brand/riflo-mark.png
 
   # Inter — macOS uygulamasinin system font'una (SF Pro) en yakin cross-platform
-  # esdeger; crates/riflo-winapp/assets ile birebir ayni dosyalar (sha256 esit).
+  # esdeger. SIL OFL 1.1 lisansi assets/fonts/OFL.txt'de (legacy winapp'ten
+  # tasindi; tek kaynak artik bu dizin).
   fonts:
     - family: Inter
       fonts:

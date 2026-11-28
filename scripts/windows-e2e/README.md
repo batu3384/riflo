@@ -1,34 +1,47 @@
 # Windows e2e test altyapısı
 
-macOS tarafındaki XCUITest'in Windows karşılığı — kanıtlar ephemeral değil, repo'da.
+Flutter Windows uygulamasının gerçek PC doğrulama zinciri. Legacy winapp/webui
+CDP sürücüleri (cdp-*.js, pc-motion-test.sh) FAZ5 ile silindi — flutter'da
+WebView2/DOM yok; UI otomasyon kanalı flutter vm-service semantics'tir
+(`ext.flutter.accessibility.getSemanticsTree` + koordinat click).
 
 ## Bileşenler
 
-- `deploy.sh` — xwin cross-build + scp + scheduled-task restart (GUI session'da başlatır;
-  SSH'den direkt başlatma invisible-session tuzağına düşer, bak AGENTS.md)
-- `cdp-smoke.js` — WebView2 CDP üzerinden smoke: cihaz render, connect, video decode
-  sürekliliği, toolbar auto-hide, stats, dil değişimi. Exit code 0/1 — CI'da gate olabilir.
+- `deploy.sh` — HEAD tar archive + bu script'in sahip olduğu yolların
+  working-tree overlay'i → PC'de temiz extract → `flutter build windows` →
+  release/debug bundle `C:\Users\batuhan\riflo-flutter`'a robocopy →
+  interactive scheduled task ile riflo.exe başlat. GUI session şart:
+  SSH'den direkt başlatma invisible-session tuzağına düşer (bkz AGENTS.md).
+- `pc-deploy.ps1` — deploy.sh'in PC tarafı (extract, build, robocopy, task).
+  Tek başına çalıştırılmaz; deploy.sh scp ile gönderip invoke eder.
+- `harness-restart.sh` — Mac harness'ı kalıcı kimlikle temiz restart eder
+  (RIFLO_IDENTITY_FILE + RIFLO_TRUST_FILE — restart'ta peer id korunur,
+  reconnect testleri bunu gerektirir).
 
 ## Önkoşullar
 
-1. Test PC: `RIFLO_CDP=1` env ile başlayan riflo.exe (winrun.ps1 bunu ayarlıyor)
-2. Harness Mac'te canlı: `RIFLO_IDENTITY_MEMORY=1 .build/debug/RifloE2EHarness --advertise`
-   (PIN `/tmp/riflo-test-pin`'de; peer id değişirse yeniden pair gerekir)
-3. ssh tunnel: `ssh -N -L 9222:localhost:9222 -i ~/.ssh/riflo-pc-test batuhan@192.168.1.146 &`
+1. Test PC: ssh erişimi (`~/.ssh/riflo-pc-test`, host deploy.sh içinde
+   `RIFLO_PC_HOST` ile override edilebilir), flutter toolchain
+   `C:\flutter-extract\flutter` altında.
+2. Harness Mac'te canlı: `./scripts/windows-e2e/harness-restart.sh`
+   (PIN `/tmp/riflo-test-pin`'de).
 
 ## Çalıştırma
 
 ```
-./scripts/windows-e2e/deploy.sh
-node scripts/windows-e2e/cdp-smoke.js        # varsayılan peer prefix 99d5048f
-node scripts/windows-e2e/cdp-smoke.js ab12cd # farklı harness peer'ı
+./scripts/windows-e2e/deploy.sh           # release (default)
+./scripts/windows-e2e/deploy.sh debug
 ```
+
+Doğrulama: harness `--connect` modu PC'deki flutter host'a client olarak
+bağlanır; frame/ses/input/pano sayaçları harness stdout'unda ve PC tarafında
+harness input log'unda okunur. Flutter UI otomasyonu vm-service üzerinden
+yapılır (cdp yok) — UI testlerinin çoğu `apps/flutter/riflo_ui/test/` altında
+host'ta koşan widget/unit testleridir (flutter test).
 
 ## Bilinen sınırlar
 
-- PC ip'si hardcoded (192.168.1.146) — ev ağı; parametrikleştirilebilir
-- Input testleri (UIA Invoke) henüz script'e taşınmadı — `/tmp` artefaktlarında
-- Mac harness restart edilirse peer id değişir (RIFLO_IDENTITY_MEMORY kimliği persist ETMEZ —
-  her restart yeni kimlik). Yeniden pair gerekir; pair otomasyonu henüz script'te yok.
-  Karttaki eski kayıtlar "unut" ile temizlenmeli. Öldürülen harness ~2dk online görünebilir
-  (Bonjour TTL) — dinamik peer seçimi bazen ölü harness'ı yakalayabilir
+- PC ip'si varsayılanı ev ağıdır (192.168.1.146) — env ile parametrik.
+- Deploy baseline'ı HEAD'dir: rust/, lib/, crates/ altındaki COMMITLENMEMİŞ
+  değişiklikler bilinçli deploy edilmez (multi-agent repo kuralı).
+- Öldürülen harness ~2dk online görünebilir (Bonjour TTL).

@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'src/app/riflo_l10n.dart';
 import 'src/app/riflo_shell.dart';
+import 'src/app/tray_status.dart';
 import 'src/data/device_directory.dart';
 import 'src/data/device_model.dart';
 import 'src/data/riflo_backend.dart';
@@ -23,6 +24,9 @@ Future<void> main() async {
         ? 'Riflo device'
         : Platform.localHostname,
   );
+  // Windows tray durum satiri — app yasam dongusuyle ayni omurde, dispose
+  // edilmez. Windows disinda kendiliginden no-op.
+  TrayStatusPusher(directory: directory).start();
   runApp(RifloApp(directory: directory));
   unawaited(
     directory.start().then((_) {
@@ -184,7 +188,9 @@ Future<void> _forwardHarnessVideo(RifloDevice target) async {
       final decoded = await channel.invokeMethod<dynamic>('decodedCount');
       final audioStats = await audioChannel.invokeMethod<dynamic>('stats');
       // ignore: avoid_print
-      print('spike-video: wire=$count native=$decoded audio=$audioChunks stats=$audioStats');
+      print(
+        'spike-video: wire=$count native=$decoded audio=$audioChunks stats=$audioStats',
+      );
     } catch (_) {}
   }
 }

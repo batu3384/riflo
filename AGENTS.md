@@ -1,5 +1,33 @@
 # Riflo — Agent Bilgi Tabanı
 
+## GÜNCEL MİMARİ (2026-12, FAZ5 tamam) — ÖNCE BUNU OKU
+
+**Windows uygulaması Flutter'dir; legacy winapp/webui tamamen silindi.** FAZ5
+infazı yapıldı: `crates/riflo-winapp` (tray + wry/WebView2 + webui), webui
+iterate harness'i ve tüm CDP test sürücüleri (scripts/windows-e2e/cdp-*.js,
+pc-motion-test.sh) repo'dan kaldırıldı.
+
+Yaşayan mimari:
+- Windows app: `apps/flutter/riflo_ui` — Flutter UI + FRB bridge
+  (`rust_lib_riflo_ui`, workspace üyesi). Host+client PC'de canlı kanıtlı.
+  UI otomasyonu flutter vm-service semantics üzerinden (CDP/DOM YOK).
+- Windows capture/encode/input: `crates/riflo-host-win` (degismedi).
+  Session-0 lifecycle: `crates/riflo-winservice`.
+- PC deploy/test: `scripts/windows-e2e/` (deploy.sh + pc-deploy.ps1 +
+  harness-restart.sh) — HEAD archive → PC'de flutter build → scheduled task.
+- Windows tray durum metni: dart tarafı push eder (`riflo/shell` MethodChannel,
+  lib/src/app/tray_status.dart) — l10n + oturum sayısı dart'ta çözülür.
+
+**ÖLÜ YOLLAR — aşağıdaki tarihsel bölümlerde geçen şunların HİÇBİRİ artık yok;
+talimat olarak KULLANMA:** `crates/riflo-winapp` (ve altındaki her yol),
+`assets/webui/index.html`, `scripts/webui-iterate/`, `scripts/windows-e2e/cdp-*`,
+`cargo xwin build/check -p riflo-winapp`, `RIFLO_WEBUI_HTML`, `RIFLO_CDP`,
+`WEBVIEW2_USER_DATA_FOLDER`, msedgewebview2 zombi/profil tuzakları, CDP 9222
+tunnel otomasyonu. Webui dönemi tarihsel bölümler tuzak dersleri için korunuyor
+(MFT annexb→avcc, keyframe gate reset, ssh/scheduled-task izolasyonu, scp
+partial-copy, keyring/DPAPI blocking gibi dersler flutter mimarisinde de canlı)
+ama ürün kodu talimatı içermez.
+
 ## FLUTTER PIVOT — resmi durum (2026-12, session-drop COZULDU)
 
 **Session-drop regression KAPANDI (canli PC kaniti):** kok neden protokolde session
@@ -10,19 +38,20 @@ SessionAckTimeout, ClosedBeforeAck; ack timeout 35sn — approval akisi 30sn sur
 Canli kanit: pair sonrasi 15 tick kesintisiz akis (frames 24->442, drop=0, audio),
 reddedilme durumunda artik sahte PASS yerine "host rejected session: untrusted".
 
-**Flutter pivot ONAYLI ve ileri asamada:** webui'ye hicbir yatirim yapilmiyor —
-bug'lari bilerek fix'lenmedi, Flutter parity sonrasi wholesale silinecek (FAZ5).
-Flutter app durumu: theme replica (token extraction pixel-dogrulamali), shell+
-library+pairing, session core (video pipeline e2e %100 decode efficiency 56-59fps,
-normalized input, stomp-proof monitor picker, chat, clipboard), parity (file transfer
-id-bazli, reconnect backoff, cursor overlay, WoL). Windows PC build+smoke PASS.
+**Flutter pivot TAMAMLANDI (FAZ5 infaz edildi):** winapp/webui wholesale silindi —
+bu bölümdeki "silinecek" notları tarihseldir. Flutter app durumu: theme replica
+(token extraction pixel-dogrulamali), shell+library+pairing, session core (video
+pipeline e2e %100 decode efficiency 56-59fps, normalized input, stomp-proof monitor
+picker, chat, clipboard), parity (file transfer id-bazli, reconnect backoff, cursor
+overlay, WoL) + settings/approval/shield/tray/service/migration. Windows PC
+host+client canlı kanıtlı.
 PC erisim: ssh -i ~/.ssh/riflo-pc-test batuhan@192.168.1.146 (BATU hostname CALISMAZ).
 Flutter SDK: /Users/batuhanyuksel/flutter-sdk/bin/flutter (PATH'te degil).
 Detayli faz durumu: docs/EXECUTION-LEDGER.md.
 
 **COMMIT KURALI (2026-11-28, kullanici talimati)**: Commit mesajlarina hicbir arac imzasi/trailer'i ekleme — "Generated with ...", "Co-Authored-By: ..." satirlari YASAK. Author/committer her zaman `batu <batu3384@gmail.com>`. `batuhan@users.noreply.github.com` gibi uydurma noreply adresleri GitHub'da baska kullanicilara eslenir — 2026-11-28'de tum commit gecmisi bu yuzden filter-repo ile temizlenmek zorunda kalindi (129 committe Devin trailer'i, 2 committe yanlis email). Tekrari halinde yine history rewrite + force push gerekir.
 
-## GUNCEL DURUM (2026-11-28, commit e39e239 sonrasi) — once bunu oku
+## GUNCEL DURUM (2026-11-28, commit e39e239 sonrasi) — tarihsel snapshot; güncel mimari için en üstteki FAZ5 bölümü
 
 Uc platform feature parity TAMAMLANDI ve e2e kanitli. Windows client tam matris
 (video 60fps HEVC, ses, input, chat, dosya, pano, cursor, mic, trust self-heal,
@@ -49,8 +78,6 @@ Bilinen Windows PC test ortami tuzaklari (hepsi dogrulanmis):
 - keyring bu ortamda fail edebiliyor — identity+trust dosya fallback'ine duser,
   kalicilik yine de saglanir (trusted-*.store)
 - discovery task'ine keyring erisimi SOKMA — blocking kitler (OnceLock cache zorunlu)
-- zombi webview2'ler user-data-dir'i kilitler — deploy oncesi ikisini de oldur
-- WEBVIEW2_USER_DATA_FOLDER custom path zorunlu (Chromium 136+), RIFLO_CDP=1
 - MFT encoder annexb uretir, wire standardi length-prefixed (avcc) — HER encoder
   output'u annexb_to_length_prefixed'den gecmeli. annexb gonderilirse apple client
   hic decode baslatamaz (extractParameterSets length parse eder). MFT sequence
@@ -146,14 +173,11 @@ video akışı. cdp-pair.js notu: trusted+online cihazlarda pair butonu OLMAZ �
   audio_pcm_callback → WasapiRender.write_pcm zinciri kesintisiz (pcm frame #1000+,
   hata yok). Gözlemlenebilirlik: `ses: pcm frame #N` logları riflo-ui.log'da.
   Harness pcm'i sessiz (repeating 0) — plumbing testi, duyulabilirlik değil.
-- **CDP WebView2 runtime 158**: `--remote-debugging-port` default EBWebView
-  user-data-dir ile YOKSAYILIYOR (chromium 136+ kısıtı) — WEBVIEW2_USER_DATA_FOLDER
-  custom path şart. wmic windows 11'de yok — EncodedCommand veya scp ps1 dosyası.
 - ssh tunnel Windows'a: `localhost` IPv6'ya çözülüp sessizce fail edebilir —
   `127.0.0.1` explicit kullan; ölü ssh'lar portu tutar, lsof ile kontrol.
-- RIFLO_WEBUI_HTML=C:\path\index.html — rebuild'siz html iterasyonu.
+- wmic windows 11'de yok — EncodedCommand veya scp ps1 dosyası.
 
-## Windows PC deploy/CDP tuzakları (2026-11-28 akşam)
+## Windows PC deploy/CDP tuzakları (2026-11-28 akşam) — TARİHSEL, webview2 dönemi
 
 - **Zombi webview2**: `taskkill /IM riflo.exe` parent'ı öldürür ama msedgewebview2
   child süreçleri hayatta kalır — user-data-dir kilitli kalır, yeni instance CDP
@@ -211,13 +235,13 @@ HEVC hardware decode PC'de 56fps sustained calisiyor. Kesin kok zinciri:
 - **Windows installer kanıtlı**: Inno 6.7.4 PC'de kurulu (`C:\Program Files (x86)\Inno Setup 6`), `scripts/windows-installer.iss` ile `riflo-setup-0.1.0.exe` 5.9MB build edildi. Tuzaklar: iss `scripts/` altında çalıştırılmalı (`..\dist` path'i), winrm session'da GUI kurulum takılır — elevated scheduled task (RunLevel Highest) çalışıyor.
 - **Flutter PC build fizibilitesi TAM**: toolchain + build + launch hepsi kanıtlı.
 
-## Cross-platform strateji (2026-11-28 aksam, commit de6a637+) — EN GUNCEL, once bunu oku
+## Cross-platform strateji (2026-11-28 aksam, commit de6a637+) — TARİHSEL karar kaydı (pivot onaylandı ve FAZ5 ile tamamlandı)
 
 Endustri arastirmasi tamam (docs/CROSS-PLATFORM-STRATEGY.md): hicbir ciddi
 firma platform basina elle UI yazmiyor — RustDesk Sciter'i (HTML UI, bizim
 webui'nin tek endustri benzeri) "painful" deyip terk edip Flutter'a gecti;
 TeamViewer Qt; AnyDesk kendi toolkit'i. Flutter pivot onerildi, kullanici
-kariri bekleniyor. F1-F10 adversarial bulgular dokumanda.
+onayladi, FAZ5'te webui silindi. F1-F10 adversarial bulgular dokumanda.
 
 Kapanan borclar (hepsi push'lu): F3 IPC object-literal injection fix; F8 egui
 ~2900 satir olu kod silindi (shared.rs/frameslot.rs, eframe zinciri cikti);
@@ -243,7 +267,7 @@ delta'larin bile drop'u reference tutarsizligina isaret). Ilk test: timestamp'i
 monotonic artan sayacla degistir (seq yerine frame counter * gercek fps araligi).
 Kalici mimari cozum yine F4: push-based binary pipe + proper jitter buffer.
 
-## Windows webui auto-reconnect durumu (2026-12)
+## Windows webui auto-reconnect durumu (2026-12) — TARİHSEL; backoff/watchdog tasarımı flutter reconnect_controller'a parity olarak taşındı
 
 - Implementasyon tamam ve push'lu: 5sn video-stall watchdog + 1/2/4/8sn backoff x 4 deneme,
   reconnecting UI durumu, kullanici-kapatti ayrimi (macOS RemoteSession parity).
@@ -266,7 +290,7 @@ Kalici mimari cozum yine F4: push-based binary pipe + proper jitter buffer.
   session kurulmasina ragmen video olu kaliyordu.
 - olu Bonjour kayitlari TTL 120sn 'online' gorunur — test /tmp/riflo-test-peer hedeflemeli.
 
-## webui oturum notlari (2026-11-28 gecesi, commit 8b086b3 sonrasi) — EN GUNCEL
+## webui oturum notlari (2026-11-28 gecesi, commit 8b086b3 sonrasi) — TARİHSEL (EN GUNCEL değil; FFI ring-buffer/threading dersleri canlı)
 
 KANITLI ozellikler (hepsi uctan uca): video (HEVC WebCodecs), input (mouse+klavye, letterbox dogru),
 clipboard, chat cift yon (echo testi), dosya transferi (listeleme/navigasyon/pull byte-exact),
@@ -277,8 +301,9 @@ FFI tuzagi: riflo_session_send_* fonksiyonlari callback icinden cagrilinca reent
 block_on_anywhere helper kullan (riflo-ffi lib.rs runtime() altinda). Yeni send_* FFI fonksiyonu ayni
 helper'i kullanmali.
 
-CDP testi: RIFLO_CDP=1 env + eski WebView2 profil silme gerekli; ssh -L 9222 tunnel + node built-in WebSocket.
 UIA: ssh interactive desktop'u goremez — scheduled task (uia-run.ps1); aria-label peer prefix encode'lu.
+(Flutter doneminde UI otomasyon kanali vm-service semantics — UIA notlari webui
+donemi dogrulamalarinin tarihsel kaydidir.)
 
 tb-settings artik gercek: Metin gonder (unicode injection, inline modal — prompt() kullanma) + baglantiyi kes.
 
@@ -310,7 +335,7 @@ hue bandi 0.50-0.82 (sum%1000/1000*0.32 — tam wheel DEGIL), mesh bg white 0.05
 lacivert (mor/magenta YOK). kart glyph: %40 width, stroke 1.1, url(#gg) beyaz-gri gradient,
 zemin golgesi elipsi %60 y, aspect 16/10, radius 22.
 
-## WebUI milestone durumu (2026-11-28, commit 7d3f3ed+) — EN GUNCEL, once bunu oku
+## WebUI milestone durumu (2026-11-28, commit 7d3f3ed+) — TARİHSEL (EN GUNCEL değil)
 
 TAMAMEN KANITLI (uçtan uca, harness ile):
 - Video: HEVC WebCodecs decode + canvas — `video ilk kare render edildi 1280x720` log'u + capture kaniti
@@ -414,6 +439,7 @@ Windows masaustunde hareketli icerikle test; input view'lar frame bazli yaratili
 ## Structure (v5)
 
 - `crates/` — Rust core (QUIC/iroh, identity/trust/pairing, protocol, Windows host). FFI: `crates/riflo-ffi` (+ `include/riflo.h`).
+- `apps/flutter/riflo_ui` — Windows app: Flutter UI + `rust_lib_riflo_ui` FRB bridge (workspace üyesi). Dart tarafı `lib/src/` (app/data/rust/theme); windows runner `windows/runner` (tray, video texture, WASAPI audio, shell channel).
 - `apps/apple/RifloCore` — FFI Swift wrapper; `RifloMedia` — capture/encode/decode/Metal/input injection (includes the x264-based `CSharpEncoder` for the 4:4:4 sharp profile, macOS-only).
 - `apps/apple/RifloKit` — shared macOS + iOS package: `DeviceDirectory` (device list), `RemoteSession` (session engine), `UI/` (library, pairing, session screens). Also `L10n` (tr/en localization) and the `RifloTouch` gesture engine.
 - `apps/apple/RifloMac` — macOS app: `HostService` (remote access to this Mac), `HostController` (capture pipeline, multi-monitor spanning, fan-out multi-session), menu bar, `MainWindow`. `RifloE2EHarness` test host.
@@ -426,7 +452,7 @@ Windows masaustunde hareketli icerikle test; input view'lar frame bazli yaratili
 - UI strings are Turkish source keys wrapped in `L10n.s()` / `L10n.f()`; the English table lives in `RifloKit/L10n.swift`. Missing entries fall back to the Turkish source — never crash, but must be caught in review.
 - Views that build strings programmatically carry `@AppStorage(L10n.defaultsKey)` so language changes re-render live.
 - When adding a user-facing string: wrap it AND add the English entry in the same commit.
-- Windows tray uses the same source-key pattern in `crates/riflo-winapp/src/l10n.rs`.
+- Flutter/Windows uses the mirrored key-table pattern in `apps/flutter/riflo_ui/lib/src/app/riflo_l10n.dart` (tr+en tables, semantic keys, `S` surface in `riflo_strings.dart` — table/surface parity is audit-tested in `test/l10n_test.dart`).
 
 ## Windows parity wave (2026-11-27, commit 5dd4b5b)
 
@@ -500,7 +526,8 @@ Datagram-path latent risks (read-only audit, 2026-11-28 — not active bugs, har
 - macOS build: `cd apps/apple/RifloMac && RIFLO_RUST_PROFILE=debug swift build`
 - Swift unit tests: `cd apps/apple/RifloKit && swift test`, `cd apps/apple/RifloMedia && swift test`
 - iOS package build: `cd apps/apple/RifloKit && xcodebuild -scheme RifloKit -destination 'generic/platform=iOS Simulator' build`
-- Windows cross-check/build: `cargo xwin check -p riflo-winapp --target x86_64-pc-windows-msvc` (plain cargo fails on ring; xwin required)
+- Windows cross-check: `source scripts/windows-cross-env.sh && cargo xwin check -p rust_lib_riflo_ui --target x86_64-pc-windows-msvc` (plain cargo fails on ring; xwin required). Windows host crate'leri icin: `cargo xwin check -p riflo-host-win --target x86_64-pc-windows-msvc --features net-session`. Flutter app build'i cross degil PC'de: `flutter build windows` (deploy zinciri scripts/windows-e2e/).
+- Flutter: `cd apps/flutter/riflo_ui && ~/flutter-sdk/bin/flutter test` + `flutter analyze`
 - Packaging: `scripts/package-macos-app.sh release` → `dist/Riflo.app` (only the packaged app is a reliable test surface)
 
 ## Known traps
@@ -598,8 +625,9 @@ mDNS discovery -> pair (PIN CDP'den okunur) -> CONNECT PASS -> ~30fps sustained
 video (260 frame/9sn). Windows host capture+encode+network+pairing zinciri ilk
 kez gercek bir client'tan dogrulandi.
 
-**Test protokolu** (tekrarlanabilir):
-1. PC webui'de pair arm: CDP `sendCmd({cmd:'pair_start'})` -> `#pair-code` textContent
+**Test protokolu** (tekrarlanabilir — adim 1 webui donemine ait; flutter'da pair
+UI'dan ya da vm-service semantics ile arm edilir, PIN Bu Cihaz sayfasinda):
+1. PC'de pair arm + PIN oku
 2. PIN'i Mac'te /tmp/riflo-app-pin'e yaz
 3. `RIFLO_CONNECT_PEER=<hex-prefix> .build/debug/RifloE2EHarness --connect` —
    peer filter LAN'daki diger host'lara gitmeyi onler (harness'a eklendi)
@@ -630,8 +658,8 @@ Windows webui <-> macOS harness her iki yon byte-exact dogrulandi:
 
 - **UI parity büyük ölçüde sağlanmış**: webui library/Bu PC/Ayarlar/session view hepsi
   macOS tasarım dilini takip ediyor (koyu tema, sidebar, pill kartlar, floating toolbar).
-  Chrome iterate harness ile doğrulandı: scripts/webui-iterate/shot.sh — mock state
-  injection + headless screenshot, PC deploy gerektirmez.
+  Chrome iterate harness ile doğrulandı (scripts/webui-iterate/shot.sh — FAZ5'te
+  silindi, tarihsel kayıt): mock state injection + headless screenshot.
 - Platform değeri rust'ta std::env::consts::OS ('macos'/'windows' küçük harf); webui'ye
   apply_peer_found'da kopyalanıyor, platformLabel includes() ile eşliyor — zincir sağlam.
 - CDP captureScreenshot WebView2'de GPU composite'i yakalayamıyor (corrupt renkler,
@@ -748,17 +776,17 @@ hostconn-test PIN köprüsü, keyframe dump, heartbeat spam, frame_cb periyodik 
 Doğrulama artık GERÇEK akışla: Bu PC sayfasından PIN göster → karşı cihazda pair →
 kart tıkla → bağlan. uilog() ürün teşhis kanalı olarak kalıyor (%LOCALAPPDATA%\riflo-ui.log).
 
-TEST ALTYAPISI (korunan):
+TEST ALTYAPISI (korunan — winapp donemi kaydi; güncel deploy zinciri
+scripts/windows-e2e/deploy.sh — flutter build PC'de):
 - deploy: ssh -i ~/.ssh/riflo-pc-test batuhan@192.168.1.146 — taskkill /F /IM riflo.exe,
   scp exe, winstart.ps1 (scheduled task, interaktif oturum). capture: wincap.ps1 →
   Downloads\desk.png. .ps1 dosya pattern'i şart (inline quoting bozuluyor)
-- cross build: cargo xwin build --release -p riflo-winapp --target x86_64-pc-windows-msvc (~40sn)
 - harness: .build/debug/RifloE2EHarness --advertise (RIFLO_IDENTITY_MEMORY=1 ile kimlik
   restart'ta değişir — peer id harness çıktısından okunur)
 - firewall: allow kuralları eklendi (in+out). Zombie "Windows Güvenliği" dialogu çıkarsa
   kullanıcı tek kez tıklar — release'te kod imzalama çözer
 
-## WEBVIEW PIVOT (2026-11-28, commit'te — İSKELET DERLENIYOR, render debug bekliyor)
+## WEBVIEW PIVOT (2026-11-28) — TARİHSEL: winapp/webui FAZ5'te silindi, talimat değil
 
 Kullanıcı kararı: egui'nin tavanı yetersiz (epaint font rasterization, native blur yok,
 animasyon sınırlı) — "macOS ile tamamen aynı" egui ile imkansız. Pivot: **wry (WebView2/WKWebView)
@@ -807,7 +835,7 @@ KALAN — öncelik sıralı:
    menü çubuğu paneli var) — tray balonu eklenebilir
 
 
-## WebUI pivot — kanıtlı state (2026-11-28, devam eden çalışma)
+## WebUI pivot — kanıtlı state (2026-11-28) — TARİHSEL (devam eden çalışma değil; webui silindi, flutter üstteki GÜNCEL MİMARİ bölümünde)
 
 **Pivot kararı**: egui tavanı yetersiz (font/blur/animasyon) → wry (WebView2) + HTML/CSS/JS. macOS SwiftUI'nin birebir replikası. Backend (client.rs/host.rs) değişmeden kalıyor.
 
@@ -915,8 +943,12 @@ C:\flutter-sdk\bin\flutter.bat + repo clone + flutter build windows.
 - Servis log'u `C:\Windows\Temp\riflo-service.log` — Türkçe karakterler SSH cat'te mojibake görünür, yanıltıcı olmasın
 - Tuzak: `taskkill /F /IM riflo.exe` hem agent'ı HEM servisi öldürür (aynı exe adı) — watchdog testi `taskkill /PID` ile yapılmalı; servis böyle ölürse SCM exit 1067 gösterir, bug değil
 - Tuzak: trust store'daki İLK kayıt PC değil iPhone Duo olabilir — harness `/tmp/riflo-harness-trust.store` kayıtları `<hex-peerid>\t<isim>\t<ts>\t<ts>` formatında; PC peer id'sini isimle (`BATU`) eşleştirmeden `RIFLO_CONNECT_PEER` filtresi yazma, yanlış prefix "host keşfedilemedi" yanılsaması yaratır (bir tur kaybedildi). PC peer id: trust store'da `BATU` satırı.
-- Tuzak: cdp eval'inde `window.state` boş çıkar — js `state` const script-scope'ta, window'a attach değil; DOM elementlerinden (`local-peerid`, `.card[data-connect]`) oku
-- Tuzak: PC launcher `RIFLO_WEBUI_HTML=C:\Users\batuhan\riflo-ui.html` ile calisir — exe deploy'u HTML'i GUNCELLEMEZ, ayrica scp gerekir: `scp crates/riflo-winapp/assets/webui/index.html batuhan@192.168.1.146:C:/Users/batuhan/riflo-ui.html` (benzer isimli `riflo-webui.html` eski/kullanilmayan kopya — karistirma). Webui degisikligi PC'de gorunmuyorsa ilk supheli bu. `webui: html N bytes` loguyla dogrula.
-- Tuzak: servis-spawn agent test env'lerini (RIFLO_CDP, WEBVIEW2_USER_DATA_FOLDER, RIFLO_WEBUI_HTML) taşımaz — CDP smoke yalnızca launcher-agent'ta çalışır; ürün davranışı bu, bug değil
+- Tuzak: servis-spawn agent test env'lerini taşımaz — ürün davranışı bu, bug değil
+  (webui donemi notu: RIFLO_CDP/WEBVIEW2 ortam degiskenleri artik yok)
+- GÜNCELLEME (FAZ5): servis komutları artık standalone `crates/riflo-winservice`
+  (`riflo-service.exe`) binary'sinde — winapp'in gömülü servis kodu değil; agent
+  olarak sibling `riflo.exe`'yi (flutter app) başlatır. Yukarıdaki davranış
+  notları winapp agent döneminde kanıtlanmıştı; flutter agent ile servis e2e'si
+  henüz tekrar doğrulanmadı.
 - Kalan dilimler: UAC/kilit ekranı input piping (secure desktop'ta yalnız SYSTEM+UIAccess enjekte eder — agent input'u named pipe ile servise iletmeli), reboot persistence e2e (AUTO_START konfigürasyonu doğrulandı, donanım restart testi yapılmadı), no-console-session bekleme davranışı
 

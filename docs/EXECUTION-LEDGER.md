@@ -35,3 +35,145 @@
 ### Batch 5
 - Webui execution: delete assets/webui, webview deps, IPC/frame ring chains
 - Installer refresh, macOS notarization, production Mac pair dogfooding
+
+## Checkpoint (batch-2 dispatch sonrasi)
+- Batch-1 COMMITTED+PUSHED: c7980dd (protocol ack/trust/observability), 2ac658d (apple fixes), 1634f5c (flutter theme)
+- Batch-2 in flight: e84f0f32 (flutter shell+library+pairing), fa37896f (windows host core), 9f2d2909 (macos host wave2 + riflo_host_shutdown FFI)
+- BLOCKED: PC (batuhan@BATU) ssh timeout — kapali/uykuda. winapp compile verify + session-drop e2e kaniti PC donunce yapilacak. MAC adresi kayitli degil, WoL denenemedi.
+- winapp RISK: host.rs degisiklikleri macOS'ta type-check edilemedi — PC'de ilk cargo build'de match borrow + deref coercion hatasi cikabilir (SA-rust-core uyarisi)
+- TDD kaniti: ack testleri fail-first dogrulandi, 34 transport + 33 crypto + digerleri yesil
+- Kullanici kararlari bekliyor (round font, span capture) ama blokleyici degil
+
+## Checkpoint 2 (wave-2 commit sonrasi)
+- 4918ee3 macos host wave-2 COMMITTED (riflo_host_shutdown, accept isolation, CallbackGate) — push edilmedi henuz
+- HALA CALISIYOR: e84f0f32 (flutter shell+library+pairing), fa37896f (windows host core hardening)
+- Ikisi de disjoint dosyalarda; completion'lar gelince review+commit+push, sonra FAZ3 (flutter session) dispatch
+- PC hala offline — winapp compile + session-drop e2e beklemede
+
+## Checkpoint 3 — PC E2E DEVAM EDIYOR (compaction hazirligi)
+- COMMITS: 61fcb46 windows host core (push edilmedi!), 4918ee3 macos wave2 (push edilmedi!)
+- PC DOGRU ERISIM: ssh -i ~/.ssh/riflo-pc-test batuhan@192.168.1.146 (BATU hostname CALISMIYOR — timeout!)
+- Deploy YAPILDI: xwin build release temiz (host.rs ack degisikleri compile dogrulandi), riflo.exe PC'de calisiyor
+- Harness build TAMAM: apps/apple/RifloMac/.build/debug/RifloE2EHarness
+- CDP tunnel KURULU: ssh -N -L 9222:localhost:9222 -i ~/.ssh/riflo-pc-test batuhan@192.168.1.146 (arka planda)
+- SIRADAKI ADIM: pairing (cdp-pair.js kalibi scripts/windows-e2e/) sonra harness --connect ile session-drop e2e:
+  RIFLO_IDENTITY_FILE=/tmp/riflo-harness-identity.key RIFLO_TRUST_FILE=/tmp/riflo-harness-trust.txt ile.
+  Yeni observability sayesinde close reason artik harness ciktisinda gorunecek — regression yeniden uretilirse SEBEBI okunacak.
+  Dikkat: pairing-armed host untrusted client'i close'lar — once trust/pairing durumu netlestirilmeli.
+- HALA CALISAN AGENT: e84f0f32 (flutter shell+library+pairing) — digerleri tamamlandi+commit'lendi
+
+## Checkpoint 4 — SESSION-DROP KIRILIMI
+- CANLI KANIT: harness connect artik sahte PASS basmiyor — typed hata: "host rejected session: untrusted"
+  (yeni session ack protokolu PC uzerinde dogrulandi, regression'in kok mekanizmasi artik gorunur)
+- PC host harness'i TANIMIYOR: trust store'da kayit yok (reverse asymmetry senaryosu canli)
+- SIRADAKI: re-pair akisi — cdp-pair.js PC tarafini otomatize eder (scripts/windows-e2e/cdp-pair.js),
+  harness pair mod + pin. Pairing sonrasi connect testi: CONNECT PASS + frame akisi + close YOK = FAZ0 KAPANISI
+- Harness komutu: RIFLO_IDENTITY_FILE=/tmp/riflo-harness-identity.key RIFLO_TRUST_FILE=/tmp/riflo-harness-trust.txt
+  RIFLO_CONNECT_PEER=afe70ae7 apps/apple/RifloMac/.build/debug/RifloE2EHarness --connect
+- CDP tunnel aktif (127.0.0.1 explicit — localhost IPv6 tuzagi!)
+
+## Checkpoint 5 — FAZ 0 KAPANDI (session-drop regression COZULDU, canli PC kaniti)
+- CONNECT PASS artik gercek: "host oturum onayi alindi — BATU" sonrasi basiliyor
+- 15 tick sustained: frames 24->442, decoded=frames, drop=0, audio kesintisiz
+- pairing akisi: cdp pair_start -> pin /tmp/riflo-app-pin -> harness pair OK -> trusted connect
+- /tmp/cdp-arm-pair.js pair otomasyonu (repo'ya tasinmali adayi)
+- PC dogru erisim: ssh -i ~/.ssh/riflo-pc-test batuhan@192.168.1.146
+- KALAN BATCH-2 ISI: flutter shell test dogrulamasi + commit (flutter test kosuyor)
+- SONRA: FAZ 3 dispatch — flutter session (video texture + normalized input + multi-monitor + chat)
+Flutter SDK: /Users/batuhanyuksel/flutter-sdk/bin/flutter (PATHte degil — tam yol kullan)
+
+## Checkpoint 6 — BATCH-2 TAMAM, FAZ 3 SIRADA
+- TUM COMMITLER PUSH'LU: c7980dd, 2ac658d, 1634f5c, 4918ee3, 61fcb46, c54a418 (origin/master guncel)
+- TAMAMLANAN FAZLAR: FAZ0 (session-drop CANLI KANITLI KAPANDI), FAZ1 (apple fixes), FAZ2 (flutter theme+shell+pairing), FAZ4a (win host core), FAZ4b (mac host wave2)
+- FLUTTER SHELL NOTLARI: test 17/17 PASS; bilinen eksikler — host media yok (NoopEncoderControl), QR payload sadece id+pin, settings toggle'lar UI-state, integration test placeholder
+- SONRAKI ADIM — FAZ 3 DISPATCH PLANI (3 paralel agent):
+  1. SA-flutter-video: HEVC bitstream -> windows MFT decode -> flutter texture (spike 43fps kanitli, MethodChannel('riflo/video') mevcut session_page.dart'ta). Zero-copy texture hedefi. Dosyalar: apps/flutter/riflo_ui/{lib/src/app/session_page.dart, windows/, macos/ runner, rust video API}
+  2. SA-flutter-input-chat: normalized 0-65535 input (WEBUI'NIN PIXEL BUG'INI TEKRARLAMA — monitor-rect aware), multi-monitor picker (sentinel-free, Tumu windows'ta gizli), chat cift yon (host tarafi core zincir fix dahil), clipboard. Dosyalar: apps/flutter/riflo_ui/lib + rust api
+  3. SA-connect-race: Rust core attempt-token structural fix (crates/riflo-net/session.rs) — digerlerinden disjoint
+- PC e2e dogrulama kalibritmi hazir: deploy.sh + cdp-arm-pair.js + harness --connect
+- KULLANICI KARARI BEKLEYEN (bloklayici degil): rounded font, span capture
+
+## Checkpoint 7 — FAZ 3 CORE TAMAM (push'lu: c5af008 net connect-race, 57a5cd5 flutter session core)
+- Video e2e macOS'ta KANITLI: decoded==wire %100, 56-59fps, lat 1.5-2.4ms, reconf=1/20sn
+- Input normalized dogru, monitor stomp-proof, chat+clipboard+chrome tamam — 127/127 flutter test
+- Connect-race yapisal fix: ClientConnector generation model + cancellation-safe accept — 52/52 riflo-net
+- WINDOWS C++ DECODER HIC DERLENMEDI — kritik risk, PC build dogrulamasi siradaki is
+- PC build yolu: git bundle + scp, flutter C:\flutter-extract\flutter\bin\flutter.bat, e2e entrypoint /tmp path'leri unix-style (PC adaptasyonu gerek)
+- SONRAKI BATCH: (1) PC flutter windows build iterate [SA], (2) FAZ4-d parity: file transfer/reconnect/cursor/WoL [SA]
+- FAZ5 kaldi: webui infazi + installer + notarization + dogfooding
+
+## Checkpoint 8 — FLUTTER SHELL GORSEL DOGRULAMA
+- macOS debug build + canli screenshot: sidebar/brandmark/nav/device cards/filter chipler/remote entry dogru
+- CANLI mDNS kesif kaniti: BATU (PC) "Found nearby" altinda Pair butonuyla gorunuyor — discovery zinciri flutter'da calisiyor
+- Saved devices + offline merge calisiyor
+- pencere capture kalibi: osascript activate + CGWindowList wid + screencapture -l (Quartz pyobjc yok, swift -e kullan)
+
+## Checkpoint 9 — KULLANICI GERI BILDIRIMI (canli uygulama incelemesi)
+- Kullanici flutter app'i macte acik gordu (debug build — ben verification icin acmistim, KAPATMADIM)
+- SIKAYETLER: (1) app icon + in-app icon yanlis/default, (2) arayuz mac ile farkli (fidelity gap), (3) turkce dil secimi yok/calismiyor, (4) genel eksikler
+- AKSIBLAR: icons agent dispatch (6fb2fedf) — macos+windows bundle iconlari + BrandMark fidelity
+- L10N + FIDELITY PASS: parity agent (53bf276b) bitince siraya alinacak — dosya cakismasini onlemek icin sirali
+- session_controller editleri agent'inmis, kullanici elle mudahale etmemis — conflict yok
+- 9336a41 windows link fix commit'li (push edilmedi henuz)
+
+## Checkpoint 10 — GECE OTONOMISI (kullanici yatty, tam yetki)
+- Kullanici emri: sabaha kadar 3 uygulama da hazir — tam performans tam kalite. Soru sorma, onay bekleme.
+- Webui infazi zaten onayli (daha once acikca emretti) — FAZ5'te uygulanacak
+- GECE PLANI:
+  1. parity (53bf276b) + icons (6fb2fedf) completion -> review+commit
+  2. l10n TR/EN + replica fidelity pass [batch]
+  3. flutter windows PC full session e2e (video+input+chat gercek oturum) — pairing CDP ile otomatize
+  4. FAZ5: webui wholesale deletion + installer refresh + macos notarization pipeline (credentialsiz hazirlanabilen kisim)
+  5. iOS/macOS polish bakiyesi (tap threshold, panel idle kalintilari, coklu dosya)
+  6. AGENTS.md guncelleme + final smoke regresyonlari
+- PC flutter build pipeline kanitli: bundle+scp+flutter build windows — 21sn incremental
+
+## Checkpoint 11 — FAZ5 infaz envanteri (hazirlik, henuz infaz YOK)
+- silinecekler: crates/riflo-winapp/src/webui.rs (1173 satir), assets/webui/index.html (2447 satir), wry+tao dependency zinciri
+- ayristirma gerekenler: frameslot.rs/shared.rs/qrwindow.rs/shield.rs hangi parcalari webui'ye ozel — infaz agent'i ayiklayacak
+- ONKOSUL: flutter windows'ta CANLI video session kanitlanmadan infaz yapilmaz (windows kullanilamaz hale gelir)
+- SIRADAKI BAYRAK ISI: flutter macos client -> PC windows host canli session e2e (pairing CDP-arm + integration entrypoint)
+
+## Checkpoint 12 — GECE YARISI DURUM (compaction hazirligi)
+- PUSH'LU: c375005 notarization, cd562b7 l10n+fidelity, 3d7ea17 icons, be92103 parity, e3418a8 docs
+- AMIRAL KANIT: flutter macos client -> PC windows host CANLI session — 1080p wire==decoded %100, lat 2ms, trust kalici
+- ACIK ISLER:
+  1. SA 407903c0: FRB stream cancel deadlock root fix (KRITIK — await sub.cancel() remote host'ta takiliyor; reconnect'i de vurabilir). Dognulama: e2e entrypoint await restore ile PC'de akici olmali
+  2. SA 16f1e857: ios polish (cok uzun surdu — completion'da review+commit)
+  3. FPS-30 SORUNU (atanmamis!): INITIAL_FPS=60 ama runtime'da "fps 30 encoder yeniden kuruldu" — bir sey host'u 30'a cekiyor (ABR feedback? quality default mapping? harness/flutter setQuality gondermiyor). kullanici tam performans istiyor — cozulmeli. baslangic ipucu: host.rs quality handler + ABR control yazanlar
+  4. flutter e2e'de texture hang cozuldu ama pair "rejected" durumunda bile connect calisti (trust kalici — DOGRU davranis)
+  5. PC'de riflo.exe bir kez olmussu bulundu — crash kaydi yok; supheli: kullanici pencereyi kapatti (webui-close-kills-host bilinen bug — webui infazinda moot)
+- SONRAKI BATCH ADAYLARI: fps-30 fix, FAZ5 webui infazi (flutter PC session e2e tamamlaninca), windows installer refresh, PC'de flutter RELEASE build + gercek kullanici dogfooding hazirligi
+
+## Checkpoint 13 — gece yarim sonrasi
+- PUSH'LU: 4ae09c7 frb cancel deadlock root fix, 03910be fps pacing+poisoning, d09531a windows mft decoder+conversion, ios polish 2e50794, app names
+- KANITLAR: windows native decode 56.8fps PASS (pc), mac client<-pc host 1080p %100, pacing fix 46-53fps vs 25-38 kontrollu olcum
+- ACIK: SA e54afbe8 pc pure-harness final, SA 87bf3e62 flutter windows HOST media (son buyuk parity gap — NoopEncoderControl mod.rs:1278)
+- SONRA: host media bitince -> windows flutter host e2e -> FAZ5 webui infazi -> installer -> dogfooding
+## TEK KULLANICI-AKSIYONU (sabah icin): xcrun notarytool store-credentials riflo-notary --team-id 7YVWLQPCG4 — apple id app-specific password interaktif gerektirir, pipeline hazir (scripts/macos-release.sh)
+
+## Checkpoint 14 — AMIRAL KANIT TAMAM (gece)
+- PURE harness PASS windows'ta: await sub.cancel() dahil hic mudahalesiz texture+connect+video, sustained 57.8-59.9fps, wire=966 decoded=834, lat ~2ms. head 1c5cc65 her iki tarafta
+- cancel deadlock root fix (4ae09c7) windows'ta da dogrulandi
+- flutter windows CLIENT artik kanitli calisan urun — client parity tamam
+- NOT: pc'de kullanicinin riflo.exe'si kapali gorunuyor (count=0) — host-media testleri icin gerekmez (flutter app host olacak)
+
+## Checkpoint 15 — FAZ5 blueprint hazir, parity kapanisi yuruyor
+- PUSH'LU: 2b14ea9 flutter windows HOST media (canli pc kanitli: 1081/1081 frame, audio, input pixel-accurate, mic, dosya byte-exact)
+- FAZ5 BLUEPRINT (SA 47592ef5): winapp wholesale retirement; infaz sirasi, shield port tasarimi (dedicated thread, riflo-host-win'e), close-to-background+tray mimarisi, binary rename riflo.exe onerisi, KRITIK migration: flutter %APPDATA%\RifloFlutter vs legacy %APPDATA%\Riflo — migration yoksa tum pairing'ler kaybolur
+- AKTIF: SA aeb261cb client-audio+host-chat, SA f1417d55 pc gercek-exe host e2e, SA 57e0ef3b winservice crate
+- SERILEME: aeb261cb bitmeden rust/runner baska ise verilmez (ownership)
+- KALAN PARITY LISTESI: lan_only+approval+settings persistence, shield port, tray/close-to-bg/autostart/single-instance, binary rename, identity migration, installer refresh, webui infazi
+
+## Checkpoint 16 — FLUTTER WINDOWS HOST GERCEK-EXE E2E KANITLI
+- ui sharing toggle (vm-service semantics ile otomasyon!) -> pairing -> harness connect: frames=939 decoded=939 dropped=0, audio 40sn, input cursor tam merkeze (960,540), pano byte-exact, monitor list, mic playback. winservice crate push'lu (9f64498)
+- flutter windows artik host+client kanitli urun — FAZ5 teknik onkosullari buyuk olcude saglandi
+- VM-SERVICE SEMANTICS = flutter ui otomasyon kanali (cdp yerine) — ext.flutter.accessibility.getSemanticsTree + koordinat click
+- kalan: aeb261cb (client audio+chat), parity batch (lan_only/approval/persist/shield/tray/rename/migration), installer, infaz
+
+## Checkpoint 17 — son parity batch yuruyor
+- PUSH'LU: 20f462f client audio playback + host chat (mac'te canli kanitli, 171/171 test)
+- AKTIF: SA e9e88134 (settings+approval+shield+migration — rust/lib/host-win), SA 2ef924a8 (tray/close-to-bg/rename riflo.exe/installer — windows runner+scripts)
+- deadconst stray binary temizlendi
+- sonraki: iki agent bitince integration + son pc smoke -> FAZ5 infaz commit'i -> dogfooding build
+## checkpoint 17.5: parity batch-1 push lu 5e90fae (settings+approval+shield+migration+keep-awake). kalan: runner agent (tray/rename/installer) -> sonra FAZ5 infaz

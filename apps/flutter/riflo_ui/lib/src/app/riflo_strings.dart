@@ -138,6 +138,8 @@ abstract final class S {
   static String get keepAwakeDetail => RifloL10n.t('keepAwakeDetail');
   static String get deviceIdentity => RifloL10n.t('deviceIdentity');
   static String get identityWhenEnabled => RifloL10n.t('identityWhenEnabled');
+  static String get trayOneDeviceControlling =>
+      RifloL10n.t('trayOneDeviceControlling');
 
   static String get settings => RifloL10n.t('settings');
   static String get language => RifloL10n.t('language');

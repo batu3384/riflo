@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 /// ABR bunları telemetriyle aşağı çekebilir; her yeni oturum bu baseline'dan başlar.
-/// Değerler crates/riflo-winapp/src/host.rs ile bilinçli olarak aynıdır.
+/// Değerler legacy winapp'in PC'de kanıtlanmış production baseline'ıdır.
 #[cfg(any(test, target_os = "windows"))]
 pub(super) const INITIAL_BITRATE: u32 = 8_000_000;
 #[cfg(any(test, target_os = "windows"))]
