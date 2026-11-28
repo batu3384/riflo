@@ -42,6 +42,10 @@ enum Cmd {
     ChatSend(String),
     QualitySet(String),
     MonitorSet(u8),
+    WindowDrag,
+    WindowMinimize,
+    WindowMaximize,
+    WindowClose,
     OpenConnectSheet,
     Input(riflo_protocol::InputMessage),
     JsLog { level: String, text: String },
@@ -71,6 +75,10 @@ fn parse_cmd(body: &str) -> Option<Cmd> {
             text: v.get("text").and_then(|x| x.as_str()).unwrap_or("").to_string(),
         }),
         "chat_send" => Some(Cmd::ChatSend(v.get("text")?.as_str()?.to_string())),
+        "window_drag" => Some(Cmd::WindowDrag),
+        "window_minimize" => Some(Cmd::WindowMinimize),
+        "window_maximize" => Some(Cmd::WindowMaximize),
+        "window_close" => Some(Cmd::WindowClose),
         "quality_set" => Some(Cmd::QualitySet(v.get("profile")?.as_str()?.to_string())),
         "monitor_set" => Some(Cmd::MonitorSet(v.get("index")?.as_u64()? as u8)),
         other if other.starts_with("session_") => Some(Cmd::SessionAction(other.to_string())),
@@ -225,6 +233,7 @@ pub fn run() -> ! {
     let event_loop = EventLoopBuilder::new().build();
     let window = WindowBuilder::new()
         .with_title("Riflo")
+        .with_decorations(false)
         .with_inner_size(tao::dpi::LogicalSize::new(1140.0, 780.0))
         .with_min_inner_size(tao::dpi::LogicalSize::new(900.0, 600.0))
         .build(&event_loop)
@@ -396,6 +405,12 @@ pub fn run() -> ! {
                         }
                     }
                 }
+                Cmd::WindowDrag => {
+                    let _ = window.drag_window();
+                }
+                Cmd::WindowMinimize => window.set_minimized(true),
+                Cmd::WindowMaximize => window.set_maximized(!window.is_maximized()),
+                Cmd::WindowClose => *control_flow = ControlFlow::Exit,
                 Cmd::SessionAction(action) => {
                     uilog(&format!("webui: {action}"));
                 }

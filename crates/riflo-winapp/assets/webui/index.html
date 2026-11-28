@@ -54,7 +54,7 @@ body {
   -webkit-backdrop-filter: blur(40px) saturate(1.4);
   border-right: 1px solid rgba(255,255,255,0.06);
   display: flex; flex-direction: column;
-  padding: 22px 14px;
+  padding: 38px 14px 22px;
   position: relative;
 }
 .sidebar::before {
@@ -478,6 +478,25 @@ h1.title {
 }
 .chat-badge.show { display: flex; }
 
+/* ---- frameless traffic lights + drag region ---- */
+.traffic {
+  position: fixed; top: 13px; left: 14px; z-index: 100; display: flex; gap: 8px;
+}
+.traffic .tl {
+  width: 12px; height: 12px; border-radius: 50%; border: none; cursor: pointer; padding: 0;
+  display: flex; align-items: center; justify-content: center;
+}
+.tl.close { background: #ff5f57; }
+.tl.min { background: #febc2e; }
+.tl.max { background: #28c840; }
+.traffic .tl svg { width: 8px; height: 8px; opacity: 0; transition: opacity 0.12s; }
+.traffic:hover .tl svg { opacity: 0.75; }
+.drag-region {
+  position: fixed; top: 0; left: 0; right: 0; height: 34px; z-index: 90;
+  -webkit-user-select: none; user-select: none;
+}
+body { border-radius: 10px; overflow: hidden; }
+
 /* ---- session view (tam ekran video) ---- */
 .session {
   position: fixed; inset: 0; z-index: 30; display: none;
@@ -530,6 +549,13 @@ h1.title {
 </style>
 </head>
 <body>
+<div class="drag-region" id="drag-region"></div>
+<div class="traffic">
+  <button class="tl close" id="tl-close" title="Kapat"><svg viewBox="0 0 8 8"><path d="M1 1l6 6M7 1L1 7" stroke="#4d0000" stroke-width="1.2"/></svg></button>
+  <button class="tl min" id="tl-min" title="Küçült"><svg viewBox="0 0 8 8"><path d="M1 4h6" stroke="#5a4100" stroke-width="1.2"/></svg></button>
+  <button class="tl max" id="tl-max" title="Büyüt"><svg viewBox="0 0 8 8"><path d="M1.5 1.5l5 5M6.5 1.5l-5 5" stroke="#004d00" stroke-width="0" fill="none"/><path d="M2 1.5h4v5H2z" stroke="#004d00" stroke-width="1" fill="none"/></svg></button>
+</div>
+
 <div class="ambient"></div>
 <div class="app">
   <nav class="sidebar">
@@ -1450,6 +1476,16 @@ document.getElementById('chat-input').addEventListener('keydown', e => {
   if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); sendChat(); }
   e.stopPropagation();
 });
+
+// frameless pencere kontrolleri
+document.getElementById('drag-region').addEventListener('mousedown', e => {
+  if (e.button === 0) sendCmd({ cmd: 'window_drag' });
+});
+document.getElementById('tl-close').addEventListener('click', e => { e.stopPropagation(); sendCmd({ cmd: 'window_close' }); });
+document.getElementById('tl-min').addEventListener('click', e => { e.stopPropagation(); sendCmd({ cmd: 'window_minimize' }); });
+document.getElementById('tl-max').addEventListener('click', e => { e.stopPropagation(); sendCmd({ cmd: 'window_maximize' }); });
+// baslik alaninda cift tikla maximize
+document.getElementById('drag-region').addEventListener('dblclick', () => sendCmd({ cmd: 'window_maximize' }));
 
 // production init — render bos state ile, rust push'i ezar
 render();
