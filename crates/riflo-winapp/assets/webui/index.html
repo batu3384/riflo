@@ -31,11 +31,12 @@ body {
 /* ---- ambient mesh background: macOS Theme.swift MeshGradient ---- */
 .ambient {
   position: fixed; inset: 0; z-index: 0;
+  /* macos mesh parity: koseler near-black, lacivert noktalar + sag-ust teal glow */
   background:
-    radial-gradient(ellipse 85% 65% at 18% 0%, rgba(23,51,92,0.55), transparent 62%),
-    radial-gradient(ellipse 75% 60% at 85% 25%, rgba(13,31,51,0.5), transparent 65%),
-    radial-gradient(ellipse 70% 80% at 72% 92%, rgba(15,41,71,0.55), transparent 62%),
-    radial-gradient(ellipse 55% 50% at 15% 88%, rgba(18,38,64,0.4), transparent 60%),
+    radial-gradient(ellipse 85% 65% at 18% 0%, rgba(16,38,66,0.5), transparent 62%),
+    radial-gradient(ellipse 70% 55% at 88% 22%, rgba(8,42,56,0.55), transparent 65%),
+    radial-gradient(ellipse 70% 80% at 72% 92%, rgba(13,28,48,0.5), transparent 62%),
+    radial-gradient(ellipse 55% 50% at 15% 88%, rgba(14,30,50,0.4), transparent 60%),
     var(--bg);
   animation: drift 26s ease-in-out infinite alternate;
 }
