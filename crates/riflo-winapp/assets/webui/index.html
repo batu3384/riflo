@@ -1182,6 +1182,10 @@ const L10N = {
     'Keskin': 'Sharp',
     'Dengeli': 'Balanced',
   en: {
+    "Uygulama değiştir (⌘⇥)": "Switch app (⌘⇥)", "Masaüstünü göster": "Show desktop",
+    "Ekran görüntüsü (⌘⇧4)": "Screenshot (⌘⇧4)", "Uygulamadan çıkmaya zorla": "Force quit app",
+    "Ekranı kilitle": "Lock screen", "Görev Yöneticisi": "Task Manager",
+    "Pencere değiştir (Alt+Tab)": "Switch window (Alt+Tab)", "Başlat menüsü": "Start menu",
     "Cihazlar": "Devices", "Bu PC": "This PC", "Ayarlar": "Settings", "Cihazlarınız": "Your devices",
     "Bu PC paylaşımda": "This PC is shared", "Başka ağdaki cihaza bağlan": "Connect to a device on another network",
     "Evden uzaktayken veya hücresel veride — QR ya da kimlikle, uçtan uca şifreli": "Away from home or on cellular — end-to-end encrypted, with QR or identity",
@@ -1532,7 +1536,10 @@ const InputFwd = {
         usage = 0x80000000 | e.key.codePointAt(0);
       } else if (HID[e.key] !== undefined) {
         usage = HID[e.key];
-      }
+      } else if (e.key === 'Control') usage = e.location === 2 ? 0xe4 : 0xe0;
+      else if (e.key === 'Shift') usage = e.location === 2 ? 0xe5 : 0xe1;
+      else if (e.key === 'Alt') usage = e.location === 2 ? 0xe6 : 0xe2;
+      else if (e.key === 'Meta') usage = e.location === 2 ? 0xe7 : 0xe3;
       if (usage !== null) {
         this.send({ kind: 'key', usage: usage >>> 0, down: down ? 1 : 0 });
       }
@@ -1549,6 +1556,7 @@ InputFwd.attach();
 // ---- session view ----
 function openSession(peer, name) {
   window._sessionOpenedAt = Date.now();
+  window._sessionPeer = peer;
   document.getElementById('session-view').classList.add('open');
   const tb = document.querySelector('.session-toolbar');
   tb.classList.add('visible');
@@ -1677,8 +1685,55 @@ document.getElementById('tb-chat').addEventListener('click', () => {
     document.getElementById('chat-input').focus();
   }
 });
+// sistem kisayollari — macos KeyText.swift ile birebir ayni usage id'ler
+const SHORTCUTS = {
+  mac: [
+    { id: 'mission', title: 'Mission Control', mods: [0xe0], key: 0x52 },
+    { id: 'spotlight', title: 'Spotlight', mods: [0xe3], key: 0x2c },
+    { id: 'switcher', title: 'Uygulama değiştir (⌘⇥)', mods: [0xe3], key: 0x2b },
+    { id: 'desktop', title: 'Masaüstünü göster', mods: [], key: 0x44 },
+    { id: 'shot', title: 'Ekran görüntüsü (⌘⇧4)', mods: [0xe3, 0xe1], key: 0x21 },
+    { id: 'forcequit', title: 'Uygulamadan çıkmaya zorla', mods: [0xe3, 0xe2], key: 0x29 },
+    { id: 'lock', title: 'Ekranı kilitle', mods: [0xe0, 0xe3], key: 0x14 },
+  ],
+  windows: [
+    { id: 'cad', title: 'Ctrl + Alt + Del', mods: [0xe0, 0xe2], key: 0x4c },
+    { id: 'taskmgr', title: 'Görev Yöneticisi', mods: [0xe0, 0xe1], key: 0x29 },
+    { id: 'alttab', title: 'Pencere değiştir (Alt+Tab)', mods: [0xe2], key: 0x2b },
+    { id: 'desktop', title: 'Masaüstünü göster', mods: [0xe3], key: 0x07 },
+    { id: 'start', title: 'Başlat menüsü', mods: [0xe0], key: 0x29 },
+    { id: 'lock', title: 'Ekranı kilitle', mods: [0xe3], key: 0x0f },
+  ],
+};
+function sendShortcut(sc) {
+  // macos ile ayni sira: modifier'lar down -> key down+up -> modifier'lar reversed up
+  for (const m of sc.mods) InputFwd.send({ kind: 'key', usage: m, down: 1 });
+  InputFwd.send({ kind: 'key', usage: sc.key, down: 1 });
+  InputFwd.send({ kind: 'key', usage: sc.key, down: 0 });
+  for (const m of [...sc.mods].reverse()) InputFwd.send({ kind: 'key', usage: m, down: 0 });
+}
+function fillShortcuts() {
+  const pop = document.getElementById('pop-settings');
+  pop.querySelectorAll('[data-sc]').forEach(el => el.remove());
+  const dev = state.devices.find(d => d.peer_id === window._sessionPeer);
+  const plat = dev && dev.platform === 'windows' ? 'windows' : 'mac';
+  const ref = document.getElementById('pop-typetext');
+  for (const sc of SHORTCUTS[plat]) {
+    const b = document.createElement('button');
+    b.className = 'tb-pop-item';
+    b.dataset.sc = sc.id;
+    b.innerHTML = '<span class="tick"></span><span></span>';
+    b.lastElementChild.textContent = T(sc.title);
+    b.addEventListener('click', () => {
+      sendShortcut(sc);
+      pop.classList.remove('open');
+    });
+    pop.insertBefore(b, ref);
+  }
+}
 document.getElementById('tb-settings').addEventListener('click', e => {
   e.stopPropagation();
+  fillShortcuts();
   const pop = document.getElementById('pop-settings');
   const was = pop.classList.contains('open');
   closePops();
