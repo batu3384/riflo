@@ -293,6 +293,19 @@ DEFERRED (architectural work, do not write blind — PC testing comes first):
   isClosed reaping. If in doubt restart the harness — the decode chain can be validated on loopback via the
   connect-mode DecodeValidator output (frames/decoded/paramSets).
 
+Datagram-path latent risks (read-only audit, 2026-11-28 — not active bugs, hardening backlog):
+- `sendVideoOk` only proves admission into noq's queue: send uses drop=true semantics, queued datagrams
+  can be silently discarded under backpressure — client-side frame arrival is the only honest signal.
+- iroh force-enables multipath (8 paths) + NAT traversal in ALL modes incl. LanOnly; datagram frames are
+  never retransmitted, so a blackhole candidate path (relay hairpin etc.) eats datagrams while streams
+  (retransmitted) stay healthy — exactly the "streams work, datagrams vanish" shape. All riflo-net tests
+  run LanOnly; harness/apps run Internet/N0 — Internet-mode high-volume datagram flow is untested at rust level.
+- FFI video channel cap 256 with try_send: at 60fps bursts (~600-1800 frag/sec) consumer lag drops fragments;
+  one dropped fragment kills its whole frame (150ms expiry → keyframe request). Watch video_dropped in telemetry.
+- No runtime validation of fragment size vs connection.max_datagram_size() — static margin is only ~26-38 bytes
+  at min MTU 1200; add session-start validation if sizing ever changes.
+- `receiver.process_datagram` errors are silently swallowed in the client pipeline (session.rs) — log first N.
+
 - Rust: `cargo test` (workspace), `cargo test -p riflo-ffi` (FFI suite ~10s)
 - macOS build: `cd apps/apple/RifloMac && RIFLO_RUST_PROFILE=debug swift build`
 - Swift unit tests: `cd apps/apple/RifloKit && swift test`, `cd apps/apple/RifloMedia && swift test`
