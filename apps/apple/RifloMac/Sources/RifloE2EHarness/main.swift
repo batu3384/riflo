@@ -22,8 +22,11 @@ nonisolated(unsafe) var gLastMouseY: UInt16 = 0
 // oturumu (loopback) → wire parse → donanım decode. ScreenCaptureKit hariç
 // (TCC engeli) tüm ürün yolunu doğrular.
 
-let width = 640
-let height = 480
+// 1280x720: client input'u video decode uzayinda gonderir — encode boyutuyla
+// ayni olmali yoksa bar-pattern fraction'i bozulur (640x480'de input 1280
+// uzayinda gelip mx>width'te tum ekran parlak encode ediliyordu)
+let width = 1280
+let height = 720
 let targetFrames = 60
 
 final class HarnessState: @unchecked Sendable {
@@ -91,25 +94,28 @@ func makeMovingNV12Frame(width: Int, height: Int, frameIndex: Int) -> CVPixelBuf
             memcpy(uvBase.advanced(by: row * uvStride), base, width)
         }
     }
-    // latency olcum encode: ilk satirin ilk 128 pikselinde mouse x(16bit)+y(16bit).
-    // her bit 4 piksel blok — beyaz(235) bit=1, siyah(16) bit=0. client getImageData
-    // ile okuyup input roundtrip latency'sini clock-independent olcer.
+    // input roundtrip latency encode — scaling-invariant: mouse x'in solundaki
+    // sutunlar parlak(235), sagindakiler koyu(25), tam boy. client orta satirda
+    // gecis noktasini fraction olarak okur — upscale/downscale orani bozmaz.
+    // clock-independent: input gonderme ve readback ayni pc clock'unda olculur.
     gInstrLock.lock()
-    let mx = gLastMouseX, my = gLastMouseY
+    let mx = Int(gLastMouseX)
     gInstrLock.unlock()
-    if mx > 0 || my > 0 {
-        // hevc compression + bt709 donusumu ince pattern'i bozuyor — 4px blok
-        // denemesi okunamadi. 16px blok + 4 satir redundant encode: robust.
-        let bits: UInt32 = (UInt32(mx) << 16) | UInt32(my)
-        for bit in 0..<32 {
-            let set = (bits >> UInt32(31 - bit)) & 1 == 1
-            let val: UInt8 = set ? 235 : 16
-            for rowIdx in 0..<4 {
-                let row = yBase.advanced(by: rowIdx * yStride).assumingMemoryBound(to: UInt8.self)
-                for px in 0..<16 {
-                    row[bit * 16 + px] = val
-                }
+    if mx > 0 {
+        let brightRows = [UInt8](repeating: 235, count: min(mx, width))
+        brightRows.withUnsafeBytes { rb in
+            guard let base = rb.baseAddress else { return }
+            for row in 0..<height {
+                let line = yBase.advanced(by: row * yStride)
+                memset(line, 25, width)
+                if mx > 0 { memcpy(line, base, min(mx, width)) }
             }
+        }
+        // freshness: kucuk hareketli kare — encoder her frame'de degisim gorsun
+        let sqPos = frameIndex % max(width - 20, 1)
+        for row in (height - 30)..<min(height - 10, height) {
+            let line = yBase.advanced(by: row * yStride).assumingMemoryBound(to: UInt8.self)
+            for px in sqPos..<min(sqPos + 20, width) { line[px] = UInt8((frameIndex * 7) & 0xff) }
         }
     }
     // eski loop kalintisi — asagidaki blok artik noop; closure govdesi dengelensin
