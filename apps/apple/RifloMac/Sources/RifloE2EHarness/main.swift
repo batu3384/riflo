@@ -491,6 +491,7 @@ func streamSyntheticVideo(session: RifloSession) {
     var statsLast = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
     var genNsTotal: UInt64 = 0
     var encNsTotal: UInt64 = 0
+    var loopStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
     while gSendVideoErrStreak < 30 {
         let t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
         guard let frame = makeMovingNV12Frame(width: width, height: height, frameIndex: index) else { return }
@@ -520,7 +521,21 @@ func streamSyntheticVideo(session: RifloSession) {
             fflush(stdout)
             statsLast = t2
         }
-        usleep(16_000)
+        // deadline-based pacing: usleep macOS timer coalescing ile 4-5ms fazla
+        // uyuyor (38fps tavani buradan geliyordu) — mach_wait_until nanosaniye
+        // hassasiyetli mutlak deadline sleep: kaba kisim usleep, son 3ms busy-wait
+        let frameBudgetNs: UInt64 = 16_666_000 // 60fps
+        let now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        let elapsed = now > loopStart ? now - loopStart : 0
+        if elapsed < frameBudgetNs {
+            let remaining = frameBudgetNs - elapsed
+            if remaining > 4_000_000 {
+                usleep(useconds_t((remaining - 3_000_000) / 1000))
+            }
+            let deadline = loopStart + frameBudgetNs
+            while clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < deadline {}
+        }
+        loopStart = clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
     }
 }
 
