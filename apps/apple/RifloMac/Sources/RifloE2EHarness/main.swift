@@ -579,6 +579,14 @@ func advertiseOnlyMain() {
                         }
                     }
                 }
+                session.setMonitorSelectHandler { monitorId in
+                    let line = "monitorselect:\(monitorId)\n"
+                    if let handle = FileHandle(forWritingAtPath: "/tmp/riflo-host-input.log") {
+                        handle.seekToEndOfFile()
+                        handle.write(Data(line.utf8))
+                        try? handle.close()
+                    }
+                }
                 session.setChatHandler { text in
                     let line = "chat:\(text)\n"
                     if let handle = FileHandle(forWritingAtPath: "/tmp/riflo-host-input.log") {
@@ -587,6 +595,19 @@ func advertiseOnlyMain() {
                         try? handle.close()
                     }
                     try? session.sendChat("echo: \(text)")
+                }
+                // windows client monitor-secim UI e2e altyapisi: 2 simule monitor gonderilir —
+                // pc tek monitorlü oldugundan gercek multi-monitor testi ancak boyle yapilir.
+                // retry: client handler baglama race'ine karsi (winapp host ile ayni neden)
+                Thread.detachNewThread {
+                    let simMonitors: [RifloMonitorInfo] = [
+                        RifloMonitorInfo(monitor_id: 0, width: 1920, height: 1080, refresh_mhz: 60000, scale_x100: 100, position_x: 0, position_y: 0, primary: 1),
+                        RifloMonitorInfo(monitor_id: 1, width: 2560, height: 1440, refresh_mhz: 144000, scale_x100: 100, position_x: 1920, position_y: 0, primary: 0),
+                    ]
+                    for attempt in 0..<3 {
+                        Thread.sleep(forTimeInterval: 0.4 + Double(attempt) * 0.8)
+                        try? session.sendMonitors(simMonitors)
+                    }
                 }
                 // PIN single-use: oturum kurulduysa pairing tüketildi demektir — yeniden
                 // arm edip dosyayı tazele, yoksa ardışık test koşuları ölü PIN ile fail eder
