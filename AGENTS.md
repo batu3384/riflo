@@ -892,6 +892,8 @@ C:\flutter-sdk\bin\flutter.bat + repo clone + flutter build windows.
 - Kanıtlı davranışlar: agent zaten console session'da çalışıyorsa servis spawn ETMİYOR (Toolhelp32 process enum — mutex `Local\` session-local olduğundan servis göremez); agent ölünce console oturumuna yeniden spawn (`WTSGetActiveConsoleSessionId`+`CreateProcessAsUserW`, `winsta0\default`, Session 1'de webview2 canlı doğrulandı)
 - Servis log'u `C:\Windows\Temp\riflo-service.log` — Türkçe karakterler SSH cat'te mojibake görünür, yanıltıcı olmasın
 - Tuzak: `taskkill /F /IM riflo.exe` hem agent'ı HEM servisi öldürür (aynı exe adı) — watchdog testi `taskkill /PID` ile yapılmalı; servis böyle ölürse SCM exit 1067 gösterir, bug değil
+- Tuzak: trust store'daki İLK kayıt PC değil iPhone Duo olabilir — harness `/tmp/riflo-harness-trust.store` kayıtları `<hex-peerid>\t<isim>\t<ts>\t<ts>` formatında; PC peer id'sini isimle (`BATU`) eşleştirmeden `RIFLO_CONNECT_PEER` filtresi yazma, yanlış prefix "host keşfedilemedi" yanılsaması yaratır (bir tur kaybedildi). PC peer id: trust store'da `BATU` satırı.
+- Tuzak: cdp eval'inde `window.state` boş çıkar — js `state` const script-scope'ta, window'a attach değil; DOM elementlerinden (`local-peerid`, `.card[data-connect]`) oku
 - Tuzak: servis-spawn agent test env'lerini (RIFLO_CDP, WEBVIEW2_USER_DATA_FOLDER, RIFLO_WEBUI_HTML) taşımaz — CDP smoke yalnızca launcher-agent'ta çalışır; ürün davranışı bu, bug değil
 - Kalan dilimler: UAC/kilit ekranı input piping (secure desktop'ta yalnız SYSTEM+UIAccess enjekte eder — agent input'u named pipe ile servise iletmeli), reboot persistence e2e (AUTO_START konfigürasyonu doğrulandı, donanım restart testi yapılmadı), no-console-session bekleme davranışı
 

@@ -401,11 +401,16 @@ fn spawn_session(connection: riflo_net::RifloConnection, state: Arc<HostState>) 
         {
             let session_for_monitors = Arc::clone(&session);
             tokio::spawn(async move {
+                // client'in monitor-list handler'ini baglamasina zaman tani — yoksa
+                // mesaj handler yokken duser ve liste hic gelmez (connect sonrasi race)
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 let monitors = riflo_host_win::enumerate_outputs();
+                crate::shared::uilog(&format!("host: monitor listesi {} kayit", monitors.len()));
                 if !monitors.is_empty() {
-                    let _ = session_for_monitors
+                    let sent = session_for_monitors
                         .send_control(riflo_protocol::ControlMessage::MonitorList { monitors })
                         .await;
+                    crate::shared::uilog(&format!("host: monitor listesi gonderim={}", sent.is_ok()));
                 }
             });
         }
