@@ -218,3 +218,9 @@ Flutter SDK: /Users/batuhanyuksel/flutter-sdk/bin/flutter (PATHte degil — tam 
 - snap-layout flyout descoped (transparent child window teknik notu win32_window.cpp:520-525'te)
 - bilinen minik polish: restore sonrasi close hover state takili kalabiliyor (visual-only)
 - AKTIF: SA dcec7990 son master pc deploy + gorsel dogrulama — sonrasinda dogfooding hazir
+
+## Checkpoint 24 — wave2 ux overhaul push'lu (ce39fd2)
+- status modeli + parity spec implemente: macos native (dc9ae63), apple l10n fix (26b2f46), flutter shell (ce39fd2)
+- flutter tarafi ilk kez windows compile dogrulamasi bekliyor: tray_icon.cpp/resource.h/cfg(windows) rust mic+terminate-all
+- ios sifir-degisiklik (shared riflokit mirasi) — dogru sonuc, TR+EN screenshot kanitli
+- sonraki: pc compile+visual verify (SA a05c44a8), macos release rebuild, dogfooding
