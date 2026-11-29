@@ -77,7 +77,7 @@ public final class DeviceDirectory {
                 let peerId = (try? handle.peerId) ?? ""
                 await self?.didLoad(handle: handle, peerId: peerId)
             } catch {
-                let message = (error as? RifloError)?.userFacingMessage ?? error.localizedDescription
+                let message = (error as? RifloError)?.localizedMessage ?? error.localizedDescription
                 await self?.didFail(message)
             }
         }
@@ -252,7 +252,7 @@ public final class DeviceDirectory {
         if text.contains("timeout") || text.contains("unreachable") || text.contains("connect") {
             return L10n.s("Cihaza ulaşılamadı. Aynı ağda ve Riflo'nun açık olduğundan emin olun.")
         }
-        return (error as? RifloError)?.userFacingMessage ?? L10n.s("Eşleştirme başarısız oldu.")
+        return (error as? RifloError)?.localizedMessage ?? L10n.s("Eşleştirme başarısız oldu.")
     }
 
     public func forget(_ device: Device) {

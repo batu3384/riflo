@@ -1,3 +1,4 @@
+import RifloCore
 import SwiftUI
 
 /// In-app localization: Turkish source strings are the keys; the English
@@ -172,6 +173,25 @@ public enum L10n {
         "%d yüzde": "%d percent",
         "Windows kısayolları": "Windows shortcuts",
         "Mac kısayolları": "Mac shortcuts",
+        // -- RifloError köprüsü (RifloCore L10n'e bağımlı olamaz; eşleme burada)
+        "Geçersiz bağlantı bilgisi — cihaz kimliğini kontrol edin": "Invalid connection details — check the device identity",
+        "Cihaz kimliği geçersiz veya ağda çözümlenemedi": "The device identity is invalid or could not be resolved on the network",
+        "Cihaza ulaşılamadı — çevrimdışı olabilir veya ağ bağlantınızı kontrol edin": "The device could not be reached — it may be offline or your network connection may be the problem",
+        "Bağlantı karşı tarafça kapatıldı": "The connection was closed by the remote side",
+        "Karşı cihaz bu cihazı tanımıyor — yeniden eşleştirme gerekli. Eşleştirme kaydı temizlendi; cihaza dokunup yeni kod ile tekrar eşleştirin.": "The remote device does not recognize this device — re-pairing is required. The pairing record was cleared; tap the device and pair again with a new code.",
+        "Beklenmeyen hata (kod %d)": "Unexpected error (code %d)",
+        // -- aktarım satırları
+        "%@ — bağlantı koptu": "%@ — connection lost",
+        "%@ aktarımı iptal edildi": "Transfer of %@ was cancelled",
+        "%@ alınamadı": "Could not receive %@",
+        "Dosya": "File",
+        "+%d aktarım": "+%d more",
+        "indiriliyor": "downloading",
+        "Ev": "Home",
+        // -- macOS host izin hataları
+        "Uzak kontrol olayı sisteme uygulanamadı.": "The remote control event could not be applied by the system.",
+        "Uzak kontrol çalışmıyor. Sistem Ayarları › Gizlilik › Erişilebilirlik iznini verin.": "Remote control is not working. Grant the Accessibility permission in System Settings › Privacy & Security.",
+        "Uzak kontrol çalışmıyor. macOS olay gönderme iznini verin.": "Remote control is not working. Grant macOS event-posting permission.",
         "Metin gönder…": "Send text…",
         "Kısayollar": "Shortcuts",
         "Metin gönder": "Send text",
@@ -317,6 +337,30 @@ public enum L10n {
         "Mac": "Mac",
         "Windows": "Windows",
     ]
+}
+
+extension RifloError {
+    /// `userFacingMessage`'in yerelleştirilmiş karşılığı — Türkçe kaynak
+    /// dizgeler L10n tablosundan çözülür; RifloCore L10n'e bağımlı olamadığı
+    /// için eşleme burada yapılır. `operationFailed` metni aynen geçer.
+    public var localizedMessage: String {
+        switch self {
+        case .invalidArgument:
+            return L10n.s("Geçersiz bağlantı bilgisi — cihaz kimliğini kontrol edin")
+        case .internalError:
+            return L10n.s("Cihaz kimliği geçersiz veya ağda çözümlenemedi")
+        case .networkError:
+            return L10n.s("Cihaza ulaşılamadı — çevrimdışı olabilir veya ağ bağlantınızı kontrol edin")
+        case .closed:
+            return L10n.s("Bağlantı karşı tarafça kapatıldı")
+        case .untrustedByHost:
+            return L10n.s("Karşı cihaz bu cihazı tanımıyor — yeniden eşleştirme gerekli. Eşleştirme kaydı temizlendi; cihaza dokunup yeni kod ile tekrar eşleştirin.")
+        case .unknown(let code):
+            return L10n.f("Beklenmeyen hata (kod %d)", code)
+        case .operationFailed(let message):
+            return L10n.s(message)
+        }
+    }
 }
 
 /// Self-reactive localized text: re-renders when the language changes.

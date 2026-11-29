@@ -328,7 +328,7 @@ public final class RemoteSession: Identifiable {
                     await self?.failUntrusted()
                     return
                 }
-                let message = (error as? RifloError)?.userFacingMessage ?? L10n.s("Bağlantı kurulamadı.")
+                let message = (error as? RifloError)?.localizedMessage ?? L10n.s("Bağlantı kurulamadı.")
                 await self?.didFail(message)
             }
         }
@@ -423,7 +423,7 @@ public final class RemoteSession: Identifiable {
         guard isAlive else { return }
         try? client.revokePeer(device.id)
         NotificationCenter.default.post(name: .rifloTrustDidChange, object: nil)
-        state = .failed(RifloError.untrustedByHost.userFacingMessage, untrusted: true)
+        state = .failed(RifloError.untrustedByHost.localizedMessage, untrusted: true)
         teardown()
     }
 
@@ -752,7 +752,7 @@ public final class RemoteSession: Identifiable {
 
     public var remoteFolderTitle: String {
         let name = (remotePath as NSString).lastPathComponent
-        return name.isEmpty ? "Ev" : name
+        return name.isEmpty ? L10n.s("Ev") : name
     }
 
     public var canLeaveRemoteFolder: Bool {
