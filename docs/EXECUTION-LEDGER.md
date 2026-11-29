@@ -236,3 +236,12 @@ Flutter SDK: /Users/batuhanyuksel/flutter-sdk/bin/flutter (PATHte degil — tam 
 - ARASTIRMA BORCU: terminal failure sonrasi kendiliginden yeni reconnect zinciri gozlemlendi (close gecikmesi) — reconnect state machine'de failure terminalitesi supheli, sonraki oturumda incelenmeli
 - backlog: trust kaydinda platform alani persist edilmiyor (offline cihaz ikonlari generic) — core data-model isi, tum platformlari etkiler
 - pc'de guncel a92b324 calisiyor, dogfooding hazir
+
+## Checkpoint 27 — dogfooding arastirmasi + fix wave-1 dispatch
+- 4 paralel arastirma tamamlandi (hepsi kod-kanitli):
+  1. monitor switching: client'lar temiz, wire testli — kok macos host span->single rebuild (try? yutma, kilitsiz, logsuz). protokolde ack yok
+  2. fullscreen: windows'ta gercek fullscreen HIC yok (1280x800 default = 1080p video ekranin %44'u); zoom/pan/%100 hicbir platformda yok; ios pinch view-scale (cursor ayrismasi); macos ctrl+cmd+f input pipeline'da yutuluyor; renk tutarsizligi bt601 vs bt709
+  3. apple l10n: 25 hardcoded TR + 21 reaktivite ihlali; ios'ta dil secimi current head'de VAR (kullanici eski build test etmis); permission string'ler tr
+  4. shell: radar bos-liste kosuluna bagli (min-sure yok, 100-300ms flash); iki platform farkli radar; flutter hover delikli + material kalintilari + flat-vs-gradient; settings'te Unut ONAYSIZ (veri kaybi)
+- wave-1 4 paralel implementer dispatch: flutter session (fullscreen+viewport+bt709), flutter shell (radar+hover+material+onay), macos host monitor fix (canli 2-ekran validasyonu), apple l10n hotfix
+- wave-2 sirada: apple viewport/zoom (metalrenderer paylasimli, wave-1 ile cakismasin diye), mac-tarafi radar/polish
