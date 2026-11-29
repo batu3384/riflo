@@ -245,3 +245,12 @@ Flutter SDK: /Users/batuhanyuksel/flutter-sdk/bin/flutter (PATHte degil — tam 
   4. shell: radar bos-liste kosuluna bagli (min-sure yok, 100-300ms flash); iki platform farkli radar; flutter hover delikli + material kalintilari + flat-vs-gradient; settings'te Unut ONAYSIZ (veri kaybi)
 - wave-1 4 paralel implementer dispatch: flutter session (fullscreen+viewport+bt709), flutter shell (radar+hover+material+onay), macos host monitor fix (canli 2-ekran validasyonu), apple l10n hotfix
 - wave-2 sirada: apple viewport/zoom (metalrenderer paylasimli, wave-1 ile cakismasin diye), mac-tarafi radar/polish
+
+## Checkpoint 28 — gun sonu durumu (wave-1 kismen push'lu)
+- PUSH'LU: a95a516 macos monitor fix (canli kanitli), 3918d1e flutter shell quality (252/252), 4919e52 apple l10n hotfix, hostservice unknown-device l10n
+- UÇAKTA (agac yazili, commit'siz, agent'lar calisiyor):
+  - SA 9d97e9e9 flutter session: fullscreen win32 + viewport model (fit/100/zoom/pan) + bt709 + session input letterbox fix — en buyuk is
+  - SA 7ef5fd79 apple viewport: metalrenderer crop-zoom + ios cursor desync + pan
+  - SA e9c73a03 apple radar/library polish
+- DIKKAT: bu uc isin calismasi working tree'de — session kapanirsa dosyalar diskte kalir ama commit'sizdir; once commit'lenmeli
+- YARIN: agent completion'larini commit'le, pc deploy + gorsel dogrulama, sonra F4 kalanlari (mac content-transition, permission strings)
