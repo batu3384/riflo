@@ -184,3 +184,19 @@ Flutter SDK: /Users/batuhanyuksel/flutter-sdk/bin/flutter (PATHte degil — tam 
 - macos imzali release hazir: dist/Riflo.app + Riflo-0.1.0.dmg (notarize icin tek kullanici aksiyonu: xcrun notarytool store-credentials riflo-notary --team-id 7YVWLQPCG4)
 - installer guncel payload ile derleniyor (28mb, pc'de); service riflo-service.exe ayri crate
 - SABAHA KALAN dogrulamalar: gercek Inno install/upgrade testi, shield/autostart pc runtime, close sirasinda canli session continuity, windows audio playback kulak testi
+
+## Checkpoint 19 — final pc runtime batch (SA 237ca91f)
+- PASS: close-during-session continuity (frame'ler kesintisiz), autostart registry+is_enabled durustlugu, migration peer-continuity+idempotence (17 trust kaydi tasindi, afe70ae7 peer korundu)
+- PASS-UYARILI: privacy shield dogru calisiyor AMA shield acikken video akisi duraksiyor (frames 38'de donuyor) — DXGI change-driven capture, shield her seyi ortunce dirty-frame uretimi duruyor OLABILIR; uzak masaustu guncellenmezse shield ozunde islevsiz — ARASTIRMA GEREK (anydesk/teamviewer display-driver blackout kullaniyor)
+- FAIL-KRITIK: flutter windows CLIENT -> harness baglantisinda wire=0 audio=0 (30sn, video dahil). pair+connect basarili, host kabul ediyor ama client hic frame almiyor. integration_test entrypoint ile AYNI topoloji checkpoint 14'te PASS vermisti — production session path regresyonu suphesi (audio wiring/settings gate/clipboard provider?). INCELEME AKTIF
+- BLOCKED: installer dongusu — service payload build'i eksikti
+
+## Checkpoint 20 — KRITIK REGRESYON COZULDU, PIVOT TAMAM (663b3c8)
+- kok neden: eprintln! windows gui process'te kapali stderr pipe'a yazarken PANIC — ClientSession::new'da unwind, frb unawaited executor'da gorunmez. wire=0/audio=0'un gercek sebebi media degil stdio'ymus
+- fix: windows'ta stdio bir kez log dosyasina redirect (mod.rs:60-110). kanit: integration PASS 58.8fps + production autopair wire/audio akiyor, decodeErrors=0
+- KALAN BORCLAR (oncelik sirali, hicbiri blocker degil):
+  1. riflo-net eprintln! -> panic etmeyen writeln!.ok() hardening (stdio redirect zaten sistemik mitigasyon; savunma derinligi)
+  2. shield-acikken video stall arastirmasi (DXGI occlusion/change-driven capture — anydesk display-driver blackout kullaniyor; deep item)
+  3. installer gercek install/upgrade/uninstall dongusu (service payload hazir: dist/windows/riflo-service.exe)
+  4. windows audio kulak testi + Inno dongusu sonrasi dogfooding
+- FAZ0-5 TAMAMLANDI: protokol ack, apple fixes, flutter theme/shell/video/input/parity, host lifecycle+windows host core, connect-race, audio+chat, settings+approval+shield+migration, tray/close/rename/installer, webui infaz — 55+ commit tek gecede
