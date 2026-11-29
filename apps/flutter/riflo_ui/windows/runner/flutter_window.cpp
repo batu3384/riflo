@@ -41,6 +41,33 @@ std::wstring Utf16FromUtf8(const std::string& utf8) {
   return output;
 }
 
+const char* CaptionButtonName(Win32Window::CaptionButton button) {
+  switch (button) {
+    case Win32Window::CaptionButton::minimize:
+      return "minimize";
+    case Win32Window::CaptionButton::maximize:
+      return "maximize";
+    case Win32Window::CaptionButton::close:
+      return "close";
+    default:
+      return "none";
+  }
+}
+
+std::optional<double> EncodableNumberAsDouble(
+    const flutter::EncodableValue& value) {
+  if (std::holds_alternative<double>(value)) {
+    return std::get<double>(value);
+  }
+  if (std::holds_alternative<int32_t>(value)) {
+    return static_cast<double>(std::get<int32_t>(value));
+  }
+  if (std::holds_alternative<int64_t>(value)) {
+    return static_cast<double>(std::get<int64_t>(value));
+  }
+  return std::nullopt;
+}
+
 flutter::EncodableValue StatsToEncodable(
     const VideoSessionController::Stats& stats) {
   flutter::EncodableMap map;
@@ -71,6 +98,31 @@ FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
 
 FlutterWindow::~FlutterWindow() {}
+
+flutter::EncodableValue FlutterWindow::CaptionStateEncodable(
+    CaptionButton hover,
+    CaptionButton pressed,
+    bool maximized) const {
+  flutter::EncodableMap map;
+  map[flutter::EncodableValue("hover")] =
+      flutter::EncodableValue(CaptionButtonName(hover));
+  map[flutter::EncodableValue("pressed")] =
+      flutter::EncodableValue(CaptionButtonName(pressed));
+  map[flutter::EncodableValue("maximized")] =
+      flutter::EncodableValue(maximized);
+  return flutter::EncodableValue(map);
+}
+
+void FlutterWindow::OnCaptionStateChanged(CaptionButton hover,
+                                          CaptionButton pressed,
+                                          bool maximized) {
+  if (!window_channel_) {
+    return;
+  }
+  auto state = std::make_unique<flutter::EncodableValue>(
+      CaptionStateEncodable(hover, pressed, maximized));
+  window_channel_->InvokeMethod("captionState", std::move(state));
+}
 
 bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
@@ -296,6 +348,76 @@ bool FlutterWindow::OnCreate() {
         result->Success();
       });
 
+  // riflo/window kontrati:
+  //   configureCaption {height,buttonWidth} -> state map
+  //   native -> dart `captionState` push: hover/pressed/maximized
+  //   minimize/maximizeOrRestore/close/startDrag: Dart fallback komutlari.
+  // Uretim hit-test'i native non-client mesajlariyla calisir; Dart komutlari
+  // accessibility/action injection ve olasi hit-test gap'leri icin yedek.
+  window_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          video_registrar_->messenger(), "riflo/window",
+          &flutter::StandardMethodCodec::GetInstance());
+  window_channel_->SetMethodCallHandler(
+      [this](const auto& call, auto result) {
+        HWND hwnd = GetHandle();
+        if (hwnd == nullptr) {
+          result->Error("no_window", "window henuz hazir degil");
+          return;
+        }
+        if (call.method_name() == "configureCaption") {
+          double height = 38.0;
+          double button_width = 46.0;
+          if (call.arguments() &&
+              std::holds_alternative<flutter::EncodableMap>(
+                  *call.arguments())) {
+            const auto& args =
+                std::get<flutter::EncodableMap>(*call.arguments());
+            const auto height_it = args.find(flutter::EncodableValue("height"));
+            if (height_it != args.end()) {
+              height = EncodableNumberAsDouble(height_it->second).value_or(height);
+            }
+            const auto width_it =
+                args.find(flutter::EncodableValue("buttonWidth"));
+            if (width_it != args.end()) {
+              button_width =
+                  EncodableNumberAsDouble(width_it->second).value_or(button_width);
+            }
+          }
+          ConfigureCaptionMetrics(height, button_width);
+          result->Success(CaptionStateEncodable(
+              CaptionButton::none, CaptionButton::none, IsZoomed(hwnd)));
+          return;
+        }
+        if (call.method_name() == "getCaptionState") {
+          result->Success(CaptionStateEncodable(
+              CaptionButton::none, CaptionButton::none, IsZoomed(hwnd)));
+          return;
+        }
+        if (call.method_name() == "minimize") {
+          ShowWindow(hwnd, SW_MINIMIZE);
+          result->Success(flutter::EncodableValue(true));
+          return;
+        }
+        if (call.method_name() == "maximizeOrRestore") {
+          ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+          result->Success(flutter::EncodableValue(true));
+          return;
+        }
+        if (call.method_name() == "close") {
+          PostMessage(hwnd, WM_CLOSE, 0, 0);
+          result->Success(flutter::EncodableValue(true));
+          return;
+        }
+        if (call.method_name() == "startDrag") {
+          ReleaseCapture();
+          PostMessage(hwnd, WM_SYSCOMMAND, SC_MOVE | HTCAPTION, 0);
+          result->Success(flutter::EncodableValue(true));
+          return;
+        }
+        result->NotImplemented();
+      });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
   });
@@ -313,6 +435,10 @@ void FlutterWindow::OnDestroy() {
 
   // Video/ses/shell zincirleri engine'den once yikilir — worker thread'lerin son
   // isi engine kaynaklarina dokunabilir; handler temizlenmeden yikilmaz.
+  if (window_channel_) {
+    window_channel_->SetMethodCallHandler(nullptr);
+    window_channel_ = nullptr;
+  }
   if (shell_channel_) {
     shell_channel_->SetMethodCallHandler(nullptr);
     shell_channel_ = nullptr;

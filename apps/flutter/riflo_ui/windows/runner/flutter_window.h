@@ -26,9 +26,14 @@ class FlutterWindow : public Win32Window {
   void OnDestroy() override;
   LRESULT MessageHandler(HWND window, UINT const message, WPARAM const wparam,
                          LPARAM const lparam) noexcept override;
+  void OnCaptionStateChanged(CaptionButton hover, CaptionButton pressed,
+                             bool maximized) override;
 
  private:
   void RestoreFromTray();
+  flutter::EncodableValue CaptionStateEncodable(CaptionButton hover,
+                                                CaptionButton pressed,
+                                                bool maximized) const;
 
   // The project to run.
   flutter::DartProject project_;
@@ -56,6 +61,11 @@ class FlutterWindow : public Win32Window {
   // riflo/shell — Dart tray/status gibi native shell yuzeyini besler.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       shell_channel_;
+
+  // riflo/window — caption strip metrikleri, native hover/press/maximize state
+  // ve Dart fallback komutlari.
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
+      window_channel_;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

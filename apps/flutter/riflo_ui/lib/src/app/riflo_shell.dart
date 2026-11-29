@@ -11,6 +11,7 @@ import 'riflo_widgets.dart';
 import 'session_page.dart';
 import 'settings_page.dart';
 import 'this_device_page.dart';
+import 'window_chrome.dart';
 
 class RifloShell extends StatefulWidget {
   const RifloShell({super.key, required this.directory});
@@ -34,13 +35,15 @@ class _RifloShellState extends State<RifloShell> {
       return Stack(
         fit: StackFit.expand,
         children: [
-          RemoteSessionPage(
-            key: ValueKey(_sessionDevice!.id),
-            device: _sessionDevice!,
-            onClose: () => setState(() => _sessionDevice = null),
-            clipboardEnabled: widget.directory.hostSettings.clipboardSync,
-            clipboardEnabledProvider: () =>
-                widget.directory.hostSettings.clipboardSync,
+          WindowsCaptionOverlay(
+            child: RemoteSessionPage(
+              key: ValueKey(_sessionDevice!.id),
+              device: _sessionDevice!,
+              onClose: () => setState(() => _sessionDevice = null),
+              clipboardEnabled: widget.directory.hostSettings.clipboardSync,
+              clipboardEnabledProvider: () =>
+                  widget.directory.hostSettings.clipboardSync,
+            ),
           ),
           // Host approval UI session sayfasındayken de görünür — aksi halde
           // kullanıcı uzak oturumdayken gelen istek timeout'a düşerdi.
@@ -58,20 +61,25 @@ class _RifloShellState extends State<RifloShell> {
             onSelected: (value) => setState(() => _section = value),
           ),
           Expanded(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                const AmbientMeshBackground(),
-                switch (_section) {
-                  0 => LibraryPage(
-                    directory: widget.directory,
-                    onOpenDevice: _openDevice,
-                  ),
-                  1 => ThisDevicePage(directory: widget.directory),
-                  _ => SettingsPage(directory: widget.directory),
-                },
-                ApprovalRequestOverlay(directory: widget.directory),
-              ],
+            // Caption strip yalniz content bolgesinde cizilir; sidebar macOS
+            // referansindaki gibi tam yukseklikte kalir. Strip marka tekrari
+            // tasimaz — tek brand yuzeyi sidebar'daki Riflo header'idir.
+            child: WindowsCaptionOverlay(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  const AmbientMeshBackground(),
+                  switch (_section) {
+                    0 => LibraryPage(
+                      directory: widget.directory,
+                      onOpenDevice: _openDevice,
+                    ),
+                    1 => ThisDevicePage(directory: widget.directory),
+                    _ => SettingsPage(directory: widget.directory),
+                  },
+                  ApprovalRequestOverlay(directory: widget.directory),
+                ],
+              ),
             ),
           ),
         ],

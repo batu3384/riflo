@@ -10,6 +10,9 @@ abstract final class S {
   static String get ok => RifloL10n.t('ok');
   static String get connect => RifloL10n.t('connect');
   static String get close => RifloL10n.t('close');
+  static String get minimize => RifloL10n.t('minimize');
+  static String get maximize => RifloL10n.t('maximize');
+  static String get restore => RifloL10n.t('restore');
   static String get copy => RifloL10n.t('copy');
   static String get copied => RifloL10n.t('copied');
   static String get copyIdentity => RifloL10n.t('copyIdentity');

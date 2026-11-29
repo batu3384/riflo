@@ -41,6 +41,8 @@ target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")
 # MFT HEVC decode zinciri — mfplat (MFTEnumEx/MFCreate*), mfuuid (media type
 # GUID'leri), ole32 (COM init worker thread'de)
 target_link_libraries(${BINARY_NAME} PRIVATE "mfplat.lib" "mfuuid.lib" "ole32.lib")
+# SetWindowSubclass/DefSubclassProc — Flutter child HWND caption hit-test seffafligi.
+target_link_libraries(${BINARY_NAME} PRIVATE "comctl32.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 
 # Run the Flutter tool portions of the build. This must not be removed.
