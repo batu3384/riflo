@@ -26,6 +26,7 @@ public struct SessionWindowView: View {
     }
 
     public var body: some View {
+        let _ = appLanguage
         ZStack(alignment: .top) {
             Color.black
             RemoteCanvasMac(session: session) { location in
@@ -127,7 +128,7 @@ public struct SessionWindowView: View {
                 }
                 Divider().frame(height: 16)
                 Button { browsing = true } label: { Image(systemName: "folder") }
-                    .accessibilityLabel("Dosyalar")
+                    .accessibilityLabel(L10n.s("Dosyalar"))
                     .help(L10n.s("Uzak klasörlere bak, indir veya bu klasöre yükle"))
                 Button { importing = true } label: { Image(systemName: "arrow.up.doc") }
                     .accessibilityLabel(L10n.s("Dosya gönder"))
@@ -136,8 +137,8 @@ public struct SessionWindowView: View {
                     Image(systemName: "bubble.left.and.bubble.right")
                         .overlay(alignment: .topTrailing) { ChatBadge(count: session.unreadChat).offset(x: 8, y: -6) }
                 }
-                .accessibilityLabel("Sohbet")
-                .help("Sohbet")
+                .accessibilityLabel(L10n.s("Sohbet"))
+                .help(L10n.s("Sohbet"))
                 .accessibilityIdentifier("riflo-chat-button")
                 .popover(isPresented: $chatOpen, arrowEdge: .bottom) {
                     ChatPanel(messages: session.chatMessages.map { ChatMessageItem(id: $0.id, text: $0.text, fromMe: $0.fromMe) }, onSend: { session.sendChat($0) }, onAppearAction: { session.markChatRead() })
@@ -154,8 +155,8 @@ public struct SessionWindowView: View {
                 } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                 }
-                .accessibilityLabel("Tam ekran")
-                .help("Tam ekran (⌃⌘F)")
+                .accessibilityLabel(L10n.s("Tam ekran"))
+                .help(L10n.s("Tam ekran (⌃⌘F)"))
                 Button(role: .destructive, action: onClose) {
                     Image(systemName: "xmark")
                 }
@@ -398,6 +399,11 @@ final class RemoteInputView: NSView {
     /// Cmd+Q / Cmd+W gibi yerel kısayollar dışında her şey uzağa gider.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard window?.firstResponder === self else { return super.performKeyEquivalent(with: event) }
+        // ⌃⌘F macOS'in tam ekran kısayolu — yutulursa sistem eline ulaşmaz;
+        // uzağa da gönderilmez, pencere tam ekrana geçsin (araç çubuğu düğmesi de var)
+        if event.modifierFlags.intersection([.command, .control]) == [.command, .control], event.keyCode == 0x03 {
+            return super.performKeyEquivalent(with: event)
+        }
         let local: Set<String> = ["q", "w", "m", "h"]
         if event.modifierFlags.contains(.command), let key = event.charactersIgnoringModifiers?.lowercased(), local.contains(key) {
             return super.performKeyEquivalent(with: event)

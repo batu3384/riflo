@@ -743,7 +743,7 @@ public final class RemoteSession: Identifiable {
         do {
             try session.acceptFile(transferId: offer.transferId, destPath: dest.path)
             let row = pendingRow
-                ?? beginTransfer(name: dest.lastPathComponent, direction: .receiving, text: "\(dest.lastPathComponent) \(verb.word)…")
+                ?? beginTransfer(name: dest.lastPathComponent, direction: .receiving, text: verb.activeText(dest.lastPathComponent))
             recvRows[offer.transferId] = row
         } catch {
             finishTransfer(row: pendingRow, text: L10n.s("Dosya alınamadı"), status: .failed)
@@ -804,7 +804,7 @@ public final class RemoteSession: Identifiable {
         guard !file.isDirectory, let session = box.session else { return }
         expectDownload(file.name)
         // satır dokunuş anında görünür; teklif gelip kabul edilince wire id'ye bağlanır
-        let row = beginTransfer(name: file.name, direction: .receiving, text: "\(file.name) \(TransferVerb.downloading.word)…")
+        let row = beginTransfer(name: file.name, direction: .receiving, text: TransferVerb.downloading.activeText(file.name))
         pushPendingPull(file.name, row: row)
         do {
             try session.pullFile(path: file.path) { status in
@@ -827,7 +827,7 @@ public final class RemoteSession: Identifiable {
         let directory = remotePath
         let scoped = url.startAccessingSecurityScopedResource()
         let name = url.lastPathComponent
-        let row = beginTransfer(name: name, direction: .sending, text: "\(name) \(TransferVerb.uploading.word)…")
+        let row = beginTransfer(name: name, direction: .sending, text: TransferVerb.uploading.activeText(name))
         Task.detached { [weak self] in
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
@@ -889,7 +889,7 @@ public final class RemoteSession: Identifiable {
         let scoped = url.startAccessingSecurityScopedResource()
         let path = url.path
         let name = url.lastPathComponent
-        let row = beginTransfer(name: name, direction: .sending, text: "\(name) \(TransferVerb.sending.word)…")
+        let row = beginTransfer(name: name, direction: .sending, text: TransferVerb.sending.activeText(name))
         Task.detached { [weak self] in
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
@@ -924,7 +924,7 @@ public final class RemoteSession: Identifiable {
     /// Kabulü atlanmış ya da satır bağlantısı kurulamamış alım — yine de kendi
     /// transfer id'siyle izlenir, başka aktarımın satırına yazılmaz.
     private func bindOrphanReceive(transferId: UInt32) -> UInt32 {
-        let row = beginTransfer(name: L10n.s("Dosya"), direction: .receiving, text: "\(L10n.s("Dosya")) \(TransferVerb.receiving.word)…")
+        let row = beginTransfer(name: L10n.s("Dosya"), direction: .receiving, text: TransferVerb.receiving.activeText(L10n.s("Dosya")))
         recvRows[transferId] = row
         return row
     }
@@ -939,12 +939,15 @@ public final class RemoteSession: Identifiable {
 
     enum TransferVerb {
         case receiving, downloading, uploading, sending
-        var word: String {
+        /// Tam cümle formatı — tablo İngilizce'de söz dizimini doğal sıraya çevirir
+        /// ("file.txt indiriliyor…" → "Downloading file.txt…"); parça birleştirme
+        /// yapılsaydı İngilizce "file.txt downloading…" gibi bozuk çıkıyordu.
+        func activeText(_ name: String) -> String {
             switch self {
-            case .receiving: L10n.s("alınıyor")
-            case .downloading: L10n.s("indiriliyor")
-            case .uploading: L10n.s("yükleniyor")
-            case .sending: L10n.s("gönderiliyor")
+            case .receiving: L10n.f("%@ alınıyor…", name)
+            case .downloading: L10n.f("%@ indiriliyor…", name)
+            case .uploading: L10n.f("%@ yükleniyor…", name)
+            case .sending: L10n.f("%@ gönderiliyor…", name)
             }
         }
     }
@@ -983,8 +986,8 @@ public final class RemoteSession: Identifiable {
         progressPaint[row] = now
         let percent = Int((fraction * 100).rounded())
         transfers[index].fraction = fraction
-        let base = "\(transfers[index].name) \(verb.word)"
-        transfers[index].text = L10n.isEnglish ? "\(base) · \(percent)%" : "\(base) · %\(percent)"
+        // yüzde yerleşimi tablodan gelir: tr "%42", en "42%"
+        transfers[index].text = L10n.f("%@ · %%%d", verb.activeText(transfers[index].name), percent)
     }
 
     /// Aktarımı terminal duruma çeker; satır dört saniye görünür kalıp silinir.
@@ -1045,7 +1048,7 @@ public enum FileNames {
         while name.hasPrefix(".") { name.removeFirst() }
         name = name.trimmingCharacters(in: .whitespaces)
         if name.count > 200 { name = String(name.suffix(200)) }
-        return name.isEmpty ? "riflo-dosya" : name
+        return name.isEmpty ? L10n.s("riflo-dosya") : name
     }
 }
 

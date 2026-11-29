@@ -9,18 +9,19 @@ struct MenuBarContent: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
+        let _ = appLanguage
         Text(model.host.statusText)
         if model.host.activeSessions > 0 {
             Button("\(L10n.s("Tüm bağlantıları kes"))") { model.host.disconnectAll() }
         }
         if model.host.activeSessions > 0 {
             let unread = model.host.chat.unread
-            Button(unread > 0 ? "Sohbet… (\(unread) yeni)" : "Sohbet…") {
+            Button(unread > 0 ? L10n.f("Sohbet… (%d yeni)", unread) : L10n.s("Sohbet…")) {
                 HostChatWindow.shared.show(store: model.host.chat)
             }
         }
         Toggle(L10n.s("Uzaktan erişim"), isOn: Binding(get: { model.host.running }, set: { model.host.setEnabled($0) }))
-        Button("Yeni cihaz ekle…") {
+        Button("\(L10n.s("Yeni cihaz ekle…"))") {
             model.host.setEnabled(true)
             model.host.beginPairing()
             showMain(thisMac: true)

@@ -4,6 +4,8 @@ import SwiftUI
 /// Ana pencere: solda bölümler, sağda içerik. Varsayılan bölüm "Cihazlar".
 struct MainWindow: View {
     let model: AppModel
+    // dil değişiminde sidebar ve alt ağacın tazelenmesi için body'de okunur
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     @State private var section: Section = .devices
     /// Görünen sayfa. Seçim kapsülü kayar; içerik tek sayfa olarak değişir.
     @State private var page: Section = .devices
@@ -16,9 +18,9 @@ struct MainWindow: View {
 
         var title: String {
             switch self {
-            case .devices: "Cihazlar"
-            case .thisMac: "Bu Mac"
-            case .settings: "Ayarlar"
+            case .devices: L10n.s("Cihazlar")
+            case .thisMac: L10n.s("Bu Mac")
+            case .settings: L10n.s("Ayarlar")
             }
         }
 
@@ -40,6 +42,7 @@ struct MainWindow: View {
     }
 
     var body: some View {
+        let _ = appLanguage
         NavigationSplitView {
             sidebar
                 .navigationSplitViewColumnWidth(min: 200, ideal: 228, max: 268)
@@ -237,7 +240,7 @@ private struct SharingPrompt: View {
                 .frame(width: 52, height: 52)
                 .glassEffect(.regular, in: .circle)
             VStack(alignment: .leading, spacing: 3) {
-                Text("Bu Mac'i iPhone'dan kontrol edin").font(.headline)
+                Text(L10n.s("Bu Mac'i iPhone'dan kontrol edin")).font(.headline)
                 Text(L10n.s("Uzaktan erişim kapalı — iPhone ve diğer cihazlar bu Mac'i göremez. Açtığınızda yalnızca eşleştirdiğiniz cihazlar bağlanabilir."))
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

@@ -53,6 +53,7 @@ public struct LibraryView: View {
     }
 
     public var body: some View {
+        let _ = appLanguage
         ZStack {
             if showsBackdrop { AmbientBackground() }
             ScrollView {

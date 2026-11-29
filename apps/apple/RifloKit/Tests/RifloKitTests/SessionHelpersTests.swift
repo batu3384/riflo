@@ -4,11 +4,13 @@ import RifloCore
 
 @Suite struct SessionHelpersTests {
     @Test func fileNamesCannotEscapeFolder() {
+        // yedek dosya adı artık yerelleştirilmiş ("riflo-dosya"/"riflo-file") —
+        // beklenti aktif dile göre çözülür, iki dilde de aynı test geçer
         #expect(FileNames.sanitized("../../.ssh/authorized_keys") == "authorized_keys")
-        #expect(FileNames.sanitized("..") == "riflo-dosya")
+        #expect(FileNames.sanitized("..") == L10n.s("riflo-dosya"))
         #expect(FileNames.sanitized(".zshrc") == "zshrc")
         #expect(FileNames.sanitized("C:\\Users\\x\\rapor.pdf") == "rapor.pdf")
-        #expect(FileNames.sanitized("  ") == "riflo-dosya")
+        #expect(FileNames.sanitized("  ") == L10n.s("riflo-dosya"))
         #expect(FileNames.sanitized("fotoğraf 1.jpg") == "fotoğraf 1.jpg")
     }
 

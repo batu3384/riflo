@@ -38,6 +38,7 @@ public struct SessionScreen: View {
     }
 
     public var body: some View {
+        let _ = appLanguage
         ZStack {
             Color.black.ignoresSafeArea()
             RemoteCanvas(session: session, keyboardVisible: keyboard, zoomResetToken: zoomReset, directTouch: preferences.directTouch)

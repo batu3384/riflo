@@ -15,6 +15,7 @@ struct PairingSheet: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        let _ = appLanguage
         VStack(spacing: 22) {
             Image(systemName: device.symbol)
                 .font(.system(size: 38, weight: .light))
@@ -54,7 +55,7 @@ struct PairingSheet: View {
                 .accessibilityIdentifier("riflo-pair-submit")
             }
             #if os(iOS)
-            Button("QR kodu tara", systemImage: "qrcode.viewfinder") { scanning = true }
+            Button("\(L10n.s("QR kodu tara"))", systemImage: "qrcode.viewfinder") { scanning = true }
                 .font(.callout)
             #endif
         }
@@ -168,6 +169,7 @@ struct ConnectByIdSheet: View {
     private var alreadyPaired: Bool { directory.device(id: trimmedId)?.isPaired == true }
 
     var body: some View {
+        let _ = appLanguage
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
                 Image(systemName: "globe")
@@ -192,7 +194,7 @@ struct ConnectByIdSheet: View {
             .buttonStyle(.glassProminent)
             .disabled(working)
             .accessibilityIdentifier("riflo-remote-scan")
-            Text("ya da kimlikle").font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+            Text(L10n.s("ya da kimlikle")).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
             #endif
             Text(L10n.s("Karşı bilgisayarda Riflo'da görünen cihaz kimliğini yapıştırın. İlk bağlantıda oradaki eşleştirme kodunu da girin; sonraki bağlantılarda kod gerekmez."))
                 .font(.callout)

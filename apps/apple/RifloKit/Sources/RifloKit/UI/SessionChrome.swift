@@ -9,6 +9,7 @@ struct SessionStatusOverlay: View {
     let onClose: () -> Void
 
     var body: some View {
+        let _ = appLanguage
         content
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: bottomPinned ? .bottom : .center)
             .padding(.bottom, bottomPinned ? 20 : 0)
@@ -114,6 +115,7 @@ struct SessionStatsLabel: View {
     @State private var showDetail = false
 
     var body: some View {
+        let _ = appLanguage
         Button { showDetail.toggle() } label: {
             HStack(spacing: 6) {
                 if session.viewOnly {
@@ -158,6 +160,7 @@ struct TransferToast: View {
     private static let maxRows = 3
 
     var body: some View {
+        let _ = appLanguage
         if !session.transfers.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(session.transfers.prefix(Self.maxRows)) { item in
@@ -228,6 +231,7 @@ struct ShortcutsMenu: View {
     var onInteract: () -> Void = {}
 
     var body: some View {
+        let _ = appLanguage
         Menu {
             Section(session.device.platform == .windows ? L10n.s("Windows kısayolları") : L10n.s("Mac kısayolları")) {
                 ForEach(session.shortcuts) { shortcut in
@@ -254,6 +258,7 @@ struct TypeTextSheet: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        let _ = appLanguage
         VStack(alignment: .leading, spacing: 16) {
             Text(L10n.s("Metin gönder")).font(.system(.title2, design: .rounded).weight(.bold))
             Text(L10n.s("Yazdığınız metin, imlecin bulunduğu yere tuş tuş yazılır. Parola alanlarında da çalışır."))
@@ -297,6 +302,7 @@ struct QualitySwitch: View {
     var onPick: () -> Void = {}
 
     var body: some View {
+        let _ = appLanguage
         HStack(spacing: 2) {
             ForEach(RemoteSession.Quality.allCases) { item in
                 let on = session.quality == item
@@ -355,6 +361,7 @@ struct MonitorSegments: View {
     @Bindable var session: RemoteSession
 
     var body: some View {
+        let _ = appLanguage
         HStack(spacing: 2) {
             if session.device.platform != .windows {
                 segment(id: 255, title: L10n.s("Tümü"), detail: L10n.s("Tümü"))
@@ -401,6 +408,7 @@ struct SessionOptionsMenu: View {
     var showsMonitorPicker = true
 
     var body: some View {
+        let _ = appLanguage
         Menu {
             if showsMonitorPicker && session.monitors.count > 1 {
                 Picker(L10n.s("Ekran"), selection: Binding(get: { session.activeMonitor }, set: { session.selectMonitor($0); onInteract() })) {
@@ -451,6 +459,7 @@ struct ConnectionDetailPanel: View {
     let session: RemoteSession
 
     var body: some View {
+        let _ = appLanguage
         let stats = session.stats
         VStack(alignment: .leading, spacing: 10) {
             Text(L10n.s("Bağlantı"))
@@ -535,6 +544,7 @@ public struct ChatPanel: View {
     }
 
     public var body: some View {
+        let _ = appLanguage
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {

@@ -13,9 +13,10 @@ struct ThisMacView: View {
     @State private var copied = false
 
     var body: some View {
+        let _ = appLanguage
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                Text("Bu Mac")
+                Text(L10n.s("Bu Mac"))
                     .font(.system(size: 40, weight: .bold, design: .rounded))
                 if host.activeSessions > 0 { activeBanner }
                 hero
@@ -32,7 +33,7 @@ struct ThisMacView: View {
         .scrollEdgeEffectStyle(.hard, for: .top)
         .rifloHideScrollLine()
         .background { if showsBackdrop { AmbientBackground() } }
-        .navigationTitle("Bu Mac")
+        .navigationTitle(L10n.s("Bu Mac"))
         .onAppear { host.refreshPermissions(); host.refreshClients() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             host.refreshPermissions()
@@ -116,7 +117,7 @@ struct ThisMacView: View {
                             .accessibilityIdentifier("riflo-pairing-code")
                         Text(L10n.s("Kod tek kullanımlık; kullanılınca ya da 2 dakikada yenilenir."))
                             .font(.callout).foregroundStyle(.secondary)
-                        Button("Bitti") { host.endPairing() }
+                        Button("\(L10n.s("Bitti"))") { host.endPairing() }
                             .buttonStyle(.glass)
                     }
                 }

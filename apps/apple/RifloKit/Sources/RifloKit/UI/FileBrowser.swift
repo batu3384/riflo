@@ -13,6 +13,7 @@ public struct FileBrowser: View {
     }
 
     public var body: some View {
+        let _ = appLanguage
         NavigationStack {
             Group {
                 if let error = session.remoteListError, session.remoteFiles.isEmpty {

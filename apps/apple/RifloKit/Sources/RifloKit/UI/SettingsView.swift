@@ -19,6 +19,8 @@ public struct ClientSettingsForm: View {
     }
 
     public var body: some View {
+        // okunmazsa başka ayardan değişen dil bu formu tazelemez
+        let _ = appLanguage
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if showsTitle {

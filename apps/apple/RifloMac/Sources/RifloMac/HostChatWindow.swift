@@ -35,7 +35,7 @@ final class HostChatWindow {
             backing: .buffered,
             defer: false
         )
-        panel.title = "Sohbet"
+        panel.title = L10n.s("Sohbet")
         panel.isFloatingPanel = true
         panel.level = .floating
         panel.contentViewController = host

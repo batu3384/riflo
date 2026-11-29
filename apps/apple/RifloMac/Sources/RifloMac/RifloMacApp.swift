@@ -6,8 +6,12 @@ import SwiftUI
 struct RifloMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var model = AppModel()
+    // kökte açıkça okunur: dil değişimi tüm sahne ağacını tepeden tazeler
+    // (iOS tarafındaki RootView kalıbının macOS karşılığı)
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
 
     var body: some Scene {
+        let _ = appLanguage
         Window("Riflo", id: "main") {
             MainWindow(model: model)
                 .frame(minWidth: 760, minHeight: 500)
@@ -19,7 +23,7 @@ struct RifloMacApp: App {
             CommandGroup(replacing: .newItem) {}
         }
 
-        WindowGroup("Oturum", id: "session", for: String.self) { $peerId in
+        WindowGroup(L10n.s("Oturum"), id: "session", for: String.self) { $peerId in
             SessionWindowHost(model: model, peerId: peerId)
                 .tint(Riflo.accent)
         }

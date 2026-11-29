@@ -336,6 +336,23 @@ public enum L10n {
         "Oturum seçenekleri": "Session options",
         "Mac": "Mac",
         "Windows": "Windows",
+        // -- hotfix: hardcoded kalan dizgiler
+        "Bu Mac": "This Mac",
+        "Bu Mac'i iPhone'dan kontrol edin": "Control this Mac from your iPhone",
+        "Bitti": "Done",
+        "Sohbet…": "Chat…",
+        "Sohbet… (%d yeni)": "Chat… (%d new)",
+        "Yeni cihaz ekle…": "Add a new device…",
+        "Gelen dosya": "Incoming file",
+        "Kaydet": "Save",
+        "Tam ekran": "Full screen",
+        "Tam ekran (⌃⌘F)": "Full screen (⌃⌘F)",
+        "Bilgisayar": "Computer",
+        "QR kodu tara": "Scan QR code",
+        "ya da kimlikle": "or use an identity",
+        "riflo-dosya": "riflo-file",
+        // yüzde işareti Türkçede sayının önünde (%42), İngilizcede arkasında (42%)
+        "%@ · %%%d": "%@ · %d%%",
     ]
 }
 
@@ -375,6 +392,8 @@ public struct LT: View {
     }
 
     public var body: some View {
+        // okunmazsa SwiftUI dil değişiminde bu görünümü tazelemez
+        let _ = language
         if args.isEmpty {
             Text(L10n.s(source))
         } else {

@@ -29,7 +29,7 @@ public enum DevicePlatform: String, Sendable, Codable, CaseIterable {
         case .iphone: "iPhone"
         case .ipad: "iPad"
         case .linux: "Linux"
-        case .unknown: "Bilgisayar"
+        case .unknown: L10n.s("Bilgisayar")
         }
     }
 }

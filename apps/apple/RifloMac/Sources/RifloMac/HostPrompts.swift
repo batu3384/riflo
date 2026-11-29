@@ -44,9 +44,9 @@ private struct PromptView: View {
                        detail: L10n.f("%@ bu Mac'i görmek ve kontrol etmek istiyor.", approval.deviceName))
                 buttons(deny: L10n.s("Reddet"), allow: L10n.s("İzin Ver")) { host.resolveApproval($0) }
             } else if let file = host.pendingFile {
-                header("arrow.down.doc", title: "Gelen dosya",
+                header("arrow.down.doc", title: L10n.s("Gelen dosya"),
                        detail: L10n.f("\"%@\" (%@) İndirilenler klasörüne kaydedilsin mi?", file.name, ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file)))
-                buttons(deny: "Reddet", allow: "Kaydet") { host.resolveFile($0) }
+                buttons(deny: L10n.s("Reddet"), allow: L10n.s("Kaydet")) { host.resolveFile($0) }
             }
         }
         .padding(22)
