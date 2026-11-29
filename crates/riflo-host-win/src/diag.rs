@@ -7,11 +7,17 @@ pub fn dlog(msg: &str) {
     if COUNT.fetch_add(1, Ordering::Relaxed) >= 40 {
         return;
     }
-    println!("{msg}");
-    let Ok(dir) = std::env::var("LOCALAPPDATA") else { return };
+    use std::io::Write;
+    let _ = writeln!(std::io::stdout().lock(), "{msg}");
+    let Ok(dir) = std::env::var("LOCALAPPDATA") else {
+        return;
+    };
     let path = format!("{dir}\\riflo-ui.log");
-    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
-        use std::io::Write;
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
         let _ = writeln!(file, "{msg}");
     }
 }

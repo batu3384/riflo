@@ -533,12 +533,12 @@ pub async fn file_accept_loop(
                     )
                     .await
                     {
-                        eprintln!("riflo-net: çekilen dosya gönderilemedi: {err}");
+                        crate::log_line!("riflo-net: çekilen dosya gönderilemedi: {err}");
                     }
                 }
                 Err(err) => {
                     let _ = id_hint;
-                    eprintln!("riflo-net: receive_file hatası: {err}");
+                    crate::log_line!("riflo-net: receive_file hatası: {err}");
                 }
                 _ => {}
             }

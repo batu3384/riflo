@@ -374,7 +374,7 @@ impl ClientSession {
         if let Some(max_size) = connection.max_datagram_size() {
             let wire_size = 1100 + 24;
             if max_size < wire_size {
-                eprintln!(
+                crate::log_line!(
                     "riflo-net: UYARI negotiated max datagram {max_size} < fragment wire {wire_size} — video delivery imkansız"
                 );
             }
@@ -423,7 +423,7 @@ impl ClientSession {
                 return Err(close_aware_error(&connection, NetError::SessionAckTimeout));
             }
         };
-        eprintln!("riflo-net: host oturum onayı alındı — {host_name} (caps {host_caps:#x})");
+        crate::log_line!("riflo-net: host oturum onayı alındı — {host_name} (caps {host_caps:#x})");
         let peer_capabilities: PeerCapabilities = Arc::new(std::sync::Mutex::new(None));
         let capabilities_slot = Arc::clone(&peer_capabilities);
         let chat_slot: ChatSlot = Arc::new(std::sync::Mutex::new(None));
@@ -458,7 +458,7 @@ impl ClientSession {
                                         std::sync::atomic::AtomicU64::new(0);
                                     let n = PARSE_ERR_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                                     if n < 10 || n % 1000 == 0 {
-                                        eprintln!("riflo-net: video fragment reassembly hatası #{n}: {err}");
+                                        crate::log_line!("riflo-net: video fragment reassembly hatası #{n}: {err}");
                                     }
                                 }
                             }

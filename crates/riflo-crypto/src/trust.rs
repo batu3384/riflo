@@ -2,6 +2,14 @@ use std::{collections::HashMap, sync::RwLock};
 
 use crate::{CryptoError, DevicePublicKey, Result};
 
+/// `eprintln!` kapalı stderr'da panic eder; teşhis logu write hatasını yutar.
+macro_rules! log_line {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = ::std::writeln!(::std::io::stderr().lock(), $($arg)*);
+    }};
+}
+
 #[cfg(not(target_os = "ios"))]
 use keyring::Entry;
 #[cfg(target_os = "ios")]
@@ -111,7 +119,10 @@ impl TrustedPeers {
                     _ => TrustBackend::File,
                 }
             };
-            eprintln!("riflo-crypto: trust backend = {backend:?} (account: {:?})", self.account);
+            log_line!(
+                "riflo-crypto: trust backend = {backend:?} (account: {:?})",
+                self.account
+            );
             backend
         })
     }
@@ -197,12 +208,16 @@ impl TrustedPeers {
         match (entry.set_secret(data.as_bytes()), file_outcome) {
             (Ok(()), file_result) => {
                 if let Some(Err(err)) = file_result {
-                    eprintln!("riflo-crypto: trust mirror dosyası yazılamadı (keyring güncel): {err}");
+                    log_line!(
+                        "riflo-crypto: trust mirror dosyası yazılamadı (keyring güncel): {err}"
+                    );
                 }
                 Ok(())
             }
             (Err(keyring_err), Some(Ok(()))) => {
-                eprintln!("riflo-crypto: trust keyring yazımı başarısız, dosya mirror güncel: {keyring_err}");
+                log_line!(
+                    "riflo-crypto: trust keyring yazımı başarısız, dosya mirror güncel: {keyring_err}"
+                );
                 Ok(())
             }
             (Err(keyring_err), Some(Err(file_err))) => {

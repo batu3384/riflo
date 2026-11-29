@@ -1,5 +1,22 @@
 #![deny(unsafe_code)]
 
+/// stderr kapalıyken bile paniklemeyen crate-içi teşhis logu.
+/// `eprintln!` write hatasında panic eder; burada hata bilinçli olarak yutulur.
+macro_rules! write_log_line {
+    ($writer:expr, $($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = ::std::writeln!($writer, $($arg)*);
+    }};
+}
+pub(crate) use write_log_line;
+
+macro_rules! log_line {
+    ($($arg:tt)*) => {{
+        $crate::write_log_line!(::std::io::stderr().lock(), $($arg)*);
+    }};
+}
+pub(crate) use log_line;
+
 mod audio;
 mod channels;
 mod connect;
@@ -49,3 +66,42 @@ pub use telemetry::{
 };
 pub use trust::TrustPolicy;
 pub use wol::{WOL_DEFAULT_PORT, WOL_PACKET_LEN, magic_packet, send_wake_on_lan};
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Error, ErrorKind, Write};
+
+    struct ClosedStderr;
+
+    impl Write for ClosedStderr {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(Error::new(ErrorKind::BrokenPipe, "simulated closed stderr"))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(Error::new(ErrorKind::BrokenPipe, "simulated closed stderr"))
+        }
+    }
+
+    #[test]
+    fn log_line_write_errors_are_ignored() {
+        crate::log_line!("riflo-net: log regression test");
+
+        // stderr fd'sini process içinde gerçekten kapatmak test process'indeki tüm
+        // thread'leri etkiler ve Windows/Unix'te taşınabilir değil; BrokenPipe writer
+        // kapalı stderr'in ürettiği aynı `Write::Err` dalını test eder.
+        crate::write_log_line!(ClosedStderr, "riflo-net: kapalı stderr {}", 1);
+
+        let host_name = "harness";
+        let host_caps = 0x1f;
+        let mut output = Vec::new();
+        crate::write_log_line!(
+            &mut output,
+            "riflo-net: host oturum onayı alındı — {host_name} (caps {host_caps:#x})"
+        );
+        assert_eq!(
+            String::from_utf8(output).expect("utf8"),
+            "riflo-net: host oturum onayı alındı — harness (caps 0x1f)\n"
+        );
+    }
+}

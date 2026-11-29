@@ -13,6 +13,14 @@ use riflo_protocol::InputMessage;
 use tokio::runtime::Runtime;
 use tokio::sync::{Semaphore, mpsc, watch};
 
+/// `eprintln!` kapalı stderr'da panic eder; teşhis logu write hatasını yutar.
+macro_rules! log_line {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = ::std::writeln!(::std::io::stderr().lock(), $($arg)*);
+    }};
+}
+
 // 60fps burst'lerde ~600-1800 fragment/sn — 256 kapasite ~0.25sn tampon, consumer
 // jitter'inda try_send drop'lari fragment (ve dolayisiyla tum frame) kaybi uretiyordu
 const VIDEO_CHANNEL_CAPACITY: usize = 1024;
@@ -75,9 +83,9 @@ pub extern "C" fn riflo_init() -> i32 {
             match apple_native_keyring_store::protected::Store::new() {
                 Ok(store) => {
                     keyring_core::set_default_store(store);
-                    eprintln!("riflo-ffi: ios keyring store registered");
+                    log_line!("riflo-ffi: ios keyring store registered");
                 }
-                Err(err) => eprintln!("riflo-ffi: protected store creation failed: {err}"),
+                Err(err) => log_line!("riflo-ffi: protected store creation failed: {err}"),
             }
         });
     }
@@ -517,7 +525,7 @@ fn identity() -> Option<DeviceIdentity> {
     match store.load_or_create() {
         Ok(id) => Some(id),
         Err(err) => {
-            eprintln!("riflo-ffi: keyring load_or_create failed: {err}");
+            log_line!("riflo-ffi: keyring load_or_create failed: {err}");
             None
         }
     }
@@ -543,7 +551,7 @@ fn endpoint_with_identity(role: TrustRole) -> Option<(
     let identity = match identity() {
         Some(id) => id,
         None => {
-            eprintln!("riflo-ffi: identity() failed — keychain erişimi?");
+            log_line!("riflo-ffi: identity() failed — keychain erişimi?");
             return None;
         }
     };
@@ -562,7 +570,7 @@ fn endpoint_with_identity(role: TrustRole) -> Option<(
         }),
     });
     if let Err(err) = trusted.load() {
-        eprintln!("riflo-ffi: trusted peer kayıtları yüklenemedi: {err}");
+        log_line!("riflo-ffi: trusted peer kayıtları yüklenemedi: {err}");
     }
     // tek seferlik geçiş: ayrı host listesi yoksa eski ortak listedeki eşleşmeler
     // korunur (mevcut kullanıcılar yeniden eşleşmek zorunda kalmaz)
@@ -592,7 +600,7 @@ fn endpoint_with_identity(role: TrustRole) -> Option<(
     let endpoint = match block_on_anywhere(RifloEndpoint::bind(config)) {
         Ok(ep) => ep,
         Err(err) => {
-            eprintln!("riflo-ffi: endpoint bind failed: {err}");
+            log_line!("riflo-ffi: endpoint bind failed: {err}");
             return None;
         }
     };
@@ -1927,7 +1935,7 @@ unsafe fn connect_impl(
                 if conn_probe.closed_as_untrusted() {
                     untrusted_probe.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
-                eprintln!("riflo-ffi: client session kurulumu başarısız: {err}");
+                log_line!("riflo-ffi: client session kurulumu başarısız: {err}");
                 return None;
             }
         };
