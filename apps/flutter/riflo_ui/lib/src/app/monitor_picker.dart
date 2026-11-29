@@ -179,12 +179,29 @@ class _MonitorPopover extends StatelessWidget {
           top: anchor.bottom + 8,
           child: GestureDetector(
             onTap: () {},
-            child: GlassSurface(
-              radius: RifloRadius.control,
-              shadows: RifloGlass.cardShadow,
-              child: AnimatedBuilder(
-                animation: selection,
-                builder: (context, _) {
+            // Giris animasyonu — showGlassPopover ile ayni dil: fade +
+            // 0.96->1 scale, snappyFast. TweenAnimationBuilder ilk frame'de
+            // begin'den baslar; entrance icin istenen davranis tam olarak bu.
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0, end: 1),
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : RifloMotion.snappyFast,
+              curve: Curves.easeOut,
+              builder: (context, t, child) => Opacity(
+                opacity: t,
+                child: Transform.scale(
+                  scale: 0.96 + 0.04 * t,
+                  alignment: Alignment.topCenter,
+                  child: child,
+                ),
+              ),
+              child: GlassSurface(
+                radius: RifloRadius.control,
+                shadows: RifloGlass.cardShadow,
+                child: AnimatedBuilder(
+                  animation: selection,
+                  builder: (context, _) {
                   return Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -206,7 +223,8 @@ class _MonitorPopover extends StatelessWidget {
                         ),
                     ],
                   );
-                },
+                  },
+                ),
               ),
             ),
           ),
@@ -236,33 +254,46 @@ class _MonitorRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Pressable(
+    return Pressable.builder(
       onPressed: onTap,
-      child: Container(
-        width: 210,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-        child: Row(
-          children: [
-            Icon(
-              selected ? Icons.check_circle : Icons.circle_outlined,
-              size: 13,
-              color: selected ? RifloColors.accent : RifloColors.textTertiary,
+      builder: (context, hover) {
+        return Container(
+          width: 210,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+          // Hover'da satir dolgusu guclenir — glass hover dilinin
+          // popover-ici esdegeri (satirlar cam yuzey icinde oldugu icin
+          // duz renk lerp'i; ek cam katmani gereksiz blur olurdu).
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(8),
+            color: Color.lerp(
+              const Color(0x00000000),
+              RifloColors.glassFillStrong,
+              hover,
             ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                label,
-                style: RifloTypography.callout.copyWith(
-                  color: selected
-                      ? RifloColors.textBright
-                      : RifloColors.textPrimary,
-                ),
-                overflow: TextOverflow.ellipsis,
+          ),
+          child: Row(
+            children: [
+              Icon(
+                selected ? Icons.check_circle : Icons.circle_outlined,
+                size: 13,
+                color: selected ? RifloColors.accent : RifloColors.textTertiary,
               ),
-            ),
-          ],
-        ),
-      ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  label,
+                  style: RifloTypography.callout.copyWith(
+                    color: selected
+                        ? RifloColors.textBright
+                        : RifloColors.textPrimary,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

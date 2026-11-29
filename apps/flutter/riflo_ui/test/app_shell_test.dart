@@ -360,10 +360,16 @@ void main() {
     final id = id64('b');
     backend.discovery.add(found(id, 'Office Mac'));
     await tester.pump();
+    // Bos-durum kapisi radari minimum gorunum suresince tutar — icerik
+    // gecisi minVisible + crossfade sonrasi tamamlanir.
+    await tester.pump(const Duration(milliseconds: 2100));
     expect(find.text('Office Mac'), findsOneWidget);
     expect(find.text('Found nearby'), findsOneWidget);
     backend.discovery.add(DiscoveryEvent(isFound: false, peerId: id));
     await tester.pump();
+    // Icerik -> bos gecisi crossfade ile yapilir; fade suresi gecmeden
+    // eski icerik agacini terk etmez.
+    await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Office Mac'), findsNothing);
     expect(directory.devices, isEmpty);
   });
@@ -388,6 +394,8 @@ void main() {
     await tester.showKeyboard(field);
     tester.testTextInput.enterText('123456');
     await tester.pump();
+    // Bos-durum kapisi: icerik gecisi minVisible + crossfade sonrasi tamamlanir.
+    await tester.pump(const Duration(milliseconds: 2100));
     expect(find.text('Saved devices'), findsOneWidget);
     expect(directory.deviceById(id)?.isPaired, isTrue);
   });

@@ -29,9 +29,11 @@ class GlassSurface extends StatelessWidget {
     this.blurSigma = RifloGlass.blurSigma,
     this.saturation = RifloGlass.saturation,
     this.fill,
+    this.gradient,
     this.padding = EdgeInsets.zero,
     this.shadows = const [],
     this.borderWidth = 1,
+    this.borderEmphasis = 1,
   });
 
   final Widget child;
@@ -52,9 +54,18 @@ class GlassSurface extends StatelessWidget {
   /// Dolgu override — null ise `RifloColors.glassFill`.
   final Color? fill;
 
+  /// Opak gradyan dolgu — brand gradyanli secim durumlari (secili filtre
+  /// kapsulu, oynat butonu). Verilirse [fill] ve [tint] yoksayilir; cam
+  /// kenarlik highlight'i gradyanin ustunde korunur.
+  final Gradient? gradient;
+
   final EdgeInsetsGeometry padding;
   final List<BoxShadow> shadows;
   final double borderWidth;
+
+  /// Kenarlik alpha carpani — hover'da aydinlatma icin (1 = canonical cam
+  /// kenarligi, >1 daha parlak). Hover animasyonu lerp ile surdurulebilir.
+  final double borderEmphasis;
 
   ShapeBorder get _shape =>
       shape ?? RifloRadius.shape(radius ?? RifloRadius.card);
@@ -114,9 +125,14 @@ class GlassSurface extends StatelessWidget {
             foregroundPainter: _GlassBorderPainter(
               shape: shape,
               width: borderWidth,
+              emphasis: borderEmphasis,
             ),
             child: DecoratedBox(
-              decoration: ShapeDecoration(shape: shape, color: fillColor),
+              decoration: ShapeDecoration(
+                shape: shape,
+                color: gradient == null ? fillColor : null,
+                gradient: gradient,
+              ),
               child: Padding(padding: padding, child: child),
             ),
           ),
@@ -129,13 +145,24 @@ class GlassSurface extends StatelessWidget {
 /// Ust-acik/alt-koyu cam kenarligi. Disarisi clip'le kesildigi icin 2x
 /// genislikte cizilir — net gorunen ic kenarlik [width] olur.
 class _GlassBorderPainter extends CustomPainter {
-  _GlassBorderPainter({required this.shape, required this.width});
+  _GlassBorderPainter({
+    required this.shape,
+    required this.width,
+    required this.emphasis,
+  });
 
   final ShapeBorder shape;
   final double width;
+  final double emphasis;
 
-  static const Color _top = Color(0x26FFFFFF); // beyaz %15
-  static const Color _bottom = Color(0x0DFFFFFF); // beyaz %5
+  static const double _topAlpha = 0.15; // beyaz %15
+  static const double _bottomAlpha = 0.05; // beyaz %5
+
+  static Color _scaled(double alpha, double emphasis) {
+    return const Color(0xFFFFFFFF).withValues(
+      alpha: (alpha * emphasis).clamp(0.0, 1.0),
+    );
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -149,16 +176,18 @@ class _GlassBorderPainter extends CustomPainter {
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = width * 2
-        ..shader = ui.Gradient.linear(rect.topCenter, rect.bottomCenter, const [
-          _top,
-          _bottom,
+        ..shader = ui.Gradient.linear(rect.topCenter, rect.bottomCenter, [
+          _scaled(_topAlpha, emphasis),
+          _scaled(_bottomAlpha, emphasis),
         ]),
     );
   }
 
   @override
   bool shouldRepaint(_GlassBorderPainter oldDelegate) =>
-      oldDelegate.shape != shape || oldDelegate.width != width;
+      oldDelegate.shape != shape ||
+      oldDelegate.width != width ||
+      oldDelegate.emphasis != emphasis;
 }
 
 /// Yuvarlak kose cam kart — en sik kullanilan varyant.
@@ -255,6 +284,7 @@ class GlassCircle extends StatelessWidget {
     this.size = RifloSpacing.hitTarget,
     this.tint,
     this.tintOpacity = RifloGlass.tintChip,
+    this.gradient,
   });
 
   final Widget child;
@@ -262,12 +292,17 @@ class GlassCircle extends StatelessWidget {
   final Color? tint;
   final double tintOpacity;
 
+  /// Opak gradyan dolgu — brand gradyanli oynat butonu gibi secim/aksiyon
+  /// durumlari. Verilirse tint/fill yoksayilir.
+  final Gradient? gradient;
+
   @override
   Widget build(BuildContext context) {
     return GlassSurface(
       shape: const CircleBorder(),
       tint: tint,
       tintOpacity: tintOpacity,
+      gradient: gradient,
       child: SizedBox(
         width: size,
         height: size,

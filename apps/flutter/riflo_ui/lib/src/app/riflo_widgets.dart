@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../data/device_model.dart';
@@ -22,35 +24,79 @@ Color rifloDeviceAccent(RifloDevice device, {double opacity = 0.85}) {
   ).toColor();
 }
 
+/// Basin animasyonu — `t` 0 idle, 1 tam hover; snappyFast easing ile
+/// surdurulur, boylece renk/kenarlik degisimleri ani degil yumusak olur.
+typedef PressableHoverBuilder = Widget Function(
+  BuildContext context,
+  double hover,
+);
+
 class Pressable extends StatefulWidget {
-  const Pressable({super.key, required this.child, required this.onPressed});
-  final Widget child;
+  const Pressable({super.key, required this.child, required this.onPressed})
+    : builder = null;
+
+  /// Hover-aware varyant — [builder] animasyonlu hover degeriyle cagrilir.
+  /// Dokunma/hover gerektirmeyen kullanimlar duz constructor'i kullanir.
+  const Pressable.builder({
+    super.key,
+    required this.builder,
+    required this.onPressed,
+  }) : child = null;
+
+  final Widget? child;
+  final PressableHoverBuilder? builder;
   final VoidCallback? onPressed;
 
   @override
   State<Pressable> createState() => _PressableState();
 }
 
-class _PressableState extends State<Pressable> {
+class _PressableState extends State<Pressable>
+    with SingleTickerProviderStateMixin {
   bool _pressed = false;
+  late final AnimationController _hover = AnimationController(
+    vsync: this,
+    duration: RifloMotion.snappyFast,
+    reverseDuration: RifloMotion.snappyFast,
+  );
 
   void _setPressed(bool value) {
     if (_pressed != value) setState(() => _pressed = value);
   }
 
   @override
+  void dispose() {
+    _hover.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: widget.onPressed,
-      onTapDown: widget.onPressed == null ? null : (_) => _setPressed(true),
-      onTapUp: widget.onPressed == null ? null : (_) => _setPressed(false),
-      onTapCancel: widget.onPressed == null ? null : () => _setPressed(false),
-      child: AnimatedScale(
-        scale: _pressed ? 0.97 : 1,
-        duration: RifloMotion.snappy,
-        curve: Curves.easeOutBack,
-        child: widget.child,
+    final builder = widget.builder;
+    Widget child = widget.child ?? const SizedBox.shrink();
+    return MouseRegion(
+      onEnter: (_) => _hover.forward(),
+      onExit: (_) => _hover.reverse(),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onPressed,
+        onTapDown: widget.onPressed == null ? null : (_) => _setPressed(true),
+        onTapUp: widget.onPressed == null ? null : (_) => _setPressed(false),
+        onTapCancel: widget.onPressed == null
+            ? null
+            : () => _setPressed(false),
+        child: AnimatedScale(
+          scale: _pressed ? 0.97 : 1,
+          duration: RifloMotion.snappy,
+          curve: Curves.easeOutBack,
+          child: builder == null
+              ? child
+              : AnimatedBuilder(
+                  animation: _hover,
+                  builder: (context, _) => builder(context, _hover.value),
+                  child: child,
+                ),
+        ),
       ),
     );
   }
@@ -157,6 +203,64 @@ class _ShapeStrokePainter extends CustomPainter {
       shape != old.shape || color != old.color || width != old.width;
 }
 
+/// Cam yuzey + Pressable + hover — SwiftUI `.glassEffect(...).interactive()`
+/// uzerine PressableStyle davranisinin tek-bilesen karsiligi. Hover'da dolgu
+/// glassFill'den glassFillStrong'a lerp'lenir ve kenarlik hafif aydinlanir
+/// (DeviceCard hover referansinin kucuk-kontrol olcegi). Sistematik hover
+/// coverage icin nearby pill, remote entry ve benzeri tiklanabilir cam
+/// yuzeylerin hepsi buradan gecer.
+class GlassPressable extends StatelessWidget {
+  const GlassPressable({
+    super.key,
+    required this.child,
+    required this.onPressed,
+    this.shape,
+    this.radius,
+    this.padding = EdgeInsets.zero,
+    this.tint,
+    this.tintOpacity = RifloGlass.tintChip,
+    this.shadows = const [],
+    this.borderWidth = 1,
+  });
+
+  final Widget child;
+  final VoidCallback? onPressed;
+
+  /// Tam shape kontrolu (orn. capsule). Verilirse [radius] yoksayilir.
+  final ShapeBorder? shape;
+  final double? radius;
+  final EdgeInsetsGeometry padding;
+  final Color? tint;
+  final double tintOpacity;
+  final List<BoxShadow> shadows;
+  final double borderWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    return Pressable.builder(
+      onPressed: onPressed,
+      builder: (context, hover) {
+        return GlassSurface(
+          shape: shape,
+          radius: radius,
+          tint: tint,
+          tintOpacity: tintOpacity,
+          fill: Color.lerp(
+            RifloColors.glassFill,
+            RifloColors.glassFillStrong,
+            hover,
+          ),
+          borderEmphasis: 1 + 0.6 * hover,
+          padding: padding,
+          shadows: shadows,
+          borderWidth: borderWidth,
+          child: child,
+        );
+      },
+    );
+  }
+}
+
 class RifloButton extends StatelessWidget {
   const RifloButton({
     super.key,
@@ -176,78 +280,134 @@ class RifloButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final enabled = onPressed != null && !busy;
-    final background = prominent
+    // Hover parlaklatmasi DeviceCard referansinin kucuk-kontrol olcegi:
+    // prominent'da beyaza dogru hafif lift, duz varyantta dolgu guclenir.
+    final base = prominent
         ? (destructive ? RifloColors.danger : RifloColors.accent)
-        : Colors.transparent;
-    return Pressable(
+        : RifloColors.inputFill;
+    final hovered = prominent
+        ? Color.lerp(base, RifloColors.textBright, 0.14)!
+        // duz buton zemini inputFill (white 0.08) — cam kartlarin
+        // glassFill→strong delta'sinin (+%4) esdegeri white ~0.14.
+        : const Color(0x24FFFFFF);
+    return Pressable.builder(
       onPressed: enabled ? onPressed : null,
-      child: Opacity(
-        opacity: enabled ? 1 : 0.45,
-        child: Container(
-          constraints: const BoxConstraints(
-            minHeight: RifloSpacingX.buttonMinHeight,
-          ),
-          padding: const EdgeInsets.symmetric(
-            horizontal: RifloSpacingX.buttonPaddingH,
-            vertical: RifloSpacingX.buttonPaddingV,
-          ),
-          decoration: prominent
-              ? ShapeDecoration(
-                  shape: RifloRadius.shape(RifloRadius.control),
-                  color: background,
-                )
-              : ShapeDecoration(
-                  shape: RifloRadius.shape(RifloRadius.control),
-                  color: RifloColors.inputFill,
-                ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              if (busy) ...[
-                const SizedBox(
-                  width: 12,
-                  height: 12,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: RifloColors.textBright,
+      builder: (context, hover) {
+        return Opacity(
+          opacity: enabled ? 1 : 0.45,
+          child: Container(
+            constraints: const BoxConstraints(
+              minHeight: RifloSpacingX.buttonMinHeight,
+            ),
+            padding: const EdgeInsets.symmetric(
+              horizontal: RifloSpacingX.buttonPaddingH,
+              vertical: RifloSpacingX.buttonPaddingV,
+            ),
+            decoration: ShapeDecoration(
+              shape: RifloRadius.shape(RifloRadius.control),
+              color: Color.lerp(base, hovered, enabled ? hover : 0),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (busy) ...[
+                  const SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: RifloColors.textBright,
+                    ),
+                  ),
+                  const SizedBox(width: RifloSpacingX.x8),
+                ],
+                Text(
+                  label,
+                  style: RifloTypography.calloutSemibold.copyWith(
+                    color: prominent || destructive
+                        ? RifloColors.textBright
+                        : RifloColors.textPrimary,
                   ),
                 ),
-                const SizedBox(width: RifloSpacingX.x8),
               ],
-              Text(
-                label,
-                style: RifloTypography.calloutSemibold.copyWith(
-                  color: prominent || destructive
-                      ? RifloColors.textBright
-                      : RifloColors.textPrimary,
-                ),
-              ),
-            ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
 
+/// macOS switch karsiligi — Material Switch'in Transform.scale hack'i yerine
+/// dogru olculu custom kapsul toggle. Aktif ray brand accent (blue);
+/// yesil macOS system rengi bilincli kullanilmaz (audit karari).
+///
+/// Olculer SwiftUI `.toggleStyle(.switch)` macOS canonical'ina yaklasik:
+/// ray 38x22, thumb 18, ic bosluk 2. Dis padding dokunma hedefini buyutur
+/// (gorsel olcuye dokunmaz).
 class RifloToggle extends StatelessWidget {
   const RifloToggle({super.key, required this.value, required this.onChanged});
   final bool value;
   final ValueChanged<bool>? onChanged;
 
+  static const double trackWidth = 38;
+  static const double trackHeight = 22;
+  static const double thumbSize = 18;
+  static const double inset = 2;
+
   @override
   Widget build(BuildContext context) {
-    return Transform.scale(
-      scale: 0.78,
-      child: Switch(
-        value: value,
-        onChanged: onChanged,
-        activeThumbColor: RifloColors.textBright,
-        activeTrackColor: RifloColors.online,
-        inactiveThumbColor: RifloColors.textPrimary,
-        inactiveTrackColor: RifloColors.inputFill,
-        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+    final enabled = onChanged != null;
+    return Semantics(
+      button: true,
+      toggled: value,
+      enabled: enabled,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: enabled ? () => onChanged!(!value) : null,
+        child: Padding(
+          // Hit-target genisletme — gorsel ray 38x22 kalir.
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 7),
+          child: Opacity(
+            opacity: enabled ? 1 : 0.45,
+            child: AnimatedContainer(
+              duration: RifloMotion.snappyFast,
+              curve: Curves.easeOut,
+              width: trackWidth,
+              height: trackHeight,
+              padding: const EdgeInsets.all(inset),
+              decoration: ShapeDecoration(
+                shape: RifloRadius.capsule.copyWith(
+                  side: const BorderSide(color: RifloColors.glassBorder),
+                ),
+                color: value ? RifloColors.accent : RifloColors.inputFill,
+              ),
+              child: AnimatedAlign(
+                duration: RifloMotion.snappyFast,
+                curve: Curves.easeOut,
+                alignment: value
+                    ? Alignment.centerRight
+                    : Alignment.centerLeft,
+                child: Container(
+                  width: thumbSize,
+                  height: thumbSize,
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: RifloColors.textBright,
+                    boxShadow: [
+                      BoxShadow(
+                        color: Color(0x40000000),
+                        blurRadius: 3,
+                        offset: Offset(0, 1),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -583,10 +743,16 @@ class _DeviceCardState extends State<DeviceCard> {
                                 child: AnimatedScale(
                                   scale: _hovering || widget.compact ? 1 : 0.7,
                                   duration: RifloMotion.snappyFast,
-                                  child: GlassCircle(
-                                    tint: RifloColors.accent,
-                                    tintOpacity: RifloGlass.tintPlayButton,
-                                    child: const Icon(
+                                  child: const GlassCircle(
+                                    // Brand gradyan — quality segment ve chat
+                                    // balonuyla ayni secim/aksiyon dili
+                                    // (flat accent tint yerine).
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topLeft,
+                                      end: Alignment.bottomRight,
+                                      colors: RifloColors.brandGradientColors,
+                                    ),
+                                    child: Icon(
                                       Icons.play_arrow_rounded,
                                       size: 18,
                                       color: RifloColors.textBright,
@@ -659,74 +825,72 @@ class NearbyPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Pressable(
+    return GlassPressable(
       onPressed: onPressed,
-      child: GlassSurface(
-        shape: RifloRadius.capsule,
-        padding: const EdgeInsets.only(
-          left: RifloSpacingX.nearbyPaddingLeading,
-          right: RifloSpacingX.nearbyPaddingTrailing,
-          top: RifloSpacingX.nearbyPaddingV,
-          bottom: RifloSpacingX.nearbyPaddingV,
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: RifloSpacingX.nearbyIconCircle,
-              height: RifloSpacingX.nearbyIconCircle,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                // macOS NearbyPill parity: brand gradyan %25 — soluk tint,
-                // dolu gradyan degil.
-                gradient: LinearGradient(
-                  colors: [
-                    for (final color in RifloColors.brandGradientColors)
-                      color.withValues(alpha: 0.25),
-                  ],
-                ),
-              ),
-              child: Icon(
-                device.icon,
-                size: 19,
-                color: RifloColors.textBright.withValues(alpha: 0.92),
+      shape: RifloRadius.capsule,
+      padding: const EdgeInsets.only(
+        left: RifloSpacingX.nearbyPaddingLeading,
+        right: RifloSpacingX.nearbyPaddingTrailing,
+        top: RifloSpacingX.nearbyPaddingV,
+        bottom: RifloSpacingX.nearbyPaddingV,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: RifloSpacingX.nearbyIconCircle,
+            height: RifloSpacingX.nearbyIconCircle,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              // macOS NearbyPill parity: brand gradyan %25 — soluk tint,
+              // dolu gradyan degil.
+              gradient: LinearGradient(
+                colors: [
+                  for (final color in RifloColors.brandGradientColors)
+                    color.withValues(alpha: 0.25),
+                ],
               ),
             ),
-            const SizedBox(width: RifloSpacingX.x12),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  device.displayName,
-                  style: RifloTypography.headline,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                Text(
-                  '${device.platform.label} · ${S.localNetwork}',
-                  style: RifloTypography.caption.copyWith(
-                    color: RifloColors.textSecondary,
-                  ),
-                ),
-              ],
+            child: Icon(
+              device.icon,
+              size: 19,
+              color: RifloColors.textBright.withValues(alpha: 0.92),
             ),
-            const SizedBox(width: RifloSpacingX.x12),
-            Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: RifloSpacingX.nearbyPairPaddingH,
-                vertical: RifloSpacingX.nearbyPairPaddingV,
+          ),
+          const SizedBox(width: RifloSpacingX.x12),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                device.displayName,
+                style: RifloTypography.headline,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
-              decoration: const ShapeDecoration(
-                shape: RifloRadius.capsule,
-                gradient: LinearGradient(
-                  colors: RifloColors.brandGradientColors,
+              Text(
+                '${device.platform.label} · ${S.localNetwork}',
+                style: RifloTypography.caption.copyWith(
+                  color: RifloColors.textSecondary,
                 ),
               ),
-              child: Text(S.pair, style: RifloTypography.calloutSemibold),
+            ],
+          ),
+          const SizedBox(width: RifloSpacingX.x12),
+          Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: RifloSpacingX.nearbyPairPaddingH,
+              vertical: RifloSpacingX.nearbyPairPaddingV,
             ),
-          ],
-        ),
+            decoration: const ShapeDecoration(
+              shape: RifloRadius.capsule,
+              gradient: LinearGradient(
+                colors: RifloColors.brandGradientColors,
+              ),
+            ),
+            child: Text(S.pair, style: RifloTypography.calloutSemibold),
+          ),
+        ],
       ),
     );
   }
@@ -807,6 +971,178 @@ class _RadarIconState extends State<RadarIcon>
             border: Border.all(color: RifloColors.cyan.withValues(alpha: 0.24)),
           ),
           child: Icon(widget.icon, size: 32, color: RifloColors.cyan),
+        ),
+      ),
+    );
+  }
+}
+
+/// Bos-durum kapsiyi — emptyChild'i minimum gorunum suresince tutar.
+///
+/// mDNS LAN'da ilk cihazi 100-300ms icinde dusurdugu icin bos-kutuphane
+/// radari kapi olmadan flash'lanir; kullanici taramanin gercekten calisip
+/// calismadigini algilayamaz. Kapi sozlesmesi:
+///   - Bos durum gorunurde en az [minVisible] kalir; icerik bu sure icinde
+///     gelirse gecis, sure dolunca crossfade ile yapilir.
+///   - Bos durum [minVisible]'i zaten astiysa icerik gelir gelmez crossfade.
+///   - Sayfa hic bos acilmadiysa (paired cihazlarla baslangic) kapi hic
+///     devreye girmez — icerik beklemeden dogrudan gosterilir.
+///   - Her bos-episode kendi sayacini baslatir (cihaz kaybolup geri gelme
+///     flash'i da ayni sekilde yumusatilir).
+class EmptyStateGate extends StatefulWidget {
+  const EmptyStateGate({
+    super.key,
+    required this.empty,
+    required this.emptyChild,
+    required this.child,
+    this.minVisible = RifloMotion.emptyStateMinVisible,
+    this.fadeDuration = RifloMotion.snappy,
+  });
+
+  final bool empty;
+  final Widget emptyChild;
+  final Widget child;
+  final Duration minVisible;
+  final Duration fadeDuration;
+
+  @override
+  State<EmptyStateGate> createState() => _EmptyStateGateState();
+}
+
+class _EmptyStateGateState extends State<EmptyStateGate> {
+  late bool _showingEmpty = widget.empty;
+  bool _minElapsed = false;
+  bool _exitPending = false;
+  Timer? _minTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    if (_showingEmpty) _startEpisode();
+  }
+
+  void _startEpisode() {
+    _minTimer?.cancel();
+    _minElapsed = false;
+    _minTimer = Timer(widget.minVisible, () {
+      if (!mounted) return;
+      setState(() {
+        _minElapsed = true;
+        if (_exitPending) {
+          _showingEmpty = false;
+          _exitPending = false;
+        }
+      });
+    });
+  }
+
+  @override
+  void didUpdateWidget(EmptyStateGate oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.empty == _showingEmpty) return;
+    if (widget.empty) {
+      // Icerik -> bos: gecikme yok, crossfade ile bos duruma don.
+      setState(() => _showingEmpty = true);
+      _startEpisode();
+    } else if (_minElapsed) {
+      setState(() => _showingEmpty = false);
+    } else {
+      // Minimum sure dolmadi — radar gorunurde kalir, sayac ciktiyi tetikler.
+      setState(() => _exitPending = true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _minTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedSwitcher(
+      duration: widget.fadeDuration,
+      child: KeyedSubtree(
+        key: ValueKey(_showingEmpty ? 'empty' : 'content'),
+        child: _showingEmpty ? widget.emptyChild : widget.child,
+      ),
+    );
+  }
+}
+
+/// Kutuphane header'i tarama mikro-gostergesi — kucuk radar nabzi.
+/// Gorunurluk penceresi library_page'de zaman-kutulu kurulur (discovery
+/// hic durmadigi icin kalici sinyal yok); bu widget yalniz cizim+animasyon.
+class ScanningPulse extends StatefulWidget {
+  const ScanningPulse({super.key, this.size = 14});
+
+  final double size;
+
+  @override
+  State<ScanningPulse> createState() => _ScanningPulseState();
+}
+
+class _ScanningPulseState extends State<ScanningPulse>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: RifloMotion.statusPulse,
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!MediaQuery.disableAnimationsOf(context) && !_controller.isAnimating) {
+      _controller.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ring = widget.size;
+    return SizedBox(
+      width: ring,
+      height: ring,
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, child) {
+          return Stack(
+            alignment: Alignment.center,
+            clipBehavior: Clip.none,
+            children: [
+              Transform.scale(
+                scale: 0.45 + _controller.value * 0.75,
+                child: Opacity(
+                  opacity: 1 - _controller.value,
+                  child: Container(
+                    width: ring,
+                    height: ring,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                        color: RifloColors.cyan.withValues(alpha: 0.5),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              child!,
+            ],
+          );
+        },
+        child: Container(
+          width: ring * 0.34,
+          height: ring * 0.34,
+          decoration: const BoxDecoration(
+            shape: BoxShape.circle,
+            color: RifloColors.cyan,
+          ),
         ),
       ),
     );
@@ -933,7 +1269,7 @@ class FilterBar extends StatelessWidget {
   }
 }
 
-class _FilterChip extends StatefulWidget {
+class _FilterChip extends StatelessWidget {
   const _FilterChip({
     required this.label,
     required this.selected,
@@ -945,29 +1281,32 @@ class _FilterChip extends StatefulWidget {
   final VoidCallback onPressed;
 
   @override
-  State<_FilterChip> createState() => _FilterChipState();
-}
-
-class _FilterChipState extends State<_FilterChip> {
-  bool _hovering = false;
-
-  @override
   Widget build(BuildContext context) {
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovering = true),
-      onExit: (_) => setState(() => _hovering = false),
-      child: Pressable(
-        onPressed: widget.onPressed,
-        child: GlassSurface(
+    return Pressable.builder(
+      onPressed: onPressed,
+      builder: (context, hover) {
+        return GlassSurface(
           shape: RifloRadius.capsule,
-          tint: widget.selected ? RifloColors.accent : null,
-          tintOpacity: RifloGlass.tintFilterActive,
-          fill: widget.selected
-              ? Colors.transparent
-              : _hovering
-              ? RifloColors.glassFillStrong
-              : Colors.transparent,
-          borderWidth: 0,
+          // Secili kapsul brand gradyan — quality segment + chat balonu +
+          // oynat butonuyla ayni secim dili (flat accent tint yerine).
+          gradient: selected
+              ? const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: RifloColors.brandGradientColors,
+                )
+              : null,
+          fill: selected
+              ? null
+              : Color.lerp(
+                  const Color(0x00000000),
+                  RifloColors.glassFillStrong,
+                  hover,
+                ),
+          // Secimsiz chip'ler artik ciplak metin degil — cam kenarligin
+          // ince kapsul siniry cizgisi her durumda gorunur.
+          borderWidth: 1,
+          borderEmphasis: 1 + 0.6 * hover,
           padding: const EdgeInsets.symmetric(
             horizontal: RifloSpacing.filterChipPaddingH,
             vertical: RifloSpacing.filterChipPaddingV,
@@ -975,14 +1314,76 @@ class _FilterChipState extends State<_FilterChip> {
           child: AnimatedDefaultTextStyle(
             duration: RifloMotion.snappyFast,
             style: RifloTypography.captionSemibold.copyWith(
-              color: widget.selected || _hovering
+              color: selected || hover > 0.5
                   ? RifloColors.textBright
                   : RifloColors.textPrimary,
             ),
-            child: Text(widget.label),
+            child: Text(label),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Cam onay dialogu — pairing sheet estetigiyle tutarli yikici-aksiyon
+/// onaylama yuzeyi. Material AlertDialog kalintisinin glass karsiligi;
+/// library ve settings'teki cihaz-unutma onaylari tek yuzeyden gecer.
+///
+/// true: kullanici onayladi; false/null: vazgecti ya da disari tikladi.
+Future<bool?> showRifloConfirmDialog(
+  BuildContext context, {
+  required String title,
+  required String message,
+  required String confirmLabel,
+}) {
+  return showDialog<bool>(
+    context: context,
+    barrierColor: Colors.black.withValues(alpha: 0.55),
+    builder: (_) => Dialog(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      insetPadding: const EdgeInsets.all(24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(
+          maxWidth: RifloSpacingX.dialogMaxWidth,
+        ),
+        child: GlassCard(
+          radius: RifloRadius.hero,
+          padding: const EdgeInsets.all(RifloSpacing.sheetPadding),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: RifloTypography.sheetTitle),
+              const SizedBox(height: RifloSpacingX.x10),
+              Text(
+                message,
+                style: RifloTypography.body.copyWith(
+                  color: RifloColors.textSecondary,
+                ),
+              ),
+              const SizedBox(height: RifloSpacingX.x20),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  RifloButton(
+                    label: S.cancel,
+                    onPressed: () => Navigator.of(context).pop(false),
+                  ),
+                  const SizedBox(width: RifloSpacingX.x10),
+                  RifloButton(
+                    label: confirmLabel,
+                    prominent: true,
+                    destructive: true,
+                    onPressed: () => Navigator.of(context).pop(true),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
       ),
-    );
-  }
+    ),
+  );
 }

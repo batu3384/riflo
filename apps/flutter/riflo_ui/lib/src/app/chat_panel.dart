@@ -230,8 +230,17 @@ class _ChatBubble extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               decoration: ShapeDecoration(
                 shape: RifloRadius.shape(18),
+                // Kendi mesaj balonu brand gradyan — macOS SessionChrome
+                // `.fill(Riflo.brand)` parity'si (flat accent yerine).
+                gradient: fromMe
+                    ? const LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: RifloColors.brandGradientColors,
+                      )
+                    : null,
                 color: fromMe
-                    ? RifloColors.accent
+                    ? null
                     : RifloColors.textBright.withValues(alpha: 0.10),
               ),
               child: Row(

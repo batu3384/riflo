@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../data/device_directory.dart';
@@ -24,6 +26,42 @@ class LibraryPage extends StatefulWidget {
 class _LibraryPageState extends State<LibraryPage> {
   String _filter = 'all';
 
+  // Tarama mikro-gostergesi — discovery hic durmadigi icin "tarama aktif"
+  // kalici sinyal degildir. Gosterge sayfa acilisinda directory ready olduktan
+  // sonraki ilk-tarama penceresini (RifloMotion.scanWindow) temsil eder;
+  // pencerenin dogrulugu: bu surede mDNS browse gercekten aktif ve ilk
+  // yanitlar henuz oturmus olmayabilir. Sayfa-state'i ziyaret kapsamlidir.
+  bool _scanning = false;
+  bool _scanWindowStarted = false;
+  Timer? _scanTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.directory.addListener(_syncScanWindow);
+    _syncScanWindow();
+  }
+
+  void _syncScanWindow() {
+    if (_scanWindowStarted ||
+        widget.directory.status != DirectoryStatus.ready) {
+      return;
+    }
+    _scanWindowStarted = true;
+    _scanning = true;
+    _scanTimer = Timer(RifloMotion.scanWindow, () {
+      if (!mounted) return;
+      setState(() => _scanning = false);
+    });
+  }
+
+  @override
+  void dispose() {
+    _scanTimer?.cancel();
+    widget.directory.removeListener(_syncScanWindow);
+    super.dispose();
+  }
+
   Future<void> _open(RifloDevice device) async {
     if (!device.isPaired) {
       final paired = await showPairingSheet(context, widget.directory, device);
@@ -47,29 +85,11 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 
   Future<void> _confirmForget(RifloDevice device) async {
-    final yes = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: RifloColorsX.menuSurface,
-        title: Text(S.forgetDeviceTitle, style: RifloTypography.sheetTitle),
-        content: Text(
-          S.forgetDeviceMessage(device.displayName),
-          style: RifloTypography.body.copyWith(
-            color: RifloColors.textSecondary,
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(S.cancel),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: RifloColors.danger),
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(S.forget),
-          ),
-        ],
-      ),
+    final yes = await showRifloConfirmDialog(
+      context,
+      title: S.forgetDeviceTitle,
+      message: S.forgetDeviceMessage(device.displayName),
+      confirmLabel: S.forget,
     );
     if (yes == true) await widget.directory.forget(device);
   }
@@ -216,6 +236,20 @@ class _LibraryPageState extends State<LibraryPage> {
                               ),
                             ),
                           ),
+                          // Tarama mikro-gostergesi — ilk-tarama penceresinde
+                          // (scanWindow) gorunur, sonra fade ile kaybolur.
+                          // Bos kutuphanede buyuk radar ayni mesaji tasidigi
+                          // icin burada yalniz icerik varken anlamli.
+                          AnimatedOpacity(
+                            opacity: _scanning ? 1 : 0,
+                            duration: RifloMotion.snappy,
+                            child: const Padding(
+                              padding: EdgeInsets.only(
+                                left: RifloSpacingX.x8,
+                              ),
+                              child: ScanningPulse(),
+                            ),
+                          ),
                         ],
                       ),
                       // macOS LibraryView siralama parity: header → paylasim
@@ -238,85 +272,120 @@ class _LibraryPageState extends State<LibraryPage> {
                       const SizedBox(
                         height: RifloSpacing.librarySectionSpacing,
                       ),
-                      if (libraryEmpty)
-                        const Padding(
+                      // Bos-durum kapisi: radar minimum gorunum suresiyle
+                      // korunur; icerik gecisi crossfade. Paired cihazlarla
+                      // acilan sayfada kapi hic devreye girmez.
+                      EmptyStateGate(
+                        empty: libraryEmpty,
+                        emptyChild: const Padding(
                           padding: EdgeInsets.only(top: 38),
                           child: EmptyLibraryState(),
-                        )
-                      else ...[
-                        if (nearby.isNotEmpty) ...[
-                          const SizedBox(height: RifloSpacingX.x18),
-                          SectionHeader(
-                            title: S.foundNearby,
-                            detail: S.tapToPair,
-                          ),
-                          const SizedBox(height: RifloSpacingX.x10),
-                          Wrap(
-                            spacing: RifloSpacingX.x10,
-                            runSpacing: RifloSpacingX.x10,
-                            children: [
-                              for (final device in nearby)
-                                NearbyPill(
-                                  device: device,
-                                  onPressed: () => _open(device),
-                                ),
-                            ],
-                          ),
-                        ],
-                        if (pairedAll.isNotEmpty) ...[
-                          const SizedBox(
-                            height: RifloSpacing.librarySectionSpacing,
-                          ),
-                          // macOS LibraryView parity: filtre chipleri
-                          // "Kayıtlı cihazlar" baslik satirinin icinde,
-                          // dar duzende alta kayar.
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              Expanded(
-                                child: SectionHeader(title: S.savedDevices),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (nearby.isNotEmpty) ...[
+                              const SizedBox(height: RifloSpacingX.x18),
+                              SectionHeader(
+                                title: S.foundNearby,
+                                detail: S.tapToPair,
                               ),
-                              FilterBar(
-                                selected: _filter,
-                                onChanged: (value) =>
-                                    setState(() => _filter = value),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: RifloSpacingX.x14),
-                          _DeviceGrid(
-                            compact: compact,
-                            devices: paired,
-                            activeSessionIds:
-                                widget.directory.activeClientSessionIds,
-                            onOpen: _open,
-                            onWake: _wake,
-                            onForget: _confirmForget,
-                          ),
-                        ],
-                        if (filterEmpty)
-                          SizedBox(
-                            height: RifloSpacingX.filterEmptyMinHeight,
-                            child: Center(
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
+                              const SizedBox(height: RifloSpacingX.x10),
+                              Wrap(
+                                spacing: RifloSpacingX.x10,
+                                runSpacing: RifloSpacingX.x10,
                                 children: [
-                                  Text(
-                                    S.noDevicesInFilter,
-                                    style: RifloTypography.body.copyWith(
-                                      color: RifloColors.textSecondary,
+                                  for (final device in nearby)
+                                    NearbyPill(
+                                      device: device,
+                                      onPressed: () => _open(device),
+                                    ),
+                                ],
+                              ),
+                            ],
+                            if (pairedAll.isNotEmpty) ...[
+                              const SizedBox(
+                                height: RifloSpacing.librarySectionSpacing,
+                              ),
+                              // macOS LibraryView parity: filtre chipleri
+                              // "Kayıtlı cihazlar" baslik satirinin icinde,
+                              // dar duzende alta kayar.
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: [
+                                  Expanded(
+                                    child: SectionHeader(
+                                      title: S.savedDevices,
                                     ),
                                   ),
-                                  TextButton(
-                                    onPressed: () =>
-                                        setState(() => _filter = 'all'),
-                                    child: Text(S.showAllDevices),
+                                  FilterBar(
+                                    selected: _filter,
+                                    onChanged: (value) =>
+                                        setState(() => _filter = value),
                                   ),
                                 ],
                               ),
-                            ),
-                          ),
-                      ],
+                              const SizedBox(height: RifloSpacingX.x14),
+                            ],
+                            if (pairedAll.isNotEmpty || filterEmpty)
+                              // Filtre degisiminde grid aninda swap olmaz —
+                              // snappy crossfade. Key yalniz filtre+empty
+                              // durumunu tasir; cihaz verisi degisimleri
+                              // (online/offline) animasyon tetiklemez.
+                              AnimatedSwitcher(
+                                duration: RifloMotion.snappy,
+                                child: filterEmpty
+                                    ? KeyedSubtree(
+                                        key: ValueKey(
+                                          'filter-empty-$_filter',
+                                        ),
+                                        child: SizedBox(
+                                          height: RifloSpacingX
+                                              .filterEmptyMinHeight,
+                                          child: Center(
+                                            child: Column(
+                                              mainAxisSize:
+                                                  MainAxisSize.min,
+                                              children: [
+                                                Text(
+                                                  S.noDevicesInFilter,
+                                                  style: RifloTypography.body
+                                                      .copyWith(
+                                                        color: RifloColors
+                                                            .textSecondary,
+                                                      ),
+                                                ),
+                                                TextButton(
+                                                  onPressed: () => setState(
+                                                    () => _filter = 'all',
+                                                  ),
+                                                  child: Text(
+                                                    S.showAllDevices,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                    : KeyedSubtree(
+                                        key: ValueKey('grid-$_filter'),
+                                        child: _DeviceGrid(
+                                          compact: compact,
+                                          devices: paired,
+                                          activeSessionIds: widget
+                                              .directory
+                                              .activeClientSessionIds,
+                                          onOpen: _open,
+                                          onWake: _wake,
+                                          onForget: _confirmForget,
+                                        ),
+                                      ),
+                              ),
+                          ],
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -425,44 +494,42 @@ class RemoteEntryCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Pressable(
+    return GlassPressable(
       onPressed: onPressed,
-      child: GlassCard(
-        radius: RifloRadius.remoteEntry,
-        padding: const EdgeInsets.all(RifloSpacing.remoteEntryPadding),
-        child: Row(
-          children: [
-            GlassCircle(
-              size: 40,
-              child: ShaderMask(
-                blendMode: BlendMode.srcIn,
-                shaderCallback: (rect) => const LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: RifloColors.brandGradientColors,
-                ).createShader(rect),
-                child: const Icon(Icons.language, size: 19),
-              ),
+      radius: RifloRadius.remoteEntry,
+      padding: const EdgeInsets.all(RifloSpacing.remoteEntryPadding),
+      child: Row(
+        children: [
+          GlassCircle(
+            size: 40,
+            child: ShaderMask(
+              blendMode: BlendMode.srcIn,
+              shaderCallback: (rect) => const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: RifloColors.brandGradientColors,
+              ).createShader(rect),
+              child: const Icon(Icons.language, size: 19),
             ),
-            const SizedBox(width: RifloSpacingX.x12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(S.connectOtherNetwork, style: RifloTypography.headline),
-                  const SizedBox(height: 2),
-                  Text(
-                    S.connectOtherNetworkDetail,
-                    style: RifloTypography.caption.copyWith(
-                      color: RifloColors.textSecondary,
-                    ),
+          ),
+          const SizedBox(width: RifloSpacingX.x12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(S.connectOtherNetwork, style: RifloTypography.headline),
+                const SizedBox(height: 2),
+                Text(
+                  S.connectOtherNetworkDetail,
+                  style: RifloTypography.caption.copyWith(
+                    color: RifloColors.textSecondary,
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
-            const Icon(Icons.chevron_right, color: RifloColors.textSecondary),
-          ],
-        ),
+          ),
+          const Icon(Icons.chevron_right, color: RifloColors.textSecondary),
+        ],
       ),
     );
   }

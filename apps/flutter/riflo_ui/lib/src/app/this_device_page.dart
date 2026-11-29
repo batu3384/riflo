@@ -79,13 +79,19 @@ class _ThisDevicePageState extends State<ThisDevicePage> {
     }
   }
 
+  // Kopyalama geri bildirimi — SnackBar Material kalintisi yerine settings
+  // sayfasindaki inline etiket mekanizmasi: buton etiketi 1.6sn "Kopyalandı"
+  // kalir. Iki kopya noktasi (internet erisimi butonu + kimlik ikonu) ayni
+  // peerId'yi kopyaladigi icin tek bayrak yeterli.
+  bool _copied = false;
+
   Future<void> _copy(String value) async {
     await Clipboard.setData(ClipboardData(text: value));
-    if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(S.copied), duration: const Duration(seconds: 1)),
-      );
-    }
+    if (!mounted) return;
+    setState(() => _copied = true);
+    Future<void>.delayed(const Duration(milliseconds: 1600), () {
+      if (mounted) setState(() => _copied = false);
+    });
   }
 
   void _disconnectAll() {
@@ -161,6 +167,7 @@ class _ThisDevicePageState extends State<ThisDevicePage> {
                     const SizedBox(height: RifloSpacing.thisMacSectionSpacing),
                     _InternetAccessCard(
                       peerId: local.peerId,
+                      copied: _copied,
                       onCopy: () => _copy(local.peerId),
                     ),
                     const SizedBox(height: RifloSpacing.thisMacSectionSpacing),
@@ -172,6 +179,7 @@ class _ThisDevicePageState extends State<ThisDevicePage> {
                   _HostOptionsCard(
                     directory: widget.directory,
                     peerId: local.peerId,
+                    copied: _copied,
                     onCopy: () => _copy(local.peerId),
                   ),
                 ],
@@ -373,8 +381,13 @@ class _PairingCard extends StatelessWidget {
 }
 
 class _InternetAccessCard extends StatelessWidget {
-  const _InternetAccessCard({required this.peerId, required this.onCopy});
+  const _InternetAccessCard({
+    required this.peerId,
+    required this.copied,
+    required this.onCopy,
+  });
   final String peerId;
+  final bool copied;
   final VoidCallback onCopy;
 
   @override
@@ -401,7 +414,7 @@ class _InternetAccessCard extends StatelessWidget {
           ),
           const SizedBox(height: RifloSpacingX.x8),
           RifloButton(
-            label: S.copyIdentity,
+            label: copied ? S.copied : S.copyIdentity,
             onPressed: peerId.isEmpty ? null : onCopy,
           ),
         ],
@@ -460,10 +473,12 @@ class _HostOptionsCard extends StatelessWidget {
   const _HostOptionsCard({
     required this.directory,
     required this.peerId,
+    required this.copied,
     required this.onCopy,
   });
   final RifloDirectory directory;
   final String peerId;
+  final bool copied;
   final VoidCallback onCopy;
 
   void _update(
@@ -541,8 +556,14 @@ class _HostOptionsCard extends StatelessWidget {
               ),
               IconButton(
                 onPressed: peerId.isEmpty ? null : onCopy,
-                icon: const Icon(Icons.copy_rounded, size: 17),
-                color: RifloColors.textSecondary,
+                // Inline kopyalama geri bildirimi — ikon kisa sureligine
+                // check'e doner (settings'in etiket mekanizmasinin ikon
+                // esdegeri); SnackBar kullanilmaz.
+                icon: Icon(
+                  copied ? Icons.check_rounded : Icons.copy_rounded,
+                  size: 17,
+                ),
+                color: copied ? RifloColors.online : RifloColors.textSecondary,
               ),
             ],
           ),

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../data/device_directory.dart';
+import '../data/device_model.dart';
 import '../theme/riflo_theme.dart';
 import '../theme/riflo_theme_ext.dart';
 import 'riflo_l10n.dart';
@@ -48,6 +49,19 @@ class _SettingsPageState extends State<SettingsPage> {
     Future<void>.delayed(const Duration(milliseconds: 1600), () {
       if (mounted) setState(() => _copied = false);
     });
+  }
+
+  /// Yikici aksiyon — eslesme kaydi silinir ve varsa aktif oturum kapanir;
+  /// onay dialogu olmadan dogrudan forget cagrilmasi audit'te kritik
+  /// bulguydu. Mesaj library varyantindan farkli: oturum kapanisi da soylenir.
+  Future<void> _confirmForget(RifloDevice device) async {
+    final yes = await showRifloConfirmDialog(
+      context,
+      title: S.forgetDeviceTitle,
+      message: S.forgetDeviceMessageSession(device.displayName),
+      confirmLabel: S.forget,
+    );
+    if (yes == true) await widget.directory.forget(device);
   }
 
   @override
@@ -239,7 +253,7 @@ class _SettingsPageState extends State<SettingsPage> {
                                       ),
                                       TextButton(
                                         onPressed: () =>
-                                            widget.directory.forget(device),
+                                            _confirmForget(device),
                                         child: Text(
                                           S.forget,
                                           style: const TextStyle(

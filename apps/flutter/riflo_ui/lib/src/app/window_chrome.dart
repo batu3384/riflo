@@ -143,6 +143,19 @@ class WindowsCaptionController extends ChangeNotifier {
   }
 }
 
+/// Caption strip gorunurluk kontrolu — oturum tam-ekran (fullscreen) gibi
+/// overlay modlari strip'i gizlemek icin `value = false` yapar, cikista
+/// true'ya dondurur. `glassPopoverDepth` ile ayni paylasilan-notifier kalibi.
+///
+/// Sozlesme:
+/// - Flutter tarafi: strip cizimi ve ust padding bu notifier'a baglidir;
+///   false iken child tam yukseklikte render edilir.
+/// - Native taraf: ust 38px'in HTTRANSPARENT caption hit-test bolgesi
+///   runner'indadir (`riflo/window` kanali) — strip gizliyken native
+///   davranisin da guncellenmesi runner implementasyonuna baglidir; bu
+///   notifier yalniz Flutter render katmanini kontrol eder.
+final ValueNotifier<bool> windowsCaptionStripVisible = ValueNotifier(true);
+
 /// Child widget'in ustune 38 logical px Windows caption boslugu ekler ve
 /// strip'i overlay cizer. Sidebar tam yukseklikte kalir; boylece macOS
 /// reference'taki unified sidebar+content gorunumu korunur.
@@ -153,6 +166,7 @@ class WindowsCaptionOverlay extends StatelessWidget {
     this.enabled,
     this.controller,
     this.stripColor = RifloColors.meshGrayLow,
+    this.visibility,
   });
 
   final Widget child;
@@ -165,28 +179,41 @@ class WindowsCaptionOverlay extends StatelessWidget {
   /// alt-kose rengiyle tonally devam eder; oturum sayfasi siyah override eder.
   final Color stripColor;
 
+  /// Strip gorunurluk kaynagi — null ise paylasilan
+  /// [windowsCaptionStripVisible] kullanilir. Testler izole notifier
+  /// enjekte edebilir.
+  final ValueListenable<bool>? visibility;
+
   @override
   Widget build(BuildContext context) {
     final active = enabled ?? isWindowsDesktop();
     if (!active) return child;
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(top: kWindowsCaptionHeight),
-          child: child,
-        ),
-        Positioned(
-          top: 0,
-          left: 0,
-          right: 0,
-          height: kWindowsCaptionHeight,
-          child: ColoredBox(
-            color: stripColor,
-            child: WindowsCaptionStrip(controller: controller),
-          ),
-        ),
-      ],
+    return ValueListenableBuilder<bool>(
+      valueListenable: visibility ?? windowsCaptionStripVisible,
+      builder: (context, visible, _) {
+        // Fullscreen gibi overlay modlarinda strip ve padding tamamen kalkar —
+        // child tam yukseklige genisler.
+        if (!visible) return child;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: kWindowsCaptionHeight),
+              child: child,
+            ),
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              height: kWindowsCaptionHeight,
+              child: ColoredBox(
+                color: stripColor,
+                child: WindowsCaptionStrip(controller: controller),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }
