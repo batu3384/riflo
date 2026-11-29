@@ -57,6 +57,58 @@ fn dbglog(msg: &str) {
     }
 }
 
+/// Windows GUI sürecinde stdout/stderr kapalı bir pipe olabilir; Rust'ın
+/// `eprintln!`/`println!` makroları yazım hatasında panic eder. riflo-net'in
+/// sıradan session logları iş mantığını öldürmemeli — stdio'yu küçük bir log
+/// dosyasına bağla.
+#[cfg(target_os = "windows")]
+fn ensure_windows_stdio_redirected() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        use windows::Win32::Storage::FileSystem::{
+            CreateFileW, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE, FILE_SHARE_MODE,
+            FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        use windows::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+
+        let path = app_data_dir().join("riflo-flutter-stdio.log");
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let share_mode = FILE_SHARE_MODE(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0);
+        let handle = unsafe {
+            CreateFileW(
+                windows::core::PCWSTR(wide.as_ptr()),
+                FILE_GENERIC_WRITE.0,
+                share_mode,
+                None,
+                CREATE_ALWAYS,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        };
+        match handle {
+            Ok(handle) => {
+                let stderr = unsafe { SetStdHandle(STD_ERROR_HANDLE, handle) };
+                let stdout = unsafe { SetStdHandle(STD_OUTPUT_HANDLE, handle) };
+                if stderr.is_err() || stdout.is_err() {
+                    dbglog("stdio: windows stdout/stderr log dosyasina baglanamadi");
+                }
+            }
+            Err(err) => dbglog(&format!("stdio: windows log dosyasi acilamadi: {err}")),
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+fn ensure_windows_stdio_redirected() {}
+
 /// Spike dilim 1: crypto katmani — sync, tokio gerektirmez.
 pub fn generate_peer_id_hex() -> String {
     let identity = riflo_crypto::DeviceIdentity::generate().expect("identity");
@@ -332,6 +384,7 @@ fn sanitized_device_name(name: &str) -> String {
 }
 
 async fn ensure_spike_state(device_name: Option<String>) -> anyhow::Result<Arc<SpikeState>> {
+    ensure_windows_stdio_redirected();
     if let Some(existing) = spike_state().lock().expect("state").as_ref() {
         if let Some(name) = device_name {
             *existing.device_name.lock().expect("device-name") = sanitized_device_name(&name);
