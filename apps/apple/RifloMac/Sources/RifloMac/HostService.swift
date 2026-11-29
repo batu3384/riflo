@@ -126,7 +126,7 @@ final class HostService {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let name = self.controller?.handleTrustedPeers.first { $0.id == peerHex }?.name
-                let approval = Approval(id: requestId, deviceName: name.flatMap { $0.isEmpty ? nil : $0 } ?? "Bilinmeyen cihaz")
+                let approval = Approval(id: requestId, deviceName: name.flatMap { $0.isEmpty ? nil : $0 } ?? L10n.s("Bilinmeyen cihaz"))
                 // aynı anda ikinci istek gelirse ilki ezilmesin: sıraya alınır
                 if self.pendingApproval == nil { self.pendingApproval = approval } else { self.approvalQueue.append(approval) }
                 self.onPrompt()

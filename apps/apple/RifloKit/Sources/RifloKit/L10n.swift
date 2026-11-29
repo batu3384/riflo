@@ -348,6 +348,7 @@ public enum L10n {
         "Tam ekran": "Full screen",
         "Tam ekran (⌃⌘F)": "Full screen (⌃⌘F)",
         "Bilgisayar": "Computer",
+        "Bilinmeyen cihaz": "Unknown device",
         "QR kodu tara": "Scan QR code",
         "ya da kimlikle": "or use an identity",
         "riflo-dosya": "riflo-file",
