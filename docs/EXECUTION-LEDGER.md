@@ -224,3 +224,9 @@ Flutter SDK: /Users/batuhanyuksel/flutter-sdk/bin/flutter (PATHte degil — tam 
 - flutter tarafi ilk kez windows compile dogrulamasi bekliyor: tray_icon.cpp/resource.h/cfg(windows) rust mic+terminate-all
 - ios sifir-degisiklik (shared riflokit mirasi) — dogru sonuc, TR+EN screenshot kanitli
 - sonraki: pc compile+visual verify (SA a05c44a8), macos release rebuild, dogfooding
+
+## Checkpoint 25 — wave2 pc compile+visual verify TAM PASS
+- ce39fd2 pc'de derlendi: tray cpp/rc/ico + cfg(windows) rust (terminate-all, wasapi mic) ilk kez compile — hata yok
+- gorsel: library dedupe/filter-hover/glass-circle, sidebar capsule+ikon ayrimi, caption tonal #0D0D0D, this-device hero windows glyph, tray menu TAM TURKCE + state icon, settings dropdown tonal — hepsi PASS
+- bulunan kusurlar: (1) offline trusted cihaz platform ikonu generic — trust.rs'de platform alani persist edilmiyor (core data-model gap, backlog); (2)+(3) yalan yesil dot'lar — SA 386dd34b fix'te; (4) auto-hide jump-click race — kozmetik, not edildi
+- macos release rebuild tamam (dist/Riflo.app taze) — notarization yine credential bekliyor (kullanici aksiyonu)

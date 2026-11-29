@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:riflo_ui/src/app/pairing_sheet.dart';
 import 'package:riflo_ui/src/app/riflo_shell.dart';
 import 'package:riflo_ui/src/app/riflo_widgets.dart';
+import 'package:riflo_ui/src/app/this_device_page.dart';
 import 'package:riflo_ui/src/data/device_directory.dart';
 import 'package:riflo_ui/src/data/device_model.dart';
 import 'package:riflo_ui/src/data/riflo_backend.dart';
@@ -241,6 +242,56 @@ void main() {
     await tester.tap(find.text('Disconnect all'));
     await tester.pump();
     expect(backend.terminateAllCalls, 1);
+  });
+
+  testWidgets('this-device trust list dot reflects real presence', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    Future<Color> pumpClientDot({required bool online}) async {
+      final backend = FakeBackend();
+      backend.local = backend.local.copyWith(sharingEnabled: true);
+      final id = id64(online ? 'g' : 'h');
+      backend.trusted[id] = TrustedPeerInfo(
+        id: id,
+        name: online ? 'Online trusted' : 'Offline trusted',
+        pairedAtUnix: 1,
+        lastUsedUnix: 0,
+        revoked: false,
+      );
+      final directory = RifloDirectory(
+        backend: backend,
+        deviceName: 'Test Mac',
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildRifloTheme(),
+          home: Scaffold(body: ThisDevicePage(directory: directory)),
+        ),
+      );
+      await tester.pump();
+      await directory.start();
+      if (online) {
+        backend.discovery.add(found(id, 'Online trusted'));
+      }
+      await tester.pump();
+
+      final dots = tester
+          .widgetList<StatusDot>(find.byType(StatusDot))
+          .where((dot) => dot.size == 6)
+          .toList();
+      expect(dots, hasLength(1));
+      final color = dots.single.color;
+      await tester.pumpWidget(const SizedBox.shrink());
+      directory.dispose();
+      return color;
+    }
+
+    expect(await pumpClientDot(online: false), RifloColors.statusOff);
+    expect(await pumpClientDot(online: true), RifloColors.online);
   });
 
   testWidgets('library summary tek yuzeyde kalir ve paired-only sayar', (

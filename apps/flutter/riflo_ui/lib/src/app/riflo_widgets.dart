@@ -278,10 +278,22 @@ class _StatusDotState extends State<StatusDot>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (widget.pulsing &&
-        !MediaQuery.disableAnimationsOf(context) &&
-        !_controller.isAnimating) {
-      _controller.repeat(reverse: true);
+    _syncPulse();
+  }
+
+  @override
+  void didUpdateWidget(StatusDot oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _syncPulse();
+  }
+
+  void _syncPulse() {
+    final shouldPulse =
+        widget.pulsing && !MediaQuery.disableAnimationsOf(context);
+    if (shouldPulse) {
+      if (!_controller.isAnimating) _controller.repeat(reverse: true);
+    } else if (_controller.isAnimating) {
+      _controller.stop();
     }
   }
 

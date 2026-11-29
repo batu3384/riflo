@@ -162,6 +162,12 @@ class SessionController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void markConnecting() {
+    _phase = SessionPhase.connecting;
+    _reconnectAttempt = 0;
+    notifyListeners();
+  }
+
   void markReconnecting(int attempt) {
     _phase = SessionPhase.reconnecting;
     _reconnectAttempt = attempt;

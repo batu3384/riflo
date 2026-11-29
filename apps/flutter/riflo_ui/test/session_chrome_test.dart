@@ -10,10 +10,12 @@ import 'package:riflo_ui/src/app/audio/pcm_audio_bridge.dart';
 import 'package:riflo_ui/src/app/chat_panel.dart';
 import 'package:riflo_ui/src/app/monitor_picker.dart';
 import 'package:riflo_ui/src/app/riflo_strings.dart';
+import 'package:riflo_ui/src/app/riflo_widgets.dart';
 import 'package:riflo_ui/src/app/session_chrome.dart';
 import 'package:riflo_ui/src/app/session_controller.dart';
 import 'package:riflo_ui/src/app/session_page.dart';
 import 'package:riflo_ui/src/data/session_bridge.dart';
+import 'package:riflo_ui/src/theme/riflo_theme.dart';
 
 /// Sahte session bridge — event stream'i test kontrolunde.
 class FakeSessionBridge implements RifloSessionBridge {
@@ -252,6 +254,66 @@ void main() {
       await tester.tap(find.text(S.qualitySharp));
       await tester.pump();
       expect(controller.quality, 2);
+      controller.dispose();
+    });
+
+    testWidgets('status dot maps real session phase instead of static online', (
+      tester,
+    ) async {
+      final bridge = FakeSessionBridge();
+      final controller = SessionController(
+        bridge: bridge,
+        hostIsWindows: true,
+        clipboardRead: () async => null,
+        clipboardWrite: (_) async {},
+      );
+      await tester.pumpWidget(
+        wrap(
+          SessionChrome(
+            controller: controller,
+            audio: fakeAudio(),
+            onSendFiles: () {},
+            onBrowseFiles: () {},
+            deviceName: 'Test Mac',
+            onDisconnect: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+
+      StatusDot dot() => tester.widget<StatusDot>(
+        find.descendant(
+          of: find.byType(SessionChrome),
+          matching: find.byType(StatusDot),
+        ),
+      );
+
+      expect(controller.phase, SessionPhase.connecting);
+      expect(dot().color, RifloColors.warning);
+      expect(dot().pulsing, isTrue);
+
+      controller.start();
+      await tester.pump();
+      expect(dot().color, RifloColors.online);
+      expect(dot().pulsing, isFalse);
+
+      controller.markReconnecting(2);
+      await tester.pump();
+      expect(dot().color, RifloColors.warning);
+      expect(dot().pulsing, isFalse);
+
+      controller.markFailed();
+      await tester.pump();
+      expect(dot().color, RifloColors.danger);
+      expect(dot().pulsing, isFalse);
+
+      controller.markConnecting();
+      await tester.pump();
+      expect(controller.reconnectAttempt, 0);
+      expect(dot().color, RifloColors.warning);
+      expect(dot().pulsing, isTrue);
+
+      await tester.pumpWidget(const SizedBox.shrink());
       controller.dispose();
     });
 

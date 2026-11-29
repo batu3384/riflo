@@ -15,6 +15,15 @@ String formatBitrate(int bps) {
   return '$bps bps';
 }
 
+/// Oturum fazı → chrome durum noktası. Yeşil yalnızca gerçek bağlı fazıdır;
+/// bağlanıyor/yeniden bağlanıyor amber, failed error rengi.
+Color sessionPhaseDotColor(SessionPhase phase) => switch (phase) {
+  SessionPhase.connecting => RifloColors.warning,
+  SessionPhase.connected => RifloColors.online,
+  SessionPhase.reconnecting => RifloColors.warning,
+  SessionPhase.failed => RifloColors.danger,
+};
+
 /// Ust cam kontrol cubugu — macOS SessionChrome parity'si:
 /// merkezde floating capsule; cihaz adi, canli istatistik, kalite, monitor,
 /// mic/ses, dosya aksiyonlari, sohbet ve baglantiyi kes kontrolleri.
@@ -63,7 +72,10 @@ class SessionChrome extends StatelessWidget {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const StatusDot(color: RifloColors.online),
+                    StatusDot(
+                      color: sessionPhaseDotColor(controller.phase),
+                      pulsing: controller.phase == SessionPhase.connecting,
+                    ),
                     const SizedBox(width: 8),
                     ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 170),

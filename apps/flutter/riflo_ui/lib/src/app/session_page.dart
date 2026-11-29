@@ -115,6 +115,9 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   String _status = '';
   bool _failed = false;
   bool _untrusted = false;
+
+  /// Full chrome yalnız host ack/ilk frame sonrası açılır; stream nesnesinin
+  /// yaratılması bağlantı kanıtı sayılmaz.
   bool _started = false;
   bool _closing = false;
 
@@ -144,15 +147,8 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
         if (mounted) setState(() => _status = S.reconnecting);
       },
       onConnected: () {
-        _session.start();
+        _markSessionStarted();
         unawaited(_session.resendSessionState());
-        if (mounted) {
-          setState(() {
-            _failed = false;
-            _untrusted = false;
-            _status = S.waitingForVideo;
-          });
-        }
       },
       onFailed: (kind) {
         _session.markFailed();
@@ -171,7 +167,13 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   Future<void> _connect() async {
     _connectStartedAt = DateTime.now();
     _lastWireAt = DateTime.fromMillisecondsSinceEpoch(0);
-    setState(() => _status = S.connectingTo(widget.device.displayName));
+    _statsTimer?.cancel();
+    _statsTimer = null;
+    _session.markConnecting();
+    setState(() {
+      _started = false;
+      _status = S.connectingTo(widget.device.displayName);
+    });
     _controller.reset();
     _sampler.reset();
     _wireCount = 0;
@@ -190,6 +192,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
         _onWireFrame,
         onError: (Object error) {
           debugPrint('session stream error: $error');
+          _session.markFailed();
           if (mounted) {
             setState(() {
               _failed = true;
@@ -199,21 +202,14 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
           }
         },
       );
-      _started = true;
-      // slice B katmanlari baglaninca baslar — event stream, pano pollu,
-      // fps/bitrate/rtt sayaci. Rust baslatma hatasi input'u kirmasin diye
-      // guard'li: session bridge rust'suz testlerde cagrilmaz.
-      try {
-        _session.start();
-      } catch (_) {}
       _audio.start();
       _statsTimer = Timer.periodic(
         const Duration(seconds: 1),
         (_) => unawaited(_pollStats()),
       );
-      if (mounted) setState(() => _status = S.waitingForVideo);
     } catch (error) {
       debugPrint('session connect error: $error');
+      _session.markFailed();
       if (mounted) {
         setState(() {
           _failed = true;
@@ -224,8 +220,28 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     }
   }
 
+  /// Host ack'i ya da ilk wire frame'i oturumun gerçekten kurulduğunun ilk
+  /// kanıtıdır; stream nesnesinin yaratılması bağlantı kanıtı değildir.
+  void _markSessionStarted() {
+    if (_closing) return;
+    // slice B katmanlari baglaninca baslar — event stream, pano pollu,
+    // fps/bitrate/rtt sayaci. Rust baslatma hatasi input'u kirmasin diye
+    // guard'li: session bridge rust'suz testlerde cagrilmaz.
+    try {
+      _session.start();
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _started = true;
+      _failed = false;
+      _untrusted = false;
+      _status = S.waitingForVideo;
+    });
+  }
+
   void _onWireFrame(FrameDto frame) {
     if (_closing) return;
+    if (!_started) _markSessionStarted();
     _wireCount++;
     _lastWireAt = DateTime.now();
     _session.noteWireFrame(frame.data.length);
@@ -308,26 +324,33 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
 
   Future<void> _pollStats() async {
     if (!mounted || _closing) return;
+    // İlk connect'te stream nesnesi bağlantı kanıtı değildir; host ack'i
+    // session slot'una düşünce chrome ve session katmanları başlar.
+    if (!_started) {
+      try {
+        if (await sessionIsActive()) _markSessionStarted();
+      } catch (_) {}
+    }
     // QUIC close + 5sn video-stall watchdog. Statik ekran capture'i bile
     // production encoderda periyodik kare akar; wire'in 5sn susmasi kopmadir.
-    if (_started && !_closing) {
-      var dropped = false;
-      try {
-        // Slot henuz kurulmamisken ilk connect'in gecikmesi kopma sayilmaz;
-        // close sinyali yalnizca daha once wire kurulmus oturumda drop kaniti.
-        dropped = _wireCount > 0 && await sessionIsClosed();
-      } catch (_) {}
-      final silentFor = DateTime.now().difference(_lastWireAt);
-      final initialTimeout =
-          _wireCount == 0 &&
-          DateTime.now().difference(_connectStartedAt) >
-              const Duration(seconds: 8);
-      if ((_wireCount > 0 && silentFor > const Duration(seconds: 5)) ||
-          initialTimeout) {
-        dropped = true;
-      }
-      if (dropped) _reconnect.connectionDropped();
+    // İlk connect henüz ack almamışken de çalışır — aksi halde offline cihaz
+    // watchdog penceresine hiç girmez.
+    var dropped = false;
+    try {
+      // Slot henuz kurulmamisken ilk connect'in gecikmesi kopma sayilmaz;
+      // close sinyali yalnizca daha once wire kurulmus oturumda drop kaniti.
+      dropped = _wireCount > 0 && await sessionIsClosed();
+    } catch (_) {}
+    final silentFor = DateTime.now().difference(_lastWireAt);
+    final initialTimeout =
+        _wireCount == 0 &&
+        DateTime.now().difference(_connectStartedAt) >
+            const Duration(seconds: 8);
+    if ((_wireCount > 0 && silentFor > const Duration(seconds: 5)) ||
+        initialTimeout) {
+      dropped = true;
     }
+    if (dropped) _reconnect.connectionDropped();
     try {
       final counters = await _bridge.readCounters();
       if (counters == null) return;
@@ -576,9 +599,8 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         StatusDot(
-                          color: _failed
-                              ? RifloColors.danger
-                              : RifloColors.warning,
+                          color: sessionPhaseDotColor(_session.phase),
+                          pulsing: _session.phase == SessionPhase.connecting,
                         ),
                         const SizedBox(width: 8),
                         Text(

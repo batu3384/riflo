@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../data/device_directory.dart';
+import '../data/device_model.dart';
 import '../theme/riflo_theme.dart';
 import '../theme/riflo_theme_ext.dart';
 import 'chat_panel.dart';
@@ -411,7 +412,7 @@ class _InternetAccessCard extends StatelessWidget {
 
 class _ClientsCard extends StatelessWidget {
   const _ClientsCard({required this.devices});
-  final List<dynamic> devices;
+  final List<RifloDevice> devices;
 
   @override
   Widget build(BuildContext context) {
@@ -432,19 +433,20 @@ class _ClientsCard extends StatelessWidget {
                     padding: const EdgeInsets.only(top: 10),
                     child: Row(
                       children: [
-                        Icon(
-                          device.icon as IconData,
-                          color: RifloColors.accent,
-                          size: 18,
-                        ),
+                        Icon(device.icon, color: RifloColors.accent, size: 18),
                         const SizedBox(width: RifloSpacingX.x10),
                         Expanded(
                           child: Text(
-                            device.displayName as String,
+                            device.displayName,
                             style: RifloTypography.body,
                           ),
                         ),
-                        const StatusDot(color: RifloColors.online, size: 6),
+                        StatusDot(
+                          color: device.isOnline
+                              ? RifloColors.online
+                              : RifloColors.statusOff,
+                          size: 6,
+                        ),
                       ],
                     ),
                   ),
