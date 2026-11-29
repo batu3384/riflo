@@ -2,6 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:riflo_ui/src/app/session_input.dart';
+import 'package:riflo_ui/src/app/video/video_geometry.dart';
 import 'package:riflo_ui/src/data/session_bridge.dart';
 
 void main() {
@@ -417,6 +418,124 @@ void main() {
         },
       );
       controller.pointerMove(const Offset(100, 100));
+      await controller.flush();
+      expect(batches, isEmpty);
+    });
+
+    test(
+      'canonical viewport actual-size mapping input ile renderi esler',
+      () async {
+        final batches = record();
+        final viewport = VideoViewportController()
+          ..updateGeometry(
+            videoSize: const Size(1920, 1080),
+            surfaceSize: const Size(1000, 1000),
+          );
+        viewport.setMode(VideoViewportMode.actual);
+        final controller = SessionInputController(
+          send: (events) async {
+            batches.add(events);
+          },
+        )..viewport = viewport;
+
+        // Actual mode rect'i (-460,-40,1920,1080). Surface (40,40) video
+        // uzayinda (500,80) demektir; wire mapping ayni transformdan cikmali.
+        controller.pointerMove(const Offset(40, 40));
+        await controller.flush();
+        final move = batches.single.single as InputMove;
+        expect(move.x, closeTo(17066, 2));
+        expect(move.y, closeTo(4853, 2));
+      },
+    );
+
+    test(
+      'viewport zoom sonrasi input mapping eski fit rectte kalmaz',
+      () async {
+        final batches = record();
+        final viewport = VideoViewportController()
+          ..updateGeometry(
+            videoSize: const Size(1920, 1080),
+            surfaceSize: const Size(1000, 1000),
+          );
+        viewport.setMode(VideoViewportMode.actual);
+        viewport.zoomAt(2, const Offset(500, 500));
+        final controller = SessionInputController(
+          send: (events) async {
+            batches.add(events);
+          },
+        )..viewport = viewport;
+
+        // Focal merkez zoom'da surface merkezi video merkezinde sabit kalir.
+        // Render merkezi oraya koyuyorsa input da 0.5/0.5 wire uretmelidir.
+        controller.pointerMove(const Offset(500, 500));
+        await controller.flush();
+        final move = batches.single.single as InputMove;
+        expect(move.x, closeTo(32768, 2));
+        expect(move.y, closeTo(32768, 2));
+      },
+    );
+
+    test('canonical hover video disinda susar, aktif drag kenara clamp eder', () async {
+      final batches = record();
+      final viewport = VideoViewportController()
+        ..updateGeometry(
+          videoSize: const Size(1920, 1080),
+          surfaceSize: const Size(1000, 1000),
+        );
+      final controller = SessionInputController(
+        send: (events) async {
+          batches.add(events);
+        },
+      )..viewport = viewport;
+
+      // Fit rect ustte 218.75px letterbox birakir. Hover burada input uretmez.
+      controller.pointerMove(const Offset(500, 50));
+      await controller.flush();
+      expect(batches, isEmpty);
+
+      // Basili drag ayni noktada en yakin video kenarina kilitlenir; boylece
+      // capture kenardan tasinca host dugme basiliyken hareket kaybolmaz.
+      controller.pointerDown(
+        const PointerDownEvent(
+          position: Offset(500, 500),
+          buttons: kPrimaryMouseButton,
+        ),
+      );
+      await controller.flush();
+      batches.clear();
+      controller.pointerMove(const Offset(500, 50));
+      await controller.flush();
+      final move = batches.single.single as InputMove;
+      expect(move.x, closeTo(32768, 2));
+      expect(move.y, 0);
+    });
+
+    test('letterboxta baslayan tik dugme sizintisi uretmez', () async {
+      final batches = record();
+      final viewport = VideoViewportController()
+        ..updateGeometry(
+          videoSize: const Size(1920, 1080),
+          surfaceSize: const Size(1000, 1000),
+        );
+      final controller = SessionInputController(
+        send: (events) async {
+          batches.add(events);
+        },
+      )..viewport = viewport;
+
+      controller.pointerDown(
+        const PointerDownEvent(
+          position: Offset(500, 50),
+          buttons: kPrimaryMouseButton,
+        ),
+      );
+      await controller.flush();
+      expect(batches, isEmpty);
+      expect(controller.buttons.pressedBitmask, 0);
+
+      controller.pointerUp(
+        const PointerUpEvent(position: Offset(500, 50), buttons: 0),
+      );
       await controller.flush();
       expect(batches, isEmpty);
     });

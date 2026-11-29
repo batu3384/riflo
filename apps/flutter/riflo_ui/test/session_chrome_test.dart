@@ -14,6 +14,8 @@ import 'package:riflo_ui/src/app/riflo_widgets.dart';
 import 'package:riflo_ui/src/app/session_chrome.dart';
 import 'package:riflo_ui/src/app/session_controller.dart';
 import 'package:riflo_ui/src/app/session_page.dart';
+import 'package:riflo_ui/src/app/video/video_geometry.dart';
+import 'package:riflo_ui/src/app/window_fullscreen_controller.dart';
 import 'package:riflo_ui/src/data/session_bridge.dart';
 import 'package:riflo_ui/src/theme/riflo_theme.dart';
 
@@ -371,6 +373,89 @@ void main() {
       );
       await tester.pump();
       expect(find.text('2'), findsOneWidget);
+      controller.dispose();
+    });
+    testWidgets('viewport mode butonlari canonical controlleri degistirir', (
+      tester,
+    ) async {
+      final viewport = VideoViewportController()
+        ..updateGeometry(
+          videoSize: const Size(1920, 1080),
+          surfaceSize: const Size(1000, 700),
+        );
+      await tester.pumpWidget(wrap(ViewportModeSelector(viewport: viewport)));
+
+      expect(viewport.mode, VideoViewportMode.fit);
+      await tester.tap(find.byKey(const ValueKey('viewport-zoom-in')));
+      await tester.pump();
+      expect(viewport.zoom, greaterThan(1));
+      await tester.tap(find.byKey(const ValueKey('viewport-zoom-reset')));
+      await tester.pump();
+      expect(viewport.zoom, closeTo(1, 0.0001));
+
+      await tester.tap(find.byKey(const ValueKey('viewport-mode-actual')));
+      await tester.pump();
+      expect(viewport.mode, VideoViewportMode.actual);
+      expect(viewport.transform.scaleX, 1);
+
+      viewport.zoomAt(2, const Offset(500, 350));
+      await tester.tap(find.byKey(const ValueKey('viewport-mode-stretch')));
+      await tester.pump();
+      expect(viewport.mode, VideoViewportMode.stretch);
+      expect(viewport.zoom, 1);
+      expect(viewport.transform.videoRect.left, closeTo(0, 0.0001));
+      expect(viewport.transform.videoRect.top, closeTo(0, 0.0001));
+      expect(viewport.transform.videoRect.width, closeTo(1000, 0.0001));
+      expect(viewport.transform.videoRect.height, closeTo(700, 0.0001));
+      viewport.dispose();
+    });
+
+    testWidgets('fullscreen chrome butonu native state ile ikon degistirir', (
+      tester,
+    ) async {
+      var nativeFullscreen = false;
+      final fullscreen = WindowFullscreenController(
+        supported: true,
+        invoker: (method) async {
+          if (method == 'enterFullscreen') nativeFullscreen = true;
+          if (method == 'exitFullscreen') nativeFullscreen = false;
+          return {'fullscreen': nativeFullscreen};
+        },
+      );
+      final bridge = FakeSessionBridge();
+      final controller = SessionController(
+        bridge: bridge,
+        hostIsWindows: true,
+        clipboardRead: () async => null,
+        clipboardWrite: (_) async {},
+      );
+      await tester.pumpWidget(
+        wrap(
+          SessionChrome(
+            controller: controller,
+            audio: fakeAudio(),
+            onSendFiles: () {},
+            onBrowseFiles: () {},
+            deviceName: 'PC',
+            fullscreen: fullscreen,
+            onDisconnect: () {},
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('session-fullscreen-button')),
+        findsOneWidget,
+      );
+      expect(find.byIcon(Icons.fullscreen), findsOneWidget);
+
+      await tester.tap(find.byKey(const ValueKey('session-fullscreen-button')));
+      await tester.pump();
+      expect(fullscreen.isFullscreen, isTrue);
+      expect(find.byIcon(Icons.fullscreen_exit), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      fullscreen.dispose();
       controller.dispose();
     });
   });

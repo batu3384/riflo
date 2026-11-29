@@ -109,9 +109,10 @@ class VideoSessionController {
 };
 
 // NV12 -> RGBA32 (R byte ilk — flutter windows pixel texture GL_RGBA kontrati).
-// BT.601 limited range — MFT NV12 output video range'dir (macOS BiPlanarVideoRange
-// ile ayni renk uzayi varsayimi). Saf skaler — simd/multithread ve D3D11 shared
-// texture upgrade yollari raporda; 1080p'de ~2-4ms/frame olcumu PC'de dogrulanacak.
+// BT.709 limited range — 4:2:0 decode output type'i Windows MFT nominal range
+// ve macOS BiPlanarVideoRange tarafinda video range'dir. Saf skaler —
+// simd/multithread ve D3D11 shared texture upgrade yollari raporda; 1080p'de
+// ~2-4ms/frame olcumu PC'de dogrulanacak.
 void ConvertNv12ToRgba(const uint8_t* nv12, int width, int height,
                        uint8_t* rgba_out);
 

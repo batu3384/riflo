@@ -1,12 +1,17 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../theme/riflo_theme.dart';
 import 'audio/audio_playback_controller.dart';
 import 'chat_panel.dart';
 import 'monitor_picker.dart';
+import 'riflo_l10n.dart';
 import 'riflo_strings.dart';
 import 'riflo_widgets.dart';
 import 'session_controller.dart';
+import 'video/video_geometry.dart';
+import 'window_fullscreen_controller.dart';
 
 /// Bitrate insan-okunur — apple stats parity'si (kbps altinda bps yuvarlanir).
 String formatBitrate(int bps) {
@@ -36,6 +41,7 @@ class SessionChrome extends StatelessWidget {
     required this.onDisconnect,
     required this.onSendFiles,
     required this.onBrowseFiles,
+    this.fullscreen,
   });
 
   final SessionController controller;
@@ -45,6 +51,10 @@ class SessionChrome extends StatelessWidget {
   final VoidCallback onSendFiles;
   final VoidCallback onBrowseFiles;
 
+  /// Windows production oturumunda verilir; null/unsupported platformda
+  /// fullscreen kontrolu chrome'a eklenmez (test ve macOS preview guvenli).
+  final WindowFullscreenController? fullscreen;
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
@@ -52,7 +62,9 @@ class SessionChrome extends StatelessWidget {
         controller,
         controller.chat,
         controller.microphone,
+        controller.viewport,
         audio.mutedListenable,
+        ?fullscreen,
       ]),
       builder: (context, _) {
         return Center(
@@ -91,6 +103,12 @@ class SessionChrome extends StatelessWidget {
                     StatsLabel(controller: controller),
                     const SizedBox(width: 10),
                     QualitySelector(controller: controller),
+                    const SizedBox(width: 10),
+                    ViewportModeSelector(viewport: controller.viewport),
+                    if (fullscreen?.isSupported ?? false) ...[
+                      const SizedBox(width: 8),
+                      WindowFullscreenButton(controller: fullscreen!),
+                    ],
                     if (controller.monitors.hasMultiple) ...[
                       const SizedBox(width: 10),
                       MonitorPicker(selection: controller.monitors),
@@ -162,6 +180,203 @@ class _ChromeIconButton extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Goruntu modu secici — fit / %100 / stretch. Zoom bilincli olarak burada
+/// preset kalabaligi yapmaz; continuous ctrl+wheel viewport'un kendi
+/// focal-point matematigini kullanir.
+class ViewportModeSelector extends StatelessWidget {
+  const ViewportModeSelector({super.key, required this.viewport});
+
+  final VideoViewportController viewport;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: viewport,
+      builder: (context, _) {
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _modeButton(
+              key: const ValueKey('viewport-mode-fit'),
+              mode: VideoViewportMode.fit,
+              icon: Icons.fit_screen_outlined,
+              tooltip: sessionText('Sığdır', 'Fit'),
+            ),
+            const SizedBox(width: 4),
+            _modeButton(
+              key: const ValueKey('viewport-mode-actual'),
+              mode: VideoViewportMode.actual,
+              icon: Icons.photo_size_select_actual_outlined,
+              tooltip: sessionText('Gerçek boyut (%100)', 'Actual size (100%)'),
+            ),
+            const SizedBox(width: 4),
+            _modeButton(
+              key: const ValueKey('viewport-mode-stretch'),
+              mode: VideoViewportMode.stretch,
+              icon: Icons.aspect_ratio_outlined,
+              tooltip: sessionText('Esnet', 'Stretch'),
+            ),
+            const SizedBox(width: 4),
+            ViewportZoomControl(viewport: viewport),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _modeButton({
+    required Key key,
+    required VideoViewportMode mode,
+    required IconData icon,
+    required String tooltip,
+  }) {
+    final selected = viewport.mode == mode;
+    return Tooltip(
+      message: tooltip,
+      child: Pressable(
+        key: key,
+        onPressed: () => viewport.setMode(mode),
+        child: GlassCircle(
+          size: 32,
+          tint: selected ? RifloColors.accent : null,
+          tintOpacity: selected ? 0.45 : RifloGlass.tintChip,
+          child: Icon(icon, size: 15, color: RifloColors.textBright),
+        ),
+      ),
+    );
+  }
+}
+
+/// Kompakt continuous-zoom kontrolu. Ctrl+wheel viewport zoom'unu kesfedemeyen
+/// kullanici icin chrome'da ayni focal-point matematigini merkezden uygular;
+/// yuzde rozeti tek tikta 1x merkez zoom'a doner.
+class ViewportZoomControl extends StatelessWidget {
+  const ViewportZoomControl({super.key, required this.viewport});
+
+  final VideoViewportController viewport;
+
+  void _zoomStep(double factor) {
+    final surface = viewport.surfaceSize;
+    final center = Offset(surface.width / 2, surface.height / 2);
+    viewport.zoomAt(factor, center);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: viewport,
+      builder: (context, _) {
+        final zoomPercent = (viewport.zoom * 100).round();
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _zoomButton(
+              key: const ValueKey('viewport-zoom-out'),
+              icon: Icons.remove_rounded,
+              tooltip: sessionText('Uzaklaştır', 'Zoom out'),
+              onPressed: () => _zoomStep(1 / 1.25),
+            ),
+            Tooltip(
+              message: sessionText('Yakınlaştırmayı sıfırla', 'Reset zoom'),
+              child: Pressable(
+                key: const ValueKey('viewport-zoom-reset'),
+                onPressed: () => _zoomStep(1 / viewport.zoom),
+                child: Container(
+                  width: 46,
+                  height: 32,
+                  margin: const EdgeInsets.symmetric(horizontal: 2),
+                  alignment: Alignment.center,
+                  decoration: ShapeDecoration(
+                    shape: RifloRadius.capsule,
+                    color: viewport.zoom == 1
+                        ? RifloColors.inputFill
+                        : RifloColors.accent.withValues(alpha: 0.35),
+                  ),
+                  child: Text(
+                    '$zoomPercent%',
+                    style: RifloTypography.captionSemibold.copyWith(
+                      color: RifloColors.textBright,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            _zoomButton(
+              key: const ValueKey('viewport-zoom-in'),
+              icon: Icons.add_rounded,
+              tooltip: sessionText('Yakınlaştır', 'Zoom in'),
+              onPressed: () => _zoomStep(1.25),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _zoomButton({
+    required Key key,
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback onPressed,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: Pressable(
+        key: key,
+        onPressed: onPressed,
+        child: GlassCircle(
+          size: 32,
+          child: Icon(icon, size: 15, color: RifloColors.textBright),
+        ),
+      ),
+    );
+  }
+}
+
+/// Windows borderless fullscreen toggle. Native transition sonucu controller
+/// uzerinden gelir; icon durumu method cagrisinin optimistic sonucu degildir.
+class WindowFullscreenButton extends StatelessWidget {
+  const WindowFullscreenButton({super.key, required this.controller});
+
+  final WindowFullscreenController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) {
+        final active = controller.isFullscreen;
+        return Tooltip(
+          message: active
+              ? sessionText('Tam ekrandan çık', 'Exit fullscreen')
+              : sessionText('Tam ekran', 'Enter fullscreen'),
+          child: Pressable(
+            key: const ValueKey('session-fullscreen-button'),
+            onPressed: () => unawaited(controller.toggleFullscreen()),
+            child: GlassCircle(
+              size: 32,
+              tint: active ? RifloColors.accent : null,
+              tintOpacity: active ? 0.45 : RifloGlass.tintChip,
+              child: Icon(
+                active ? Icons.fullscreen_exit : Icons.fullscreen,
+                size: 15,
+                color: RifloColors.textBright,
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+// Viewport/fullscreen/connecting label'lari merkezi tabloya eklenene kadar
+// session-scope minimal tr/en secimiyle kalir; ownership cakismasini onlemek
+// icin riflo_strings/riflo_l10n'a bu wave'de dokunulmadi.
+String sessionText(String tr, String en) {
+  return RifloL10n.instance.isEnglish ? en : tr;
 }
 
 class _MicButton extends StatelessWidget {

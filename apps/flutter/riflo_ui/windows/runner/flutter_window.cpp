@@ -120,6 +120,8 @@ flutter::EncodableValue FlutterWindow::CaptionStateEncodable(
       flutter::EncodableValue(CaptionButtonName(pressed));
   map[flutter::EncodableValue("maximized")] =
       flutter::EncodableValue(maximized);
+  map[flutter::EncodableValue("fullscreen")] =
+      flutter::EncodableValue(IsFullscreen());
   return flutter::EncodableValue(map);
 }
 
@@ -378,7 +380,8 @@ bool FlutterWindow::OnCreate() {
 
   // riflo/window kontrati:
   //   configureCaption {height,buttonWidth} -> state map
-  //   native -> dart `captionState` push: hover/pressed/maximized
+  //   native -> dart `captionState` push: hover/pressed/maximized/fullscreen
+  //   enterFullscreen/exitFullscreen/getFullscreenState -> ayni state map
   //   minimize/maximizeOrRestore/close/startDrag: Dart fallback komutlari.
   // Uretim hit-test'i native non-client mesajlariyla calisir; Dart komutlari
   // accessibility/action injection ve olasi hit-test gap'leri icin yedek.
@@ -418,6 +421,23 @@ bool FlutterWindow::OnCreate() {
           return;
         }
         if (call.method_name() == "getCaptionState") {
+          result->Success(CaptionStateEncodable(
+              CaptionButton::none, CaptionButton::none, IsZoomed(hwnd)));
+          return;
+        }
+        if (call.method_name() == "getFullscreenState") {
+          result->Success(CaptionStateEncodable(
+              CaptionButton::none, CaptionButton::none, IsZoomed(hwnd)));
+          return;
+        }
+        if (call.method_name() == "enterFullscreen") {
+          EnterFullscreen();
+          result->Success(CaptionStateEncodable(
+              CaptionButton::none, CaptionButton::none, IsZoomed(hwnd)));
+          return;
+        }
+        if (call.method_name() == "exitFullscreen") {
+          ExitFullscreen();
           result->Success(CaptionStateEncodable(
               CaptionButton::none, CaptionButton::none, IsZoomed(hwnd)));
           return;

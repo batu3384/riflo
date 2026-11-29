@@ -68,6 +68,13 @@ class Win32Window {
   // DPI ile physical pixel'e cevirdiginden layout tek kaynaktan beslenir.
   void ConfigureCaptionMetrics(double height, double button_width);
 
+  // Borderless fullscreen: mevcut monitoru kaplayan popup geometrisi +
+  // normal placement/style geri yukleme. Exclusive mode degildir; task switch,
+  // overlay ve diger masaustu davranislari bozulmaz.
+  bool EnterFullscreen();
+  bool ExitFullscreen();
+  bool IsFullscreen() const;
+
  protected:
   // Native non-client hover/press/maximize durumu degistiginde cagrilir.
   // FlutterWindow bunu MethodChannel uzerinden Dart strip'ine yayinlar.
@@ -158,6 +165,13 @@ class Win32Window {
   CaptionButton caption_published_hover_ = CaptionButton::none;
   CaptionButton caption_published_pressed_ = CaptionButton::none;
   bool caption_published_maximized_ = false;
+
+  // Borderless fullscreen restore paketi. Placement normal/maximized konumu
+  // tasir; style custom captionless frame'in mevcut bitlerini birebir korur.
+  bool fullscreen_ = false;
+  bool fullscreen_restore_valid_ = false;
+  WINDOWPLACEMENT fullscreen_restore_placement_{};
+  LONG_PTR fullscreen_restore_style_ = 0;
 };
 
 #endif  // RUNNER_WIN32_WINDOW_H_

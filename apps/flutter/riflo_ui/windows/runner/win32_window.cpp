@@ -277,6 +277,12 @@ Win32Window::MessageHandler(HWND hwnd,
       RECT* rect = wparam == TRUE
                        ? &reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]
                        : reinterpret_cast<RECT*>(lparam);
+      if (fullscreen_) {
+        // Borderless fullscreen'de gorunmez sizing frame client'i monitorun
+        // icine cekmemeli; video ve overlay fiziksel monitor rect'ini birebir
+        // kaplar.
+        return 0;
+      }
       const UINT dpi = GetDpiForWindow(hwnd);
       const int margin_x = FrameMarginX(dpi);
       const int margin_y = FrameMarginY(dpi);
@@ -387,19 +393,28 @@ Win32Window::MessageHandler(HWND hwnd,
       break;
 
     case WM_NCLBUTTONDBLCLK:
-      if (wparam == HTCAPTION) {
+      if (!fullscreen_ && wparam == HTCAPTION) {
         ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
         return 0;
       }
       break;
 
     case WM_DPICHANGED: {
-      auto newRectSize = reinterpret_cast<RECT*>(lparam);
-      LONG newWidth = newRectSize->right - newRectSize->left;
-      LONG newHeight = newRectSize->bottom - newRectSize->top;
-
-      SetWindowPos(hwnd, nullptr, newRectSize->left, newRectSize->top, newWidth,
-                   newHeight,
+      RECT target_rect = *reinterpret_cast<RECT*>(lparam);
+      if (fullscreen_) {
+        // DPI/monitor degisiminde Windows'un onerdigi rect normal boyuta
+        // dondurebilir. Fullscreen sozlesmesi her zaman mevcut monitor rect'i.
+        HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO monitor_info{};
+        monitor_info.cbSize = sizeof(monitor_info);
+        if (GetMonitorInfoW(monitor, &monitor_info)) {
+          target_rect = monitor_info.rcMonitor;
+        }
+      }
+      const LONG new_width = target_rect.right - target_rect.left;
+      const LONG new_height = target_rect.bottom - target_rect.top;
+      SetWindowPos(hwnd, nullptr, target_rect.left, target_rect.top, new_width,
+                   new_height,
                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
       PublishCaptionState(hwnd, true);
       return 0;
@@ -500,6 +515,11 @@ int Win32Window::CaptionButtonWidthPixels(HWND hwnd) const noexcept {
 
 LRESULT Win32Window::HitTestChrome(HWND hwnd,
                                    POINT screen_point) const noexcept {
+  if (fullscreen_) {
+    // Caption/resize hit-zone'lari fullscreen'de tamamen kapali. Dart chrome
+    // kendi autohide yuzeyini gosterir; native chrome hayalet input yemez.
+    return HTCLIENT;
+  }
   POINT point = screen_point;
   ScreenToClient(hwnd, &point);
   RECT client_rect{};
@@ -547,7 +567,7 @@ LRESULT Win32Window::HitTestChrome(HWND hwnd,
 }
 
 bool Win32Window::IsTopChromePoint(POINT screen_point) const noexcept {
-  if (window_handle_ == nullptr) {
+  if (window_handle_ == nullptr || fullscreen_) {
     return false;
   }
   POINT point = screen_point;
@@ -653,6 +673,86 @@ void Win32Window::PublishCaptionState(HWND hwnd, bool force) {
   caption_published_pressed_ = pressed;
   caption_published_maximized_ = maximized;
   OnCaptionStateChanged(hover, pressed, maximized);
+}
+
+bool Win32Window::EnterFullscreen() {
+  HWND hwnd = window_handle_;
+  if (hwnd == nullptr) {
+    return false;
+  }
+  if (fullscreen_) {
+    return true;
+  }
+
+  WINDOWPLACEMENT placement{};
+  placement.length = sizeof(placement);
+  if (!GetWindowPlacement(hwnd, &placement)) {
+    return false;
+  }
+
+  HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO monitor_info{};
+  monitor_info.cbSize = sizeof(monitor_info);
+  if (!GetMonitorInfoW(monitor, &monitor_info)) {
+    return false;
+  }
+
+  fullscreen_restore_placement_ = placement;
+  fullscreen_restore_style_ = GetWindowLongPtr(hwnd, GWL_STYLE);
+  fullscreen_restore_valid_ = true;
+  CancelCaptionButtonPress();
+
+  // WS_POPUP taskbar'i kaplayan borderless fullscreen icin standart windowed
+  // tekniktir. Eski style paketi saklanir; restore'da bit bit geri konur.
+  // WS_MAXIMIZE biti tasinnmaz — maximize pencerede SetWindowPos monitor
+  // rect'ini uygulayamaz. Placement zaten maximize durumunu restore icin
+  // sakladi; gecis icin once normal frame'e dondurulur.
+  if (IsZoomed(hwnd)) {
+    ShowWindow(hwnd, SW_RESTORE);
+  }
+  const LONG_PTR popup_style =
+      (fullscreen_restore_style_ &
+       ~static_cast<LONG_PTR>(WS_OVERLAPPEDWINDOW | WS_MAXIMIZE | WS_MINIMIZE)) |
+      WS_POPUP | WS_CLIPCHILDREN;
+  SetWindowLongPtr(hwnd, GWL_STYLE, popup_style);
+  fullscreen_ = true;
+  SetWindowPos(hwnd, HWND_TOP, monitor_info.rcMonitor.left,
+               monitor_info.rcMonitor.top,
+               monitor_info.rcMonitor.right - monitor_info.rcMonitor.left,
+               monitor_info.rcMonitor.bottom - monitor_info.rcMonitor.top,
+               SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+  PublishCaptionState(hwnd, true);
+  return true;
+}
+
+bool Win32Window::ExitFullscreen() {
+  HWND hwnd = window_handle_;
+  if (hwnd == nullptr) {
+    return false;
+  }
+  if (!fullscreen_) {
+    return true;
+  }
+
+  fullscreen_ = false;
+  CancelCaptionButtonPress();
+  if (fullscreen_restore_valid_) {
+    SetWindowLongPtr(hwnd, GWL_STYLE, fullscreen_restore_style_);
+    // Placement maximize edilmis durumu da tasir; kullanici fullscreen'e
+    // maximize pencereden girdiyse ayni maximize durumuna doner.
+    SetWindowPlacement(hwnd, &fullscreen_restore_placement_);
+  } else {
+    ShowWindow(hwnd, SW_RESTORE);
+  }
+  SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+               SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
+                   SWP_NOACTIVATE);
+  PublishCaptionState(hwnd, true);
+  return true;
+}
+
+bool Win32Window::IsFullscreen() const {
+  return fullscreen_;
 }
 
 void Win32Window::ConfigureCaptionMetrics(double height, double button_width) {

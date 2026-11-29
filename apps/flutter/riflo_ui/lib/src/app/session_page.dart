@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../data/device_model.dart';
@@ -21,6 +22,8 @@ import 'video/decoder_controller.dart';
 import 'video/video_geometry.dart';
 import 'video/video_stats.dart';
 import 'video/video_texture_bridge.dart';
+import 'window_chrome.dart';
+import 'window_fullscreen_controller.dart';
 
 /// Gerçek client oturumu. Spike'ta kanitlanan MethodChannel→VideoToolbox ve
 /// wire-frame forwarding zinciri Faz 3'te sertlestirildi:
@@ -30,8 +33,8 @@ import 'video/video_texture_bridge.dart';
 ///   hash'i degisince (Swift DecodeEngine'de duzeltilen bug sinifi).
 /// - Backpressure: kanal/decoder sikisirsa recovery — ilk keyframe'e kadar
 ///   drop + host'a CONTROL_REQUEST_KEYFRAME (bellekte sinirsiz birikme yok).
-/// - Render ve input mapping ayni contain-fit rect'i paylasir (aspect korunur,
-///   letterbox cubuklari input uretmez).
+/// - Render ve input mapping ayni canonical viewport transform'unu paylasir
+///   (fit/actual/stretch + zoom/pan; letterbox cubuklari hover input uretmez).
 /// - Decode fps/latency/queue depth native sayaclardan overlay'e akar.
 class RemoteSessionPage extends StatefulWidget {
   const RemoteSessionPage({
@@ -97,6 +100,21 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   /// uzak host'a gider (yazdirilabilirler unicode, kisayollar HID).
   final FocusNode _keyFocus = FocusNode(debugLabel: 'riflo-session-input');
 
+  /// Windows borderless fullscreen koprusu. MethodChannel yalniz Windows
+  /// runner'da vardir; diger platformlarda controller unsupported kalir ve
+  /// hicbir UI/klavye davranisi degismez.
+  late final WindowFullscreenController _windowFullscreen =
+      WindowFullscreenController();
+
+  /// Down'i yerel yakalanan shortcut tuslarinin up/repeat eventleri de uzaga
+  /// kacmaz; aksi halde host yarim key-pair gorur.
+  final Set<PhysicalKeyboardKey> _capturedShortcutKeys = {};
+
+  /// Middle-drag pan state'i. Pointer id ile takip edilir; coklu dokunma/
+  /// fare karisiminda yanlis pointer'in delta'si pan'a karismaz.
+  int? _panPointer;
+  Offset _lastPanPosition = Offset.zero;
+
   /// FAZ4-d reconnect state machine — timing/classification testlerde saf
   /// birim olarak dogrulanir; bu sayfa decoder reset + frame resubscribe
   /// tarafini besler.
@@ -106,12 +124,16 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
 
   StreamSubscription<FrameDto>? _frames;
   Timer? _statsTimer;
+  Timer? _firstVideoStatsTimer;
+  int _firstVideoStatsPolls = 0;
   int? _textureId;
   int _wireCount = 0;
   int _lastSeq = -1;
   int _seqGaps = 0;
-  Rect _fitted = Rect.zero;
   Size _surfaceSize = Size.zero;
+
+  /// Her connect/reconnect video ilk-kare fade animasyonunu yeniden baslatir.
+  int _videoRevealGeneration = 0;
   String _status = '';
   bool _failed = false;
   bool _untrusted = false;
@@ -161,6 +183,9 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
         }
       },
     );
+    _windowFullscreen.addListener(_syncCaptionStripVisibility);
+    _syncCaptionStripVisibility();
+    unawaited(_windowFullscreen.start());
     unawaited(_connect());
   }
 
@@ -169,6 +194,9 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     _lastWireAt = DateTime.fromMillisecondsSinceEpoch(0);
     _statsTimer?.cancel();
     _statsTimer = null;
+    _firstVideoStatsTimer?.cancel();
+    _firstVideoStatsTimer = null;
+    _firstVideoStatsPolls = 0;
     _session.markConnecting();
     setState(() {
       _started = false;
@@ -176,6 +204,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     });
     _controller.reset();
     _sampler.reset();
+    _videoRevealGeneration++;
     _wireCount = 0;
     _lastSeq = -1;
     _seqGaps = 0;
@@ -244,6 +273,9 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     if (!_started) _markSessionStarted();
     _wireCount++;
     _lastWireAt = DateTime.now();
+    if (_wireCount == 1) {
+      _scheduleFirstVideoStatsPoll();
+    }
     _session.noteWireFrame(frame.data.length);
     if (_lastSeq >= 0 && frame.seq > _lastSeq + 1) {
       final missing = frame.seq - _lastSeq - 1;
@@ -303,6 +335,10 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     } catch (_) {}
     _controller.reset();
     _sampler.reset();
+    _firstVideoStatsTimer?.cancel();
+    _firstVideoStatsTimer = null;
+    _firstVideoStatsPolls = 0;
+    _videoRevealGeneration++;
     _wireCount = 0;
     _lastSeq = -1;
     _seqGaps = 0;
@@ -320,6 +356,27 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
       _reconnect.failFastIfTerminal(await sessionConnectError());
     } catch (_) {}
     return false;
+  }
+
+  /// İlk wire frame sonrasi native decode boyutlarini 1sn'lik duzenli stats
+  /// tick'inden once yakalar. Birkac kisa retry decode worker'in normal
+  /// scheduling gecikmesini kapsar; boyutlar cikar cikmaz duzenli poll devralir.
+  void _scheduleFirstVideoStatsPoll() {
+    _firstVideoStatsTimer?.cancel();
+    if (_firstVideoStatsPolls >= 5) return;
+    _firstVideoStatsPolls++;
+    _firstVideoStatsTimer = Timer(const Duration(milliseconds: 80), () {
+      if (!mounted || _closing) return;
+      unawaited(
+        _pollStats().whenComplete(() {
+          if (!mounted || _closing) return;
+          final counters = _sampler.latest;
+          final hasDimensions =
+              counters != null && counters.width > 0 && counters.height > 0;
+          if (!hasDimensions) _scheduleFirstVideoStatsPoll();
+        }),
+      );
+    });
   }
 
   Future<void> _pollStats() async {
@@ -374,22 +431,33 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     } catch (_) {}
   }
 
-  /// Input controller'in normalize geometrisini guncel video/surface
-  /// olculeriyle besler. Listener fit edilmis video rect'ini birebir kaplar —
-  /// letterbox cubuklari hit-region disinda kaldigindan input uretmez (ledger
-  /// referansi: cubuklardaki noktalar input uretmez). Surukleme kenardan disari
-  /// tasarsa pointer-capture sayesinde event gelmeye devam eder ve wire
-  /// normalizasyonu kenara clamp'lenir (apple drag-edge parity).
+  /// Viewport ve input controller'i guncel video/surface olculeriyle besler.
+  /// Render'in kullandigi transform degil ikinci bir hesap burada yapilmaz;
+  /// [VideoViewportController.transform] render, input ve cursor icin tek
+  /// kanonik kaynaktir.
   void _syncInputGeometry() {
     final counters = _sampler.latest;
     if (counters == null || counters.width <= 0 || counters.height <= 0) {
       return;
     }
+    _session.viewport.updateGeometry(
+      videoSize: Size(counters.width.toDouble(), counters.height.toDouble()),
+      surfaceSize: _surfaceSize,
+    );
+    // Legacy fallback alanlari da tam surface ile beslenir; canonical viewport
+    // bagli oldugundan production mapping bunlari kullanmaz.
     _session.input
       ..videoWidth = counters.width.toDouble()
       ..videoHeight = counters.height.toDouble()
-      ..surfaceWidth = _fitted.width
-      ..surfaceHeight = _fitted.height;
+      ..surfaceWidth = _surfaceSize.width
+      ..surfaceHeight = _surfaceSize.height;
+  }
+
+  /// `window_chrome.dart` disari kapali ama fullscreen overlay modu icin
+  /// hazir notifier expose ediyor. Session controller state'i tek yazaridir;
+  /// boylece 38px caption strip tam ekranda cizilmez ve child tam yukselir.
+  void _syncCaptionStripVisibility() {
+    windowsCaptionStripVisible.value = !_windowFullscreen.isFullscreen;
   }
 
   Future<void> _close() async {
@@ -398,8 +466,14 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     _reconnect.cancel(userInitiated: true);
     // host'ta basili tus/dugme kalmamali — kapanis once release gonderir
     _session.releaseAllInputs();
+    // Session chrome kapaninca F11 yakalayicisi da yok olur; kullaniciyi
+    // controlsuz borderless fullscreen'de birakmamak icin once restore et.
+    if (_windowFullscreen.isFullscreen) {
+      await _windowFullscreen.exitFullscreen();
+    }
     await _frames?.cancel();
     _statsTimer?.cancel();
+    _firstVideoStatsTimer?.cancel();
     try {
       await _bridge.shutdown();
     } catch (_) {}
@@ -415,12 +489,272 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     _closing = true;
     unawaited(_frames?.cancel() ?? Future<void>.value());
     _statsTimer?.cancel();
+    _firstVideoStatsTimer?.cancel();
+    if (_windowFullscreen.isFullscreen) {
+      unawaited(_windowFullscreen.exitFullscreen());
+    }
+    _windowFullscreen.removeListener(_syncCaptionStripVisibility);
+    windowsCaptionStripVisible.value = true;
+    _windowFullscreen.dispose();
     _keyFocus.dispose();
     _session.dispose();
     unawaited(_bridge.shutdown().catchError((_) {}));
     unawaited(_audio.dispose());
     unawaited(disconnectDevice().catchError((_) {}));
     super.dispose();
+  }
+
+  bool _matchesFullscreenShortcut(KeyEvent event) {
+    if (!_windowFullscreen.isSupported) return false;
+    return isFullscreenShortcut(
+      event.logicalKey,
+      controlPressed: HardwareKeyboard.instance.isControlPressed,
+      altPressed: HardwareKeyboard.instance.isAltPressed,
+    );
+  }
+
+  /// Klavye once yerel window kisayollarina bakar; yakalanmayan her sey
+  /// degismeden remote input pipeline'ina akar. Escape burada bilincle
+  /// yakalanmaz — uzak oturuma aittir.
+  KeyEventResult _handleKeyEvent(KeyEvent event) {
+    if (event is KeyDownEvent && _matchesFullscreenShortcut(event)) {
+      _capturedShortcutKeys.add(event.physicalKey);
+      unawaited(_windowFullscreen.toggleFullscreen());
+      return KeyEventResult.handled;
+    }
+    if (event is KeyRepeatEvent &&
+        (_capturedShortcutKeys.contains(event.physicalKey) ||
+            _matchesFullscreenShortcut(event))) {
+      // Tekrarli down fullscreen'i defalarca toggle etmesin; fakat uzaga da
+      // kacmasin (down zaten local tuketildi).
+      return KeyEventResult.handled;
+    }
+    if (event is KeyUpEvent &&
+        _capturedShortcutKeys.remove(event.physicalKey)) {
+      return KeyEventResult.handled;
+    }
+    return _session.input.keyEvent(event);
+  }
+
+  void _handlePointerDown(PointerDownEvent event) {
+    if (event.buttons & kMiddleMouseButton != 0 && _session.viewport.canPan) {
+      _panPointer = event.pointer;
+      _lastPanPosition = event.localPosition;
+      return;
+    }
+    _session.input.pointerDown(event);
+  }
+
+  void _handlePointerMove(PointerMoveEvent event) {
+    if (event.pointer == _panPointer) {
+      final delta = event.localPosition - _lastPanPosition;
+      _lastPanPosition = event.localPosition;
+      _session.viewport.panBy(delta);
+      return;
+    }
+    _session.input.pointerMove(event.localPosition);
+  }
+
+  void _endPanPointer(int pointer) {
+    if (_panPointer == pointer) _panPointer = null;
+  }
+
+  void _handlePointerSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent) return;
+    if (HardwareKeyboard.instance.isControlPressed) {
+      _session.viewport.zoomAt(
+        zoomFactorForScrollDelta(event.scrollDelta.dy),
+        event.localPosition,
+      );
+      return;
+    }
+    _session.input.pointerScroll(
+      event.scrollDelta,
+      precise: event.kind == PointerDeviceKind.trackpad,
+    );
+  }
+
+  /// Video surface'i — canonical viewport transform'un tek tuketildigi yer.
+  /// Texture ve cursor video-piksel uzayinda birlikte olceklendigi icin cursor
+  /// pozisyonu/shape'i zoom, pan, actual-size ve stretch'te render ile ayrilmaz.
+  Widget _buildVideoSurface(DecodeCounters counters) {
+    return AnimatedBuilder(
+      animation: _session.viewport,
+      builder: (context, _) => LayoutBuilder(
+        builder: (context, constraints) {
+          _surfaceSize = constraints.biggest;
+          _syncInputGeometry();
+          final viewport = _session.viewport.transform;
+          if (!viewport.isValid) return const SizedBox.shrink();
+          final videoWidth = counters.width.toDouble();
+          final videoHeight = counters.height.toDouble();
+          return Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerHover: (event) =>
+                _session.input.pointerMove(event.localPosition),
+            onPointerMove: _handlePointerMove,
+            onPointerDown: _handlePointerDown,
+            onPointerUp: (event) {
+              if (event.pointer == _panPointer) {
+                _endPanPointer(event.pointer);
+                return;
+              }
+              _session.input.pointerUp(event);
+            },
+            onPointerCancel: (event) => _endPanPointer(event.pointer),
+            onPointerSignal: _handlePointerSignal,
+            child: SizedBox.expand(
+              child: ClipRect(
+                // Transform'in tight surface constraint'i video cocuguna
+                // sizdirilmaz; OverflowBox video-pixel uzayinin gercek
+                // olculerini korur. Aksi halde zoom/actual/stretch'te texture
+                // surface boyutuna zorlanir ve canonical rect bozulur.
+                child: OverflowBox(
+                  alignment: Alignment.topLeft,
+                  minWidth: 0,
+                  maxWidth: double.infinity,
+                  minHeight: 0,
+                  maxHeight: double.infinity,
+                  child: Transform.translate(
+                    offset: viewport.videoRect.topLeft,
+                    child: Transform.scale(
+                      scaleX: viewport.scaleX,
+                      scaleY: viewport.scaleY,
+                      alignment: Alignment.topLeft,
+                      child: SizedBox(
+                        width: videoWidth,
+                        height: videoHeight,
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Texture(textureId: _textureId!),
+                            RemoteCursorOverlay(
+                              controller: _session.cursor,
+                              width: videoWidth,
+                              height: videoHeight,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  /// macOS SessionStatusOverlay connecting kartinin Flutter karsiligi:
+  /// cihaz ikonu + ilerleme + baslik + ag detayi + cancel. Failed durum da
+  /// ayni kart yuzeyini kullanir; boylece ilk baglanti ve hata sunumu bir
+  /// birinden gorsel olarak kopmaz.
+  Widget _buildStatusCard(DecodeCounters? counters) {
+    final detail = widget.device.isOnline
+        ? sessionText('Yerel ağ', 'Local network')
+        : sessionText(
+            'İnternet üzerinden — biraz sürebilir',
+            'Over the internet — this may take a while',
+          );
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 360),
+        child: GlassSurface(
+          radius: RifloRadius.card,
+          shadows: RifloGlass.cardShadow,
+          padding: const EdgeInsets.all(26),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              GlassCircle(
+                size: 52,
+                child: Icon(
+                  widget.device.icon,
+                  size: 24,
+                  color: RifloColors.accent,
+                ),
+              ),
+              const SizedBox(height: 14),
+              if (!_failed)
+                const SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: CircularProgressIndicator(
+                    color: RifloColors.textBright,
+                    strokeWidth: 2.4,
+                  ),
+                )
+              else
+                Icon(
+                  _untrusted
+                      ? Icons.lock_outline_rounded
+                      : Icons.cloud_off_rounded,
+                  size: 30,
+                  color: RifloColors.warning,
+                ),
+              const SizedBox(height: 12),
+              Text(
+                _status,
+                style: RifloTypography.headline.copyWith(
+                  color: RifloColors.textBright,
+                ),
+                textAlign: TextAlign.center,
+              ),
+              if (!_failed) ...[
+                const SizedBox(height: 6),
+                Text(
+                  detail,
+                  style: RifloTypography.callout.copyWith(
+                    color: RifloColors.textSecondary,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+              ],
+              if (kDebugMode && _wireCount > 0) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'wire=$_wireCount decoded=${counters?.decoded ?? 0}',
+                  style: RifloTypography.statsMono.copyWith(
+                    color: RifloColors.textTertiary,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 18),
+              if (!_failed)
+                RifloButton(label: S.cancel, onPressed: _close)
+              else if (_untrusted)
+                RifloButton(
+                  label: S.backToDevices,
+                  prominent: true,
+                  onPressed: _close,
+                )
+              else
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    RifloButton(label: S.close, onPressed: _close),
+                    const SizedBox(width: 10),
+                    RifloButton(
+                      label: S.tryAgain,
+                      prominent: true,
+                      onPressed: () {
+                        _reconnect.reset();
+                        setState(() {
+                          _failed = false;
+                          _untrusted = false;
+                        });
+                        unawaited(_connect());
+                      },
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -443,116 +777,28 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
         onFocusChange: (focused) {
           if (!focused) _session.releaseAllInputs();
         },
-        onKeyEvent: (node, event) => _session.input.keyEvent(event),
+        onKeyEvent: (node, event) => _handleKeyEvent(event),
         child: Stack(
           fit: StackFit.expand,
           children: [
             Center(
               child: hasVideo
-                  ? LayoutBuilder(
-                      builder: (context, constraints) {
-                        _surfaceSize = constraints.biggest;
-                        _fitted = fitContain(
-                          videoWidth: counters.width.toDouble(),
-                          videoHeight: counters.height.toDouble(),
-                          surfaceWidth: _surfaceSize.width,
-                          surfaceHeight: _surfaceSize.height,
-                        );
-                        _syncInputGeometry();
-                        return Listener(
-                          // slice B input katmani: normalize 0..65535 wire
-                          // koordinati, dugme diff'leme, scroll accumulator —
-                          // immeadiate gonderim, batching yok.
-                          onPointerHover: (event) =>
-                              _session.input.pointerMove(event.localPosition),
-                          onPointerMove: (event) =>
-                              _session.input.pointerMove(event.localPosition),
-                          onPointerDown: (event) =>
-                              _session.input.pointerDown(event),
-                          onPointerUp: (event) =>
-                              _session.input.pointerUp(event),
-                          onPointerSignal: (event) {
-                            if (event is PointerScrollEvent) {
-                              _session.input.pointerScroll(
-                                event.scrollDelta,
-                                precise:
-                                    event.kind == PointerDeviceKind.trackpad,
-                              );
-                            }
-                          },
-                          // Letterbox'li contain-fit: texture widget aspect'i
-                          // koruyarak ortalanir — esneyen spike davranisi yok.
-                          child: SizedBox(
-                            width: _fitted.width,
-                            height: _fitted.height,
-                            child: Stack(
-                              fit: StackFit.expand,
-                              children: [
-                                Texture(textureId: _textureId!),
-                                RemoteCursorOverlay(
-                                  controller: _session.cursor,
-                                  width: _fitted.width,
-                                  height: _fitted.height,
-                                ),
-                              ],
-                            ),
-                          ),
-                        );
+                  ? TweenAnimationBuilder<double>(
+                      key: ValueKey('video-reveal-$_videoRevealGeneration'),
+                      tween: Tween(begin: 0.0, end: 1.0),
+                      duration: RifloMotion.snappy,
+                      builder: (context, opacity, child) {
+                        // Opacity layer'i yalnizca ilk-kare fade'i surerken
+                        // kalir; animasyon bitince video pipeline ekstra
+                        // compositing katmani tasimaz.
+                        if (opacity >= 0.999) return child!;
+                        return Opacity(opacity: opacity, child: child);
                       },
+                      child: _buildVideoSurface(counters),
                     )
-                  : Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (!_failed)
-                          const SizedBox(
-                            width: 34,
-                            height: 34,
-                            child: CircularProgressIndicator(
-                              color: RifloColors.accent,
-                              strokeWidth: 2.5,
-                            ),
-                          ),
-                        if (!_failed) const SizedBox(height: 18),
-                        Text(
-                          _status,
-                          style: RifloTypography.body.copyWith(
-                            color: RifloColors.textSecondary,
-                          ),
-                          textAlign: TextAlign.center,
-                        ),
-                        if (kDebugMode && _wireCount > 0) ...[
-                          const SizedBox(height: 8),
-                          Text(
-                            'wire=$_wireCount decoded=${counters?.decoded ?? 0}',
-                            style: RifloTypography.statsMono.copyWith(
-                              color: RifloColors.textTertiary,
-                            ),
-                          ),
-                        ],
-                        if (_failed) ...[
-                          const SizedBox(height: 16),
-                          if (_untrusted)
-                            RifloButton(
-                              label: S.backToDevices,
-                              prominent: true,
-                              onPressed: _close,
-                            )
-                          else
-                            RifloButton(
-                              label: S.tryAgain,
-                              prominent: true,
-                              onPressed: () {
-                                _reconnect.reset();
-                                setState(() {
-                                  _failed = false;
-                                  _untrusted = false;
-                                });
-                                unawaited(_connect());
-                              },
-                            ),
-                        ],
-                      ],
-                    ),
+                  : _session.phase == SessionPhase.reconnecting
+                  ? const SizedBox.shrink()
+                  : _buildStatusCard(counters),
             ),
             // slice B chrome: cihaz adi + canli istatistik + kalite secici +
             // monitor picker + sohbet + baglantiyi kes.
@@ -564,6 +810,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                     controller: _session,
                     audio: _audio,
                     deviceName: widget.device.displayName,
+                    fullscreen: _windowFullscreen,
                     onDisconnect: _close,
                     onSendFiles: () async {
                       final paths = await pickLocalFiles();

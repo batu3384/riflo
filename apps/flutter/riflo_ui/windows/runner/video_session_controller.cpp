@@ -25,18 +25,23 @@ void ConvertNv12ToRgbaRows(const uint8_t* nv12, int width, int height,
     const uint8_t* uv_px = uv_plane + static_cast<size_t>(row / 2) * width;
     uint8_t* out_px = rgba_out + static_cast<size_t>(row) * width * 4;
     for (int col = 0; col < width; ++col) {
-      // BT.601 limited -> full range, 8-bit fixed point (<<8). Debug Windows
-      // build'inde /Od yuzunden multiply/assignment sayisi da kritik — y/uv/out
-      // pointer'lari iterator gibi ilerletilir (per-pixel indeks carpimi yok).
+      // BT.709 limited -> full range RGB, 8-bit fixed point (<<8). 4:2:0
+      // decode output type'i her iki platformda video/limited range istenir
+      // (Apple DecodeEngine VideoRange, Windows MFT nominal range); buradaki
+      // 459/55/136/541 katsayilari BT.709 matrisi + 255/224 chroma genislemesi
+      // birlesimidir. Eski BT.601 katsayilari yesil/kirmizi kanallari kayiriyor,
+      // ozellikle masaustu metin ve vurgu renklerinde gozle gorulur sapma
+      // uretiyordu. Debug Windows build'inde /Od yuzunden multiply/assignment
+      // sayisi da kritik — y/uv/out pointer'lari iterator gibi ilerletilir.
       const int c = static_cast<int>(*y_px++) - 16;
       const int d = static_cast<int>(uv_px[0]) - 128;
       const int e = static_cast<int>(uv_px[1]) - 128;
       if ((col & 1) != 0) {
         uv_px += 2;
       }
-      const int r = (298 * c + 409 * e + 128) >> 8;
-      const int g = (298 * c - 100 * d - 208 * e + 128) >> 8;
-      const int b = (298 * c + 516 * d + 128) >> 8;
+      const int r = (298 * c + 459 * e + 128) >> 8;
+      const int g = (298 * c - 55 * d - 136 * e + 128) >> 8;
+      const int b = (298 * c + 541 * d + 128) >> 8;
       out_px[0] = Clamp8(r);
       out_px[1] = Clamp8(g);
       out_px[2] = Clamp8(b);

@@ -16,8 +16,8 @@ import 'video/video_geometry.dart';
 /// 1. NORMALIZE 0..65535: protokol piksel degil normalize koordinat ister ve
 ///    normalizasyon AKTIF MONITORUN rect'ine goredir. Aktif monitorun goruntusu
 ///    videonun kendisi oldugundan, normalizasyon letterbox-aware video icerik
-///    rect'i uzerinden yapilir — video ve input ayni kanonik rect'i kullanir
-///    (`fitContain`, video slice'i ile paylasilan tek kaynak).
+///    rect'i uzerinden yapilir — render ve input production'da ayni
+///    [VideoViewportController.transform] kaynagini paylasir.
 /// 2. Piksel gondermek YASAK: webui'nin imleci sol üst köşeye sabitleyen bug'i.
 /// 3. Hareketler aninda gonderilir — webui'nin 200ms batching'i hissedilir
 ///    gecikmeydi. Burada hic bekleme yok; tek birlestirme rust drain tarafinda
@@ -49,10 +49,19 @@ const int kNormalizedMax = 65535;
     surfaceWidth: surfaceWidth,
     surfaceHeight: surfaceHeight,
   );
-  if (fit.width <= 0 || fit.height <= 0) return null;
-  final nx = ((local.dx - fit.left) / fit.width).clamp(0.0, 1.0);
-  final ny = ((local.dy - fit.top) / fit.height).clamp(0.0, 1.0);
-  return ((nx * kNormalizedMax).round(), (ny * kNormalizedMax).round());
+  final transform = ViewportTransform(
+    videoWidth: videoWidth,
+    videoHeight: videoHeight,
+    videoRect: fit,
+  );
+  // Legacy API her zaman drag-edge clamp'lidir; widget katmaninin hover/
+  // drag ayrimi canonical viewport kullanan SessionInputController'dadir.
+  final unit = transform.surfaceToUnit(local, clampToEdges: true);
+  if (unit == null) return null;
+  return (
+    (unit.dx * kNormalizedMax).round(),
+    (unit.dy * kNormalizedMax).round(),
+  );
 }
 
 // --- fare dugme takibi ---
@@ -329,6 +338,12 @@ class SessionInputController {
   double surfaceWidth = 0;
   double surfaceHeight = 0;
 
+  /// Canonical session viewport'i. Bagliysa normalize mapping her event'te
+  /// bu controller'in guncel transform'undan okunur — zoom/pan/mode degisimi
+  /// input ile render arasinda drift uretemez. Null ise eski contain-fit
+  /// alanlari kullanilir (birim testler ve gecis donemi geriye uyumlulugu).
+  VideoViewportController? viewport;
+
   /// true iken hicbir input uretilmez (izleme modu / oturum hazir degil).
   bool inputEnabled = true;
 
@@ -354,13 +369,29 @@ class SessionInputController {
   /// Testlerde siralama zincirinin bosalmasini beklemek icin.
   Future<void> flush() => _chain;
 
-  (int, int)? _normalized(Offset local) => normalizeToWire(
-    local: local,
-    videoWidth: videoWidth,
-    videoHeight: videoHeight,
-    surfaceWidth: surfaceWidth,
-    surfaceHeight: surfaceHeight,
-  );
+  (int, int)? _normalized(Offset local) {
+    final activeViewport = viewport;
+    if (activeViewport != null) {
+      // Hover/video disi null kalir; basili dugumle devam eden surukleme ise
+      // pointer-capture parity'siyle en yakin kenara clamp'lenir.
+      final unit = activeViewport.transform.surfaceToUnit(
+        local,
+        clampToEdges: buttons.pressedBitmask != 0,
+      );
+      if (unit == null) return null;
+      return (
+        (unit.dx * kNormalizedMax).round(),
+        (unit.dy * kNormalizedMax).round(),
+      );
+    }
+    return normalizeToWire(
+      local: local,
+      videoWidth: videoWidth,
+      videoHeight: videoHeight,
+      surfaceWidth: surfaceWidth,
+      surfaceHeight: surfaceHeight,
+    );
+  }
 
   void _sendMove(Offset local) {
     final point = _normalized(local);
@@ -374,10 +405,15 @@ class SessionInputController {
   /// PointerDownEvent: once konum sonra dugme — tik imlecin o anki yerine
   /// degil bu noktaya dusmelidir (apple mouseDown parity'si).
   void pointerDown(PointerDownEvent event) {
+    // Letterbox'ta BASLAYAN tik tamamen yutulur. Aksi halde Listener artik tum
+    // surface'i kapladigi icin bar'daki down onceki imlec konumuna dugme
+    // sizintisi uretir; eski davranis listener'in yalniz fit rect'te olmasiydi.
+    // Aktif baska dugme varken _normalized drag-edge clamp'i zaten gecerli
+    // konum uretir, boylece cok-dugmeli surukleme kesilmez.
     final point = _normalized(event.localPosition);
+    if (point == null) return;
     final down = buttons.buttonsDown(event.buttons);
-    if (point == null && down.isEmpty) return;
-    _enqueue([if (point != null) InputMove(point.$1, point.$2), ...down]);
+    _enqueue([InputMove(point.$1, point.$2), ...down]);
   }
 
   void pointerUp(PointerUpEvent event) {

@@ -12,6 +12,7 @@ import 'cursor/remote_cursor.dart';
 import 'monitor_picker.dart';
 import 'session_input.dart';
 import 'transfers/file_transfer_controller.dart';
+import 'video/video_geometry.dart';
 
 /// Oturumun baglanti fazinin UI aynasi — apple RemoteSession state parity'si.
 enum SessionPhase { connecting, connected, reconnecting, failed }
@@ -84,6 +85,7 @@ class SessionController extends ChangeNotifier {
   }) : _bridge = bridge,
        _isOnlinePath = isOnlinePath,
        input = SessionInputController(send: bridge.sendInput),
+       viewport = VideoViewportController(),
        monitors = MonitorSelection(
          isWindowsHost: hostIsWindows,
          send: bridge.selectMonitor,
@@ -97,6 +99,9 @@ class SessionController extends ChangeNotifier {
          readLocal: clipboardRead,
          writeLocal: clipboardWrite,
        ) {
+    // Input mapping her pointer event'te viewport'un guncel immutable
+    // transform'unu okur; boylece zoom/pan/mode degisimi render'dan ayrilmaz.
+    input.viewport = viewport;
     _clipboardEnabled = clipboardEnabled;
     _clipboardEnabledProvider = clipboardEnabledProvider;
     _statsInterval = statsInterval;
@@ -120,6 +125,7 @@ class SessionController extends ChangeNotifier {
   }
 
   final SessionInputController input;
+  final VideoViewportController viewport;
   final MonitorSelection monitors;
   final ChatController chat;
   final FileTransferController transfers;
@@ -252,6 +258,7 @@ class SessionController extends ChangeNotifier {
     _statsTimer?.cancel();
     clipboard.stop();
     transfers.dispose();
+    viewport.dispose();
     microphone.dispose();
     cursor.dispose();
     monitors.dispose();
