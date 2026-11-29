@@ -230,3 +230,9 @@ Flutter SDK: /Users/batuhanyuksel/flutter-sdk/bin/flutter (PATHte degil — tam 
 - gorsel: library dedupe/filter-hover/glass-circle, sidebar capsule+ikon ayrimi, caption tonal #0D0D0D, this-device hero windows glyph, tray menu TAM TURKCE + state icon, settings dropdown tonal — hepsi PASS
 - bulunan kusurlar: (1) offline trusted cihaz platform ikonu generic — trust.rs'de platform alani persist edilmiyor (core data-model gap, backlog); (2)+(3) yalan yesil dot'lar — SA 386dd34b fix'te; (4) auto-hide jump-click race — kozmetik, not edildi
 - macos release rebuild tamam (dist/Riflo.app taze) — notarization yine credential bekliyor (kullanici aksiyonu)
+
+## Checkpoint 26 — wave2 KAPANDI, davranis kaniti tam
+- offline cihaza connect: compact capsule amber pulse, full chrome YOK, yesil YOK (pixel-count kanitli); reconnect "Deneme N/4" amber; terminal failure kirmizi dot + "Tekrar dene" — status modeli canlida dogru
+- ARASTIRMA BORCU: terminal failure sonrasi kendiliginden yeni reconnect zinciri gozlemlendi (close gecikmesi) — reconnect state machine'de failure terminalitesi supheli, sonraki oturumda incelenmeli
+- backlog: trust kaydinda platform alani persist edilmiyor (offline cihaz ikonlari generic) — core data-model isi, tum platformlari etkiler
+- pc'de guncel a92b324 calisiyor, dogfooding hazir
