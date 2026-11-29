@@ -4,6 +4,16 @@ import '../app/riflo_strings.dart';
 
 enum DevicePlatform { mac, windows, iphone, ipad, linux, unknown }
 
+String librarySummaryText({
+  required int pairedCount,
+  required int pairedOnlineCount,
+  required int nearbyOnlineCount,
+}) {
+  if (pairedCount > 0) return S.deviceSummary(pairedCount, pairedOnlineCount);
+  if (nearbyOnlineCount > 0) return S.devicesFoundNearby(nearbyOnlineCount);
+  return S.scanningNetwork;
+}
+
 DevicePlatform parseDevicePlatform(String? txt, String name) {
   switch (txt) {
     case 'macos':
@@ -45,10 +55,12 @@ extension DevicePlatformX on DevicePlatform {
     final lower = deviceName.toLowerCase();
     return switch (this) {
       DevicePlatform.mac =>
-        lower.contains('macbook') ? Icons.laptop_mac : Icons.desktop_mac,
-      DevicePlatform.windows => Icons.desktop_windows,
-      DevicePlatform.iphone => Icons.phone_iphone,
-      DevicePlatform.ipad => Icons.tablet_mac,
+        lower.contains('macbook')
+            ? Icons.laptop_mac
+            : Icons.desktop_mac_outlined,
+      DevicePlatform.windows => Icons.desktop_windows_outlined,
+      DevicePlatform.iphone => Icons.phone_iphone_outlined,
+      DevicePlatform.ipad => Icons.tablet_mac_outlined,
       DevicePlatform.linux => Icons.dns_outlined,
       DevicePlatform.unknown => Icons.monitor_outlined,
     };
@@ -86,9 +98,9 @@ class RifloDevice {
   IconData get icon => platform.icon(name);
 
   String get statusText {
-    if (isOnline) return isPaired ? S.readyLocalNetwork : S.nearbyNotPaired;
+    if (isOnline) return isPaired ? S.localNetwork : S.nearbyNotPaired;
     if (lastUsedUnix > 0) return S.lastConnected(relativeTime(lastUsedUnix));
-    return S.overInternet;
+    return S.offline;
   }
 
   RifloDevice copyWith({

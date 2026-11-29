@@ -2298,6 +2298,25 @@ pub async fn host_send_chat(text: String) -> anyhow::Result<()> {
     }
 }
 
+/// Host tarafindaki tum inbound istemci oturumlarini kapatir — aktif
+/// paylasim banner'indaki "Tum baglantilari kes" aksiyonu. Shutdown
+/// idempotent'tir; kapanan baglantilarin ayiklanmasi host-event loop'unun
+/// normal `active_host_session_count` akisiyla devam eder.
+pub fn terminate_all_host_sessions() {
+    if let Ok(state) = require_state() {
+        let sessions: Vec<Arc<riflo_net::HostSession>> = state
+            .host_sessions
+            .lock()
+            .expect("host-sessions")
+            .iter()
+            .cloned()
+            .collect();
+        for session in sessions {
+            session.shutdown();
+        }
+    }
+}
+
 // ============================================================================
 // FAZ 4-d — file transfer / reconnect observability / WoL (additive)
 // crates/riflo-net degistirilmedi; kopruye ozgu eksikler burada ayrilmistir.
@@ -2317,6 +2336,94 @@ pub fn session_connect_error() -> String {
         .expect("connect-error")
         .clone()
         .unwrap_or_default()
+}
+
+struct ClientMicState {
+    stop: Arc<AtomicBool>,
+}
+
+fn client_mic_slot() -> &'static StdMutex<Option<ClientMicState>> {
+    use std::sync::OnceLock;
+    static SLOT: OnceLock<StdMutex<Option<ClientMicState>>> = OnceLock::new();
+    SLOT.get_or_init(|| StdMutex::new(None))
+}
+
+/// Client mikrofon yakalamayi acar/kapatir. Windows'ta WASAPI capture endpoint'i
+/// okunur ve wire PCM frame'leri aktif ClientSession'a gonderilir; diger
+/// platformlarda desteklenmedigi icin false doner. Toggle idempotent'tir.
+pub fn set_microphone_enabled(enabled: bool) -> bool {
+    if !enabled {
+        if let Some(state) = client_mic_slot().lock().expect("client-mic").take() {
+            state.stop.store(true, Ordering::Relaxed);
+        }
+        return true;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        // Enable cagrisi yeni/aktif ClientSession'a baglanmali; reconnect
+        // yarisi eski capture'i kisa sure canli tutarsa once onu durdururuz.
+        if let Some(state) = client_mic_slot().lock().expect("client-mic").take() {
+            state.stop.store(true, Ordering::Relaxed);
+        }
+        let session = match session_slot().lock().expect("l").clone() {
+            Some(session) => session,
+            None => return false,
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+        *client_mic_slot().lock().expect("client-mic") = Some(ClientMicState {
+            stop: Arc::clone(&stop),
+        });
+        // WASAPI capture nesnesi COM apartment/thread affinity tasiyabilir;
+        // host sistem-sesi fanout'uyla ayni nedenle capture thread icinde kurulur.
+        // Kurulum sonucu kisa bir el-sikismayla geri okunur — basarisiz mic'i
+        // UI "acik" gostermez.
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<bool>();
+        let spawn = std::thread::Builder::new()
+            .name("riflo-client-mic".to_string())
+            .spawn(move || {
+                let capture = match riflo_host_win::WasapiMicCapture::new() {
+                    Ok(capture) => {
+                        let _ = ready_tx.send(true);
+                        capture
+                    }
+                    Err(_) => {
+                        let _ = ready_tx.send(false);
+                        return;
+                    }
+                };
+                while !stop_thread.load(Ordering::Relaxed)
+                    && !session.connection().is_closed()
+                {
+                    match capture.read_pending() {
+                        Ok(pcm) if !pcm.is_empty() => {
+                            let _ = session.send_audio_pcm(&pcm);
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        Ok(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                        Err(_) => std::thread::sleep(std::time::Duration::from_millis(80)),
+                    }
+                }
+            });
+        if spawn.is_err() {
+            *client_mic_slot().lock().expect("client-mic") = None;
+            return false;
+        }
+        match ready_rx.recv_timeout(std::time::Duration::from_millis(500)) {
+            Ok(true) => return true,
+            _ => {
+                stop.store(true, Ordering::Relaxed);
+                *client_mic_slot().lock().expect("client-mic") = None;
+                return false;
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
 }
 
 /// Aktif session ack'i alinmis ve connection acik mi.

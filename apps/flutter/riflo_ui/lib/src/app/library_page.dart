@@ -37,14 +37,12 @@ class _LibraryPageState extends State<LibraryPage> {
     try {
       await widget.directory.wake(device);
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(S.wakePacketSent)));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(S.wakePacketSent)));
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(S.wakeUnavailable(error))));
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(S.wakeUnavailable(error))));
     }
   }
 
@@ -52,7 +50,7 @@ class _LibraryPageState extends State<LibraryPage> {
     final yes = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        backgroundColor: const Color(0xFF181D26),
+        backgroundColor: RifloColorsX.menuSurface,
         title: Text(S.forgetDeviceTitle, style: RifloTypography.sheetTitle),
         content: Text(
           S.forgetDeviceMessage(device.displayName),
@@ -95,14 +93,74 @@ class _LibraryPageState extends State<LibraryPage> {
       animation: widget.directory,
       builder: (context, _) {
         final compact = MediaQuery.sizeOf(context).width < 760;
-        final nearby = _filtered(
-          widget.directory.nearbyDevices.where((d) => d.isOnline).toList(),
-        );
-        final paired = _filtered(widget.directory.pairedDevices);
-        final allEmpty = nearby.isEmpty && paired.isEmpty;
-        final onlineCount = widget.directory.devices
+        final pairedAll = widget.directory.pairedDevices;
+        final nearbyOnlineAll = widget.directory.nearbyDevices
+            .where((d) => d.isOnline)
+            .toList(growable: false);
+        final nearby = _filtered(nearbyOnlineAll);
+        final paired = _filtered(pairedAll);
+        final libraryEmpty = pairedAll.isEmpty && nearbyOnlineAll.isEmpty;
+        final filterEmpty = !libraryEmpty && nearby.isEmpty && paired.isEmpty;
+        final pairedOnlineCount = pairedAll
             .where((device) => device.isOnline)
             .length;
+
+        if (widget.directory.status == DirectoryStatus.starting) {
+          return Center(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+                const SizedBox(height: RifloSpacingX.x12),
+                Text(
+                  S.rifloStarting,
+                  style: RifloTypography.body.copyWith(
+                    color: RifloColors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          );
+        }
+        if (widget.directory.status == DirectoryStatus.failed) {
+          return Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: GlassCard(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.error_outline,
+                      color: RifloColors.danger,
+                      size: 28,
+                    ),
+                    const SizedBox(height: RifloSpacingX.x12),
+                    Text(
+                      S.rifloCouldNotStart,
+                      style: RifloTypography.sectionHeader,
+                    ),
+                    if (widget.directory.failureMessage.isNotEmpty) ...[
+                      const SizedBox(height: RifloSpacingX.x6),
+                      Text(
+                        widget.directory.failureMessage,
+                        textAlign: TextAlign.center,
+                        style: RifloTypography.caption.copyWith(
+                          color: RifloColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          );
+        }
+
         return LayoutBuilder(
           builder: (context, constraints) {
             return SingleChildScrollView(
@@ -140,20 +198,19 @@ class _LibraryPageState extends State<LibraryPage> {
                         children: [
                           StatusDot(
                             size: 8,
-                            pulsing: onlineCount > 0,
-                            color: onlineCount > 0
+                            pulsing: pairedOnlineCount > 0,
+                            color: pairedOnlineCount > 0
                                 ? RifloColors.online
                                 : RifloColors.statusOff,
                           ),
                           const SizedBox(width: RifloSpacingX.x8),
                           Flexible(
                             child: Text(
-                              allEmpty
-                                  ? S.scanningNetwork
-                                  : S.deviceSummary(
-                                      widget.directory.devices.length,
-                                      onlineCount,
-                                    ),
+                              librarySummaryText(
+                                pairedCount: pairedAll.length,
+                                pairedOnlineCount: pairedOnlineCount,
+                                nearbyOnlineCount: nearbyOnlineAll.length,
+                              ),
                               style: RifloTypography.body.copyWith(
                                 color: RifloColors.textSecondary,
                               ),
@@ -181,7 +238,7 @@ class _LibraryPageState extends State<LibraryPage> {
                       const SizedBox(
                         height: RifloSpacing.librarySectionSpacing,
                       ),
-                      if (allEmpty)
+                      if (libraryEmpty)
                         const Padding(
                           padding: EdgeInsets.only(top: 38),
                           child: EmptyLibraryState(),
@@ -206,7 +263,7 @@ class _LibraryPageState extends State<LibraryPage> {
                             ],
                           ),
                         ],
-                        if (paired.isNotEmpty) ...[
+                        if (pairedAll.isNotEmpty) ...[
                           const SizedBox(
                             height: RifloSpacing.librarySectionSpacing,
                           ),
@@ -217,13 +274,7 @@ class _LibraryPageState extends State<LibraryPage> {
                             crossAxisAlignment: CrossAxisAlignment.center,
                             children: [
                               Expanded(
-                                child: SectionHeader(
-                                  title: S.savedDevices,
-                                  detail: S.deviceSummary(
-                                    paired.length,
-                                    paired.where((d) => d.isOnline).length,
-                                  ),
-                                ),
+                                child: SectionHeader(title: S.savedDevices),
                               ),
                               FilterBar(
                                 selected: _filter,
@@ -236,12 +287,14 @@ class _LibraryPageState extends State<LibraryPage> {
                           _DeviceGrid(
                             compact: compact,
                             devices: paired,
+                            activeSessionIds:
+                                widget.directory.activeClientSessionIds,
                             onOpen: _open,
                             onWake: _wake,
                             onForget: _confirmForget,
                           ),
                         ],
-                        if (nearby.isEmpty && paired.isEmpty)
+                        if (filterEmpty)
                           SizedBox(
                             height: RifloSpacingX.filterEmptyMinHeight,
                             child: Center(
@@ -283,8 +336,10 @@ class _DeviceGrid extends StatelessWidget {
     required this.onOpen,
     required this.onWake,
     required this.onForget,
+    required this.activeSessionIds,
   });
   final List<RifloDevice> devices;
+  final Set<String> activeSessionIds;
   final bool compact;
   final ValueChanged<RifloDevice> onOpen;
   final ValueChanged<RifloDevice> onWake;
@@ -305,6 +360,7 @@ class _DeviceGrid extends StatelessWidget {
                 child: DeviceCard(
                   device: device,
                   compact: true,
+                  inSession: activeSessionIds.contains(device.id),
                   onPressed: () => onOpen(device),
                   onWake: !device.isOnline && device.canWake
                       ? () => onWake(device)
@@ -351,6 +407,7 @@ class _DeviceGrid extends StatelessWidget {
               final device = devices[index];
               return DeviceCard(
                 device: device,
+                inSession: activeSessionIds.contains(device.id),
                 onPressed: () => onOpen(device),
                 onForget: device.isPaired ? () => onForget(device) : null,
               );
@@ -377,11 +434,14 @@ class RemoteEntryCard extends StatelessWidget {
           children: [
             GlassCircle(
               size: 40,
-              tint: RifloColors.accent,
-              child: const Icon(
-                Icons.language,
-                color: RifloColors.textBright,
-                size: 19,
+              child: ShaderMask(
+                blendMode: BlendMode.srcIn,
+                shaderCallback: (rect) => const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: RifloColors.brandGradientColors,
+                ).createShader(rect),
+                child: const Icon(Icons.language, size: 19),
               ),
             ),
             const SizedBox(width: RifloSpacingX.x12),

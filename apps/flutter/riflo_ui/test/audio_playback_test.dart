@@ -115,6 +115,33 @@ void main() {
       expect(bridge.initCalls, 1);
     });
 
+    test('mute frame forwarding gate eder, unmute akisi geri acar', () async {
+      final bridge = FakeAudioBridge();
+      final source = StreamController<Int16List>();
+      final audio = AudioPlaybackController(
+        bridge: bridge,
+        pcmStreamFactory: () => source.stream,
+      );
+      audio.start();
+      source.add(Int16List(1920));
+      await Future<void>.delayed(Duration.zero);
+      expect(bridge.pushed, hasLength(1));
+
+      audio.setMuted(true);
+      source.add(Int16List(1920));
+      await Future<void>.delayed(Duration.zero);
+      expect(bridge.pushed, hasLength(1));
+      expect(audio.framesReceived, 2);
+      expect(audio.framesForwarded, 1);
+
+      audio.setMuted(false);
+      source.add(Int16List(1920));
+      await Future<void>.delayed(Duration.zero);
+      expect(bridge.pushed, hasLength(2));
+      await audio.dispose();
+      await source.close();
+    });
+
     test('stop subscription iptal + native shutdown', () async {
       final bridge = FakeAudioBridge();
       final source = StreamController<Int16List>();
@@ -134,21 +161,24 @@ void main() {
       await source.close();
     });
 
-    test('native init hatasi sessizce yutulur — ses video oturumunu kirmaz', () async {
-      final bridge = FakeAudioBridge()..failInit = true;
-      final source = StreamController<Int16List>();
-      final audio = AudioPlaybackController(
-        bridge: bridge,
-        pcmStreamFactory: () => source.stream,
-      );
-      // Hata firlatilmamali — catchError zinciri async bosaltilir.
-      audio.start();
-      await Future<void>.delayed(Duration.zero);
-      await Future<void>.delayed(Duration.zero);
-      expect(audio.isRunning, isTrue);
-      await audio.dispose();
-      await source.close();
-    });
+    test(
+      'native init hatasi sessizce yutulur — ses video oturumunu kirmaz',
+      () async {
+        final bridge = FakeAudioBridge()..failInit = true;
+        final source = StreamController<Int16List>();
+        final audio = AudioPlaybackController(
+          bridge: bridge,
+          pcmStreamFactory: () => source.stream,
+        );
+        // Hata firlatilmamali — catchError zinciri async bosaltilir.
+        audio.start();
+        await Future<void>.delayed(Duration.zero);
+        await Future<void>.delayed(Duration.zero);
+        expect(audio.isRunning, isTrue);
+        await audio.dispose();
+        await source.close();
+      },
+    );
 
     test('push hatasi sayaclara islenir, zincir durmaz', () async {
       final bridge = FakeAudioBridge()..failPush = true;

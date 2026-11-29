@@ -4,6 +4,8 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
+
 import 'pcm_audio_bridge.dart';
 
 /// Decode edilmis uzak ses akisini (rust playout stream'i) native render
@@ -36,6 +38,20 @@ class AudioPlaybackController {
   StreamSubscription<Int16List>? _sub;
   bool _started = false;
   bool _disposed = false;
+  bool _muted = false;
+  final ValueNotifier<bool> mutedListenable = ValueNotifier<bool>(false);
+
+  bool get muted => _muted;
+
+  /// Yerel playout mute'u — uzak host'a kontrol mesaji degil, client tarafi
+  /// render gate'idir. Stream dinlenmeye devam eder; unmute aninda geri gelir.
+  void setMuted(bool muted) {
+    if (_muted == muted) return;
+    _muted = muted;
+    mutedListenable.value = muted;
+  }
+
+  void toggleMuted() => setMuted(!_muted);
 
   // Teshis sayaclari — stats overlay/raporlama icin.
   int framesReceived = 0;
@@ -70,6 +86,7 @@ class AudioPlaybackController {
       return;
     }
     framesReceived++;
+    if (_muted) return;
     // Host-endian bellek gorunumu: tum hedefler LE — native taraf LE i16
     // okur. offsetInBytes bilincli: FRB zero-copy view'larinda offset
     // sifir olsa da dart view semantigi bunu gerektirir.
@@ -107,5 +124,6 @@ class AudioPlaybackController {
   Future<void> dispose() async {
     _disposed = true;
     await stop();
+    mutedListenable.dispose();
   }
 }

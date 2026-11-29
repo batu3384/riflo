@@ -98,7 +98,7 @@ class _SettingsPageState extends State<SettingsPage> {
                           ),
                           child: DropdownButton<String>(
                             value: RifloL10n.instance.preference,
-                            dropdownColor: const Color(0xFF181D26),
+                            dropdownColor: RifloColorsX.menuSurface,
                             underline: const SizedBox.shrink(),
                             isDense: true,
                             borderRadius: BorderRadius.circular(
@@ -194,9 +194,9 @@ class _SettingsPageState extends State<SettingsPage> {
                   const SizedBox(height: RifloSpacingX.settingsSectionSpacing),
                   SettingsCard(
                     title: S.pairedDevices,
-                    detail: paired.isEmpty
-                        ? S.noPairedDevices
-                        : S.forgetClosesSession,
+                    detail:
+                        '${S.pairedDevicesControlDetail} · '
+                        '${paired.isEmpty ? S.noPairedDevices : S.forgetClosesSession}',
                     child: paired.isEmpty
                         ? Text(
                             S.pairedDevicesHint,

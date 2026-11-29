@@ -1,12 +1,18 @@
 import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:flutter/gestures.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:riflo_ui/src/app/audio/audio_playback_controller.dart';
+import 'package:riflo_ui/src/app/audio/pcm_audio_bridge.dart';
 import 'package:riflo_ui/src/app/chat_panel.dart';
 import 'package:riflo_ui/src/app/monitor_picker.dart';
 import 'package:riflo_ui/src/app/riflo_strings.dart';
 import 'package:riflo_ui/src/app/session_chrome.dart';
 import 'package:riflo_ui/src/app/session_controller.dart';
+import 'package:riflo_ui/src/app/session_page.dart';
 import 'package:riflo_ui/src/data/session_bridge.dart';
 
 /// Sahte session bridge — event stream'i test kontrolunde.
@@ -72,6 +78,22 @@ MonitorInfoData monitor(int id) => MonitorInfoData(
   positionX: 0,
   positionY: 0,
   primary: id == 0,
+);
+
+class FakeAudioBridge implements PcmAudioBridge {
+  @override
+  Future<void> initialize() async {}
+  @override
+  Future<void> pushPcm(Uint8List data) async {}
+  @override
+  Future<AudioCounters?> readCounters() async => null;
+  @override
+  Future<void> shutdown() async {}
+}
+
+AudioPlaybackController fakeAudio() => AudioPlaybackController(
+  bridge: FakeAudioBridge(),
+  pcmStreamFactory: () => const Stream<Int16List>.empty(),
 );
 
 Widget wrap(Widget child) => MaterialApp(
@@ -209,6 +231,9 @@ void main() {
         wrap(
           SessionChrome(
             controller: controller,
+            audio: fakeAudio(),
+            onSendFiles: () {},
+            onBrowseFiles: () {},
             deviceName: 'Test Mac',
             onDisconnect: () {},
           ),
@@ -246,6 +271,9 @@ void main() {
         wrap(
           SessionChrome(
             controller: controller,
+            audio: fakeAudio(),
+            onSendFiles: () {},
+            onBrowseFiles: () {},
             deviceName: 'PC',
             onDisconnect: () {},
           ),
@@ -271,6 +299,9 @@ void main() {
         wrap(
           SessionChrome(
             controller: controller,
+            audio: fakeAudio(),
+            onSendFiles: () {},
+            onBrowseFiles: () {},
             deviceName: 'Mac',
             onDisconnect: () {},
           ),
@@ -279,6 +310,37 @@ void main() {
       await tester.pump();
       expect(find.text('2'), findsOneWidget);
       controller.dispose();
+    });
+  });
+
+  group('SessionChromeAutoHide', () {
+    testWidgets('4sn idle sonrasi gizlenir, top-edge hover ile geri gelir', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1000, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        wrap(const SessionChromeAutoHide(enabled: true, child: Text('chrome'))),
+      );
+      await tester.pump();
+      AnimatedOpacity opacity() => tester.widget<AnimatedOpacity>(
+        find.descendant(
+          of: find.byType(SessionChromeAutoHide),
+          matching: find.byType(AnimatedOpacity),
+        ),
+      );
+      expect(opacity().opacity, 1);
+
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pump();
+      expect(opacity().opacity, 0);
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.moveTo(const Offset(500, 600));
+      await mouse.moveTo(const Offset(500, 8));
+      await tester.pump();
+      expect(opacity().opacity, 1);
     });
   });
 

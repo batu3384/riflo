@@ -100,6 +100,7 @@ abstract final class RifloColorsX {
   static const Color previewIconBottom = Color(0xB8FFFFFF); // white 0.72
   static const Color previewShadow = Color(0x8C000000); // black 0.55
   static const Color hairline = Color(0x14FFFFFF); // white 0.08
+  static const Color menuSurface = Color(0xFF181D26);
   static const Color qrBackground = Color(0xFFFFFFFF);
   static const Color qrForeground = Color(0xFF000000);
 }

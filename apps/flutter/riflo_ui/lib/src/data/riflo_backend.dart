@@ -28,6 +28,9 @@ abstract interface class RifloBackend {
   /// UI mesaji failed isaretler.
   Future<void> hostSendChat(String text);
 
+  /// Bu cihaza acik tum uzaktan kontrol oturumlarini kapatir.
+  Future<void> terminateAllHostSessions();
+
   Future<HostSettingsInfo> hostSettings();
   Future<void> setClipboardSync(bool enabled);
   Future<void> setLanOnly(bool enabled);
@@ -149,6 +152,9 @@ class FrbRifloBackend implements RifloBackend {
 
   @override
   Future<void> hostSendChat(String text) => frb.hostSendChat(text: text);
+
+  @override
+  Future<void> terminateAllHostSessions() => frb.terminateAllHostSessions();
 
   @override
   Future<HostSettingsInfo> hostSettings() async {

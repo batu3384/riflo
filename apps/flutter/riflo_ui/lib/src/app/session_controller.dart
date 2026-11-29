@@ -16,6 +16,51 @@ import 'transfers/file_transfer_controller.dart';
 /// Oturumun baglanti fazinin UI aynasi — apple RemoteSession state parity'si.
 enum SessionPhase { connecting, connected, reconnecting, failed }
 
+/// Client mikrofon toggle state'i. Engine cagrisi injection'dir; boylece
+/// controller widget/unit testlerinde native/rust bagimliligi olmadan dogrulanir.
+class SessionMicController extends ChangeNotifier {
+  SessionMicController({Future<bool> Function(bool enabled)? setEnabled})
+    : _setEnabled = setEnabled;
+
+  final Future<bool> Function(bool enabled)? _setEnabled;
+
+  bool _enabled = false;
+  bool _available = true;
+  bool _busy = false;
+
+  bool get enabled => _enabled;
+  bool get available => _available;
+  bool get busy => _busy;
+
+  Future<void> toggle() async {
+    if (_busy || !_available) return;
+    final setter = _setEnabled;
+    if (setter == null) {
+      _available = false;
+      notifyListeners();
+      return;
+    }
+    _busy = true;
+    notifyListeners();
+    final target = !_enabled;
+    var accepted = false;
+    try {
+      accepted = await setter(target);
+    } catch (_) {
+      accepted = false;
+    }
+    _busy = false;
+    if (accepted) {
+      _enabled = target;
+    } else if (target) {
+      // Acma istegi engine tarafindan reddedildiyse en olasi sebep platform
+      // destegi/mikrofon yoklugu; buton tekrar tekrar basili kalmasin.
+      _available = false;
+    }
+    notifyListeners();
+  }
+}
+
 /// Faz 3 slice B orkestratori: input/monitor/chat/pano alt-kontrolorlerini
 /// tek yerde toplar, host event stream'ini dagitir, istatistik ve kalite
 /// durumunu tasir.
@@ -32,6 +77,7 @@ class SessionController extends ChangeNotifier {
     bool isOnlinePath = false,
     bool clipboardEnabled = true,
     bool Function()? clipboardEnabledProvider,
+    Future<bool> Function(bool enabled)? microphoneSet,
     Future<String?> Function()? clipboardRead,
     Future<void> Function(String text)? clipboardWrite,
     Duration statsInterval = const Duration(seconds: 1),
@@ -44,6 +90,7 @@ class SessionController extends ChangeNotifier {
        ),
        chat = ChatController(send: bridge.sendChat),
        transfers = FileTransferController(bridge: bridge),
+       microphone = SessionMicController(setEnabled: microphoneSet),
        cursor = RemoteCursorController(),
        clipboard = ClipboardSyncController(
          send: bridge.sendClipboardText,
@@ -76,6 +123,7 @@ class SessionController extends ChangeNotifier {
   final MonitorSelection monitors;
   final ChatController chat;
   final FileTransferController transfers;
+  final SessionMicController microphone;
   final RemoteCursorController cursor;
   final ClipboardSyncController clipboard;
 
@@ -198,6 +246,7 @@ class SessionController extends ChangeNotifier {
     _statsTimer?.cancel();
     clipboard.stop();
     transfers.dispose();
+    microphone.dispose();
     cursor.dispose();
     monitors.dispose();
     chat.dispose();

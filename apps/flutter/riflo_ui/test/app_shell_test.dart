@@ -27,10 +27,15 @@ class FakeBackend implements RifloBackend {
     pairingPin: '',
   );
   bool failPair = false;
+  bool failInitialize = false;
   HostSettingsInfo settings = HostSettingsInfo.empty;
 
   @override
-  Future<LocalDeviceInfo> initialize(String deviceName) async => local;
+  Future<LocalDeviceInfo> initialize(String deviceName) async {
+    if (failInitialize) throw StateError('backend boom');
+    return local;
+  }
+
   @override
   Stream<DiscoveryEvent> watchDevices() => discovery.stream;
   @override
@@ -102,6 +107,14 @@ class FakeBackend implements RifloBackend {
   Future<void> hostSendChat(String text) async {
     if (failHostChat) throw StateError('aktif istemci oturumu yok');
     hostChatSent.add(text);
+  }
+
+  int terminateAllCalls = 0;
+
+  @override
+  Future<void> terminateAllHostSessions() async {
+    terminateAllCalls++;
+    local = local.copyWith(activeSessions: 0);
   }
 
   HostSettingsInfo _settings({
@@ -206,6 +219,85 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('Paired devices'), findsOneWidget);
   });
+
+  testWidgets('controlled banner disconnect-all backend terminate cagirir', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final (directory, backend) = await pumpShell(tester);
+    backend.local = backend.local.copyWith(
+      sharingEnabled: true,
+      activeSessions: 2,
+    );
+    await directory.refreshLocalInfo();
+    await tester.tap(find.text('This Mac'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(
+      find.text('This device is being controlled right now'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Disconnect all'));
+    await tester.pump();
+    expect(backend.terminateAllCalls, 1);
+  });
+
+  testWidgets('library summary tek yuzeyde kalir ve paired-only sayar', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final backend = FakeBackend();
+    for (final ch in ['e', 'f']) {
+      final id = id64(ch);
+      backend.trusted[id] = TrustedPeerInfo(
+        id: id,
+        name: 'Paired $ch',
+        pairedAtUnix: 1,
+        lastUsedUnix: 0,
+        revoked: false,
+      );
+    }
+    final directory = RifloDirectory(backend: backend, deviceName: 'Test Mac');
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildRifloTheme(),
+        home: RifloShell(directory: directory),
+      ),
+    );
+    await tester.pump();
+    await directory.start();
+    await tester.pump();
+    expect(find.text('2 devices · 0 online'), findsOneWidget);
+  });
+
+  testWidgets(
+    'directory starting ve failed yuzeyleri dead key degil render edilir',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final backend = FakeBackend()..failInitialize = true;
+      final directory = RifloDirectory(
+        backend: backend,
+        deviceName: 'Test Mac',
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildRifloTheme(),
+          home: RifloShell(directory: directory),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Riflo is starting…'), findsOneWidget);
+      await directory.start();
+      await tester.pump();
+      expect(find.text('Riflo could not start'), findsOneWidget);
+      expect(find.textContaining('backend boom'), findsOneWidget);
+    },
+  );
 
   testWidgets('discovery found creates nearby pill and lost removes it', (
     tester,

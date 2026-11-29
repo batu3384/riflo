@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../theme/riflo_theme.dart';
+import 'audio/audio_playback_controller.dart';
 import 'chat_panel.dart';
 import 'monitor_picker.dart';
 import 'riflo_strings.dart';
@@ -15,81 +16,193 @@ String formatBitrate(int bps) {
 }
 
 /// Ust cam kontrol cubugu — macOS SessionChrome parity'si:
-/// sol: cihaz adi + baglanti rozeti; orta: canli istatistik + kalite secici;
-/// sag: monitor picker, sohbet (rozetli), baglantiyi kes.
+/// merkezde floating capsule; cihaz adi, canli istatistik, kalite, monitor,
+/// mic/ses, dosya aksiyonlari, sohbet ve baglantiyi kes kontrolleri.
 class SessionChrome extends StatelessWidget {
   const SessionChrome({
     super.key,
     required this.controller,
+    required this.audio,
     required this.deviceName,
     required this.onDisconnect,
+    required this.onSendFiles,
+    required this.onBrowseFiles,
   });
 
   final SessionController controller;
+  final AudioPlaybackController audio;
   final String deviceName;
   final VoidCallback onDisconnect;
+  final VoidCallback onSendFiles;
+  final VoidCallback onBrowseFiles;
 
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: Listenable.merge([controller, controller.chat]),
+      animation: Listenable.merge([
+        controller,
+        controller.chat,
+        controller.microphone,
+        audio.mutedListenable,
+      ]),
       builder: (context, _) {
-        return Padding(
-          padding: const EdgeInsets.symmetric(
-            horizontal: RifloSpacing.toolbarPaddingH,
-            vertical: RifloSpacing.toolbarPaddingV,
-          ),
-          child: GlassSurface(
-            radius: RifloRadius.control,
-            shadows: RifloGlass.cardShadow,
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            child: Row(
-              children: [
-                Flexible(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const StatusDot(color: RifloColors.online),
+        return Center(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: MediaQuery.sizeOf(context).width - 32,
+            ),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: GlassSurface(
+                shape: RifloRadius.capsule,
+                shadows: RifloGlass.cardShadow,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 8,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const StatusDot(color: RifloColors.online),
+                    const SizedBox(width: 8),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 170),
+                      child: Text(
+                        deviceName,
+                        style: RifloTypography.calloutSemibold.copyWith(
+                          color: RifloColors.textBright,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    StatsLabel(controller: controller),
+                    const SizedBox(width: 10),
+                    QualitySelector(controller: controller),
+                    if (controller.monitors.hasMultiple) ...[
+                      const SizedBox(width: 10),
+                      MonitorPicker(selection: controller.monitors),
                       const SizedBox(width: 8),
-                      Flexible(
-                        child: Text(
-                          deviceName,
-                          style: RifloTypography.calloutSemibold.copyWith(
-                            color: RifloColors.textBright,
-                          ),
-                          overflow: TextOverflow.ellipsis,
+                    ],
+                    _MicButton(controller: controller.microphone),
+                    const SizedBox(width: 8),
+                    _AudioMuteButton(audio: audio),
+                    const SizedBox(width: 8),
+                    _ChromeIconButton(
+                      tooltip: S.sendFiles,
+                      icon: Icons.upload_file,
+                      onPressed: onSendFiles,
+                    ),
+                    const SizedBox(width: 8),
+                    _ChromeIconButton(
+                      tooltip: S.browseRemoteFiles,
+                      icon: Icons.folder_open,
+                      onPressed: onBrowseFiles,
+                    ),
+                    const SizedBox(width: 8),
+                    ChatButton(controller: controller),
+                    const SizedBox(width: 8),
+                    Pressable(
+                      onPressed: onDisconnect,
+                      child: const GlassCircle(
+                        size: 32,
+                        tint: RifloColors.danger,
+                        tintOpacity: 0.3,
+                        child: Icon(
+                          Icons.power_settings_new_rounded,
+                          size: 15,
+                          color: RifloColors.textBright,
                         ),
                       ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 12),
-                StatsLabel(controller: controller),
-                const SizedBox(width: 10),
-                QualitySelector(controller: controller),
-                const Spacer(),
-                MonitorPicker(selection: controller.monitors),
-                const SizedBox(width: 8),
-                ChatButton(controller: controller),
-                const SizedBox(width: 8),
-                Pressable(
-                  onPressed: onDisconnect,
-                  child: const GlassCircle(
-                    size: 32,
-                    tint: RifloColors.danger,
-                    tintOpacity: 0.3,
-                    child: Icon(
-                      Icons.power_settings_new_rounded,
-                      size: 15,
-                      color: RifloColors.textBright,
                     ),
-                  ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
         );
       },
+    );
+  }
+}
+
+class _ChromeIconButton extends StatelessWidget {
+  const _ChromeIconButton({
+    required this.tooltip,
+    required this.icon,
+    required this.onPressed,
+  });
+
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: Pressable(
+        onPressed: onPressed,
+        child: GlassCircle(
+          size: 32,
+          child: Icon(icon, size: 15, color: RifloColors.textBright),
+        ),
+      ),
+    );
+  }
+}
+
+class _MicButton extends StatelessWidget {
+  const _MicButton({required this.controller});
+
+  final SessionMicController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: S.microphone,
+      child: Opacity(
+        opacity: controller.available ? 1 : 0.35,
+        child: Pressable(
+          onPressed: controller.available ? controller.toggle : null,
+          child: GlassCircle(
+            size: 32,
+            tint: controller.enabled ? RifloColors.accent : null,
+            tintOpacity: controller.enabled ? 0.45 : RifloGlass.tintChip,
+            child: Icon(
+              controller.enabled ? Icons.mic : Icons.mic_none_outlined,
+              size: 15,
+              color: RifloColors.textBright,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AudioMuteButton extends StatelessWidget {
+  const _AudioMuteButton({required this.audio});
+
+  final AudioPlaybackController audio;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: audio.muted ? S.unmuteAudio : S.muteAudio,
+      child: Pressable(
+        onPressed: audio.toggleMuted,
+        child: GlassCircle(
+          size: 32,
+          tint: audio.muted ? RifloColors.warning : null,
+          tintOpacity: audio.muted ? 0.35 : RifloGlass.tintChip,
+          child: Icon(
+            audio.muted ? Icons.volume_off_outlined : Icons.volume_up_outlined,
+            size: 15,
+            color: RifloColors.textBright,
+          ),
+        ),
+      ),
     );
   }
 }
@@ -266,6 +379,10 @@ class ChatButton extends StatelessWidget {
   }
 }
 
+/// Acik glass popover sayisi — session chrome auto-hide zamanlayicisi
+/// popover acikken cubugu gizlemez.
+final ValueNotifier<int> glassPopoverDepth = ValueNotifier<int>(0);
+
 /// Hafif cam popover — tik-disari kapatilir. Monitor picker kendi ozel
 /// overlay'ini kullanir (anchor'a hizali); bu genel amacli merkez paneldir.
 Future<void> showGlassPopover(
@@ -273,6 +390,7 @@ Future<void> showGlassPopover(
   required Widget child,
   double width = 320,
 }) {
+  glassPopoverDepth.value++;
   return showGeneralDialog<void>(
     context: context,
     barrierDismissible: true,
@@ -299,7 +417,7 @@ Future<void> showGlassPopover(
         child: child,
       ),
     ),
-  );
+  ).whenComplete(() => glassPopoverDepth.value--);
 }
 
 /// Baglanti fazi overlay'i — connecting spinner / reconnecting karti /

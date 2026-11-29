@@ -63,10 +63,26 @@ class GlassSurface extends StatelessWidget {
   static List<double> _saturationMatrix(double s) {
     const rw = 0.2126, gw = 0.7152, bw = 0.0722;
     return <double>[
-      rw + (1 - rw) * s, gw - gw * s, bw - bw * s, 0, 0,
-      rw - rw * s, gw + (1 - gw) * s, bw - bw * s, 0, 0,
-      rw - rw * s, gw - gw * s, bw + (1 - bw) * s, 0, 0,
-      0, 0, 0, 1, 0,
+      rw + (1 - rw) * s,
+      gw - gw * s,
+      bw - bw * s,
+      0,
+      0,
+      rw - rw * s,
+      gw + (1 - gw) * s,
+      bw - bw * s,
+      0,
+      0,
+      rw - rw * s,
+      gw - gw * s,
+      bw + (1 - bw) * s,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
     ];
   }
 
@@ -123,6 +139,9 @@ class _GlassBorderPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
+    // Canvas strokeWidth=0 hairline olarak cizilir; borderless cam varyantlarinda
+    // (filter chipleri) bu istenmeyen ince kenarligi uretir.
+    if (width <= 0) return;
     final rect = Offset.zero & size;
     final path = shape.getOuterPath(rect);
     canvas.drawPath(
@@ -130,11 +149,10 @@ class _GlassBorderPainter extends CustomPainter {
       Paint()
         ..style = PaintingStyle.stroke
         ..strokeWidth = width * 2
-        ..shader = ui.Gradient.linear(
-          rect.topCenter,
-          rect.bottomCenter,
-          const [_top, _bottom],
-        ),
+        ..shader = ui.Gradient.linear(rect.topCenter, rect.bottomCenter, const [
+          _top,
+          _bottom,
+        ]),
     );
   }
 

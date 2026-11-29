@@ -87,6 +87,10 @@ class _ThisDevicePageState extends State<ThisDevicePage> {
     }
   }
 
+  void _disconnectAll() {
+    unawaited(widget.directory.terminateAllHostConnections());
+  }
+
   @override
   void dispose() {
     _timer?.cancel();
@@ -135,6 +139,12 @@ class _ThisDevicePageState extends State<ThisDevicePage> {
                               style: RifloTypography.calloutSemibold,
                             ),
                           ),
+                          const SizedBox(width: RifloSpacingX.x10),
+                          RifloButton(
+                            label: S.disconnectAll,
+                            destructive: true,
+                            onPressed: _disconnectAll,
+                          ),
                         ],
                       ),
                     ),
@@ -173,6 +183,16 @@ class _ThisDevicePageState extends State<ThisDevicePage> {
   }
 }
 
+IconData localDeviceIcon(String platform, String deviceName) {
+  if (platform == 'windows') return Icons.desktop_windows_outlined;
+  if (platform == 'macos') {
+    return deviceName.toLowerCase().contains('macbook')
+        ? Icons.laptop_mac
+        : Icons.desktop_mac_outlined;
+  }
+  return Icons.computer_outlined;
+}
+
 class _HeroCard extends StatelessWidget {
   const _HeroCard({required this.local, required this.onChanged});
   final dynamic local;
@@ -209,7 +229,10 @@ class _HeroCard extends StatelessWidget {
           SizedBox(
             width: RifloSpacingX.heroIconWidth,
             child: Icon(
-              Icons.desktop_mac,
+              localDeviceIcon(
+                local.platform as String,
+                local.deviceName as String,
+              ),
               size: RifloSpacingX.x42,
               color: RifloColors.accent.withValues(alpha: 0.9),
               weight: 100,
@@ -394,9 +417,14 @@ class _ClientsCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return _SettingsStyleCard(
       title: S.devicesCanConnect,
-      detail: devices.isEmpty ? S.noPairedDevices : null,
+      detail: S.devicesCanConnectDetail,
       child: devices.isEmpty
-          ? const SizedBox.shrink()
+          ? Text(
+              S.noPairedDevices,
+              style: RifloTypography.callout.copyWith(
+                color: RifloColors.textSecondary,
+              ),
+            )
           : Column(
               children: [
                 for (final device in devices)

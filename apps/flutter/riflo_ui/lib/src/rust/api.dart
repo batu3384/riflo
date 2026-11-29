@@ -7,8 +7,8 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `active_host_session_count`, `app_data_dir`, `audio_pcm_bus`, `blank`, `bridge_send_file`, `chat`, `clipboard_png`, `clipboard_text`, `connect_device_inner`, `connect_error_slot`, `cursor_bitmap`, `cursor_position`, `cursor_shape`, `dbglog_path`, `dbglog`, `device_event_keepalive`, `dispatcher_slot`, `emit_audio_pcm`, `emit_host_chat`, `emit_host_event`, `emit_session_event`, `encode_bridge_file_message`, `ensure_host_accept_loop`, `ensure_spike_state`, `file_offer`, `file_recv_progress`, `file_send_done`, `file_send_progress`, `first_ipv4`, `host_accept_loop`, `identity_path`, `input_tx_slot`, `keepalive`, `legacy_device_keepalive`, `local_peer_hex_or_empty`, `monitors`, `pair_peer`, `parse_mac_hex`, `peer_debug_hex`, `pending_file_offers`, `persist_host_bool`, `pin_status_text`, `read_bridge_file_message`, `read_wol_cache`, `remember_wol_candidate`, `require_session`, `require_state`, `sanitized_device_name`, `session_event_bus`, `session_slot`, `setup_file_receiver`, `spawn_bridge_file_send`, `spawn_frame_stream_guard`, `spawn_inbound_host_session`, `spawn_input_drain`, `spike_runtime`, `spike_state`, `sync_host_presence`, `to_wire`, `trust_path`, `wait_for_host_approval`, `wol_cache_path`, `write_bridge_file_message`, `write_wol_cache`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BridgeSendFailure`, `HostEvent`, `SpikeState`
+// These functions are ignored because they are not marked as `pub`: `active_host_session_count`, `app_data_dir`, `audio_pcm_bus`, `blank`, `bridge_send_file`, `chat`, `client_mic_slot`, `clipboard_png`, `clipboard_text`, `close_pending_approvals`, `connect_device_inner`, `connect_error_slot`, `cursor_bitmap`, `cursor_position`, `cursor_shape`, `dbglog_path`, `dbglog`, `device_event_keepalive`, `dispatcher_slot`, `emit_audio_pcm`, `emit_host_chat`, `emit_host_event`, `emit_session_event`, `encode_bridge_file_message`, `ensure_host_accept_loop`, `ensure_spike_state`, `ensure_windows_stdio_redirected`, `file_offer`, `file_recv_progress`, `file_send_done`, `file_send_progress`, `first_ipv4`, `host_accept_loop`, `identity_path`, `input_tx_slot`, `keepalive`, `legacy_device_keepalive`, `local_peer_hex_or_empty`, `monitors`, `pair_peer`, `parse_mac_hex`, `peer_debug_hex`, `pending_file_offers`, `persist_host_bool`, `pin_status_text`, `read_bridge_file_message`, `read_wol_cache`, `remember_wol_candidate`, `require_session`, `require_state`, `reveal_main_window_for_approval`, `sanitized_device_name`, `session_event_bus`, `session_slot`, `setup_file_receiver`, `spawn_bridge_file_send`, `spawn_frame_stream_guard`, `spawn_inbound_host_session`, `spawn_input_drain`, `spike_runtime`, `spike_state`, `sync_host_presence`, `to_wire`, `trust_path`, `wait_for_host_approval`, `wol_cache_path`, `write_bridge_file_message`, `write_wol_cache`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BridgeSendFailure`, `ClientMicState`, `HostEvent`, `SpikeState`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `from`, `from`, `from`, `from`
 
 /// Spike dilim 1: crypto katmani — sync, tokio gerektirmez.
@@ -193,10 +193,23 @@ Future<String> pairingQrPayload() =>
 Future<void> hostSendChat({required String text}) =>
     RustLib.instance.api.crateApiHostSendChat(text: text);
 
+/// Host tarafindaki tum inbound istemci oturumlarini kapatir — aktif
+/// paylasim banner'indaki "Tum baglantilari kes" aksiyonu. Shutdown
+/// idempotent'tir; kapanan baglantilarin ayiklanmasi host-event loop'unun
+/// normal `active_host_session_count` akisiyla devam eder.
+Future<void> terminateAllHostSessions() =>
+    RustLib.instance.api.crateApiTerminateAllHostSessions();
+
 /// Son connect_device bootstrap hatasi — FRB stream API'si async setup hatasini
 /// Dart stream error'i olarak tasimadigi icin reconnect siniflandirmasi bunu pollar.
 Future<String> sessionConnectError() =>
     RustLib.instance.api.crateApiSessionConnectError();
+
+/// Client mikrofon yakalamayi acar/kapatir. Windows'ta WASAPI capture endpoint'i
+/// okunur ve wire PCM frame'leri aktif ClientSession'a gonderilir; diger
+/// platformlarda desteklenmedigi icin false doner. Toggle idempotent'tir.
+Future<bool> setMicrophoneEnabled({required bool enabled}) =>
+    RustLib.instance.api.crateApiSetMicrophoneEnabled(enabled: enabled);
 
 /// Aktif session ack'i alinmis ve connection acik mi.
 Future<bool> sessionIsActive() =>

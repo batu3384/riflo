@@ -17,8 +17,7 @@ import 'riflo_strings.dart';
 ///
 /// Durum metni semantigi macOS `HostService.statusText` parity'sidir:
 ///   sharing kapali              -> remoteAccessOff
-///   1 aktif oturum              -> trayOneDeviceControlling (tekil cümle)
-///   N aktif oturum              -> devicesConnected(N)
+///   N aktif oturum              -> devicesConnected(N) (N=1 dahil sayili form)
 ///   sharing acik, oturum yok    -> readyForConnections
 /// (macOS'taki "izin bekleniyor" dali Windows'ta izin gating'i olmadigi icin
 /// bilincli yok.)
@@ -27,6 +26,8 @@ import 'riflo_strings.dart';
 /// host event'leri uzerinden) ve RifloL10n dil degisimi. Tekrarlari bastirmak
 /// icin son gonderilen metinle dedupe edilir. Windows disinda tamamen no-op;
 /// kanal hatalari yutulur — tray push'u hicbir akisi kirmamali.
+enum TrayVisualState { off, ready, controlled }
+
 class TrayStatusPusher {
   TrayStatusPusher({
     required RifloDirectory directory,
@@ -40,7 +41,7 @@ class TrayStatusPusher {
   final MethodChannel _channel;
   final bool _enabled;
 
-  String? _lastPushed;
+  String? _lastPushedKey;
   bool _started = false;
 
   /// Paylasim/oturum durumundan aktif dilde tray metni — pure fonksiyon,
@@ -50,9 +51,17 @@ class TrayStatusPusher {
     required int activeSessions,
   }) {
     if (!sharingEnabled) return S.remoteAccessOff;
-    if (activeSessions == 1) return S.trayOneDeviceControlling;
-    if (activeSessions > 1) return S.devicesConnected(activeSessions);
+    if (activeSessions > 0) return S.devicesConnected(activeSessions);
     return S.readyForConnections;
+  }
+
+  static TrayVisualState visualState({
+    required bool sharingEnabled,
+    required int activeSessions,
+  }) {
+    if (!sharingEnabled) return TrayVisualState.off;
+    if (activeSessions > 0) return TrayVisualState.controlled;
+    return TrayVisualState.ready;
   }
 
   void start() {
@@ -60,6 +69,12 @@ class TrayStatusPusher {
     _started = true;
     _directory.addListener(_push);
     RifloL10n.instance.addListener(_push);
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'terminateAllSessions') {
+        await _directory.terminateAllHostConnections();
+      }
+      return null;
+    });
     _push();
   }
 
@@ -68,25 +83,37 @@ class TrayStatusPusher {
     _started = false;
     _directory.removeListener(_push);
     RifloL10n.instance.removeListener(_push);
+    _channel.setMethodCallHandler(null);
   }
 
   void _push() {
-    final text = statusText(
-      sharingEnabled: _directory.localInfo.sharingEnabled,
-      activeSessions: _directory.localInfo.activeSessions,
-    );
-    if (text == _lastPushed) return;
-    _lastPushed = text;
+    final sharing = _directory.localInfo.sharingEnabled;
+    final sessions = _directory.localInfo.activeSessions;
+    final text = statusText(sharingEnabled: sharing, activeSessions: sessions);
+    final state = visualState(
+      sharingEnabled: sharing,
+      activeSessions: sessions,
+    ).name;
+    final dedupeKey =
+        '$state|$text|${S.trayShow}|${S.trayExit}|${S.disconnectAll}';
+    if (dedupeKey == _lastPushedKey) return;
+    _lastPushedKey = dedupeKey;
     unawaited(
-      _channel.invokeMethod<dynamic>('setTrayStatus', {'text': text}).catchError(
-        (_) {
-          // Native tray yoksa (plugin henuz kurulmadi/cikis aninda) sessizce
-          // duser — bir sonraki state degisiminde tekrar denenir. Dedupe
-          // bilincli olarak onceden yapildi: basarisiz push tekrar denenmez,
-          // tray durumu gecici olarak stale kalabilir (kabul edilen trade-off,
-          // kritik yol degil).
-        },
-      ),
+      _channel
+          .invokeMethod<dynamic>('setTrayStatus', {
+            'text': text,
+            'state': state,
+            'show': S.trayShow,
+            'exit': S.trayExit,
+            'disconnectAll': S.disconnectAll,
+          })
+          .catchError((_) {
+            // Native tray yoksa (plugin henuz kurulmadi/cikis aninda) sessizce
+            // duser — bir sonraki state degisiminde tekrar denenir. Dedupe
+            // bilincli olarak onceden yapildi: basarisiz push tekrar denenmez,
+            // tray durumu gecici olarak stale kalabilir (kabul edilen trade-off,
+            // kritik yol degil).
+          }),
     );
   }
 }

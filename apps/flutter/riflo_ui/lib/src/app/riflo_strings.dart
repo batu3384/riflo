@@ -31,8 +31,6 @@ abstract final class S {
   static String get navDevices => RifloL10n.t('navDevices');
   static String get navThisMac => RifloL10n.t('navThisMac');
   static String get navSettings => RifloL10n.t('navSettings');
-  static String get remoteDesktop => RifloL10n.t('remoteDesktop');
-  static String get thisMacShared => RifloL10n.t('thisMacShared');
 
   static String get yourDevices => RifloL10n.t('yourDevices');
   static String get scanningNetwork => RifloL10n.t('scanningNetwork');
@@ -54,9 +52,7 @@ abstract final class S {
   static String get active => RifloL10n.t('active');
   static String get nearby => RifloL10n.t('nearby');
   static String get localNetwork => RifloL10n.t('localNetwork');
-  static String get readyLocalNetwork => RifloL10n.t('readyLocalNetwork');
   static String get nearbyNotPaired => RifloL10n.t('nearbyNotPaired');
-  static String get overInternet => RifloL10n.t('overInternet');
   static String get offline => RifloL10n.t('offline');
   static String get forgetDevice => RifloL10n.t('forgetDevice');
   static String get deviceActions => RifloL10n.t('deviceActions');
@@ -110,13 +106,18 @@ abstract final class S {
   static String get pairingCodeLabel => RifloL10n.t('pairingCodeLabel');
 
   static String get thisMac => RifloL10n.t('thisMac');
-  static String devicesConnected(int count) =>
-      RifloL10n.f('devicesConnected', {'count': count});
+  static String devicesConnected(int count) => count == 1
+      ? RifloL10n.t('deviceConnectedSingular')
+      : RifloL10n.f('devicesConnected', {'count': count});
   static String get remoteAccessOff => RifloL10n.t('remoteAccessOff');
   static String get readyForConnections => RifloL10n.t('readyForConnections');
   static String get remoteAccess => RifloL10n.t('remoteAccess');
   static String get controlledRemotely => RifloL10n.t('controlledRemotely');
   static String get disconnectAll => RifloL10n.t('disconnectAll');
+  static String get trayShow => RifloL10n.t('trayShow');
+  static String get trayExit => RifloL10n.t('trayExit');
+  static String get devicesCanConnectDetail =>
+      RifloL10n.t('devicesCanConnectDetail');
   static String get addNewDevice => RifloL10n.t('addNewDevice');
   static String get addNewDeviceDetail => RifloL10n.t('addNewDeviceDetail');
   static String get pairingCodeRenewal => RifloL10n.t('pairingCodeRenewal');
@@ -141,8 +142,6 @@ abstract final class S {
   static String get keepAwakeDetail => RifloL10n.t('keepAwakeDetail');
   static String get deviceIdentity => RifloL10n.t('deviceIdentity');
   static String get identityWhenEnabled => RifloL10n.t('identityWhenEnabled');
-  static String get trayOneDeviceControlling =>
-      RifloL10n.t('trayOneDeviceControlling');
 
   static String get settings => RifloL10n.t('settings');
   static String get language => RifloL10n.t('language');
@@ -159,6 +158,8 @@ abstract final class S {
       RifloL10n.t('identitySecurityDetail');
   static String get noIdentityYet => RifloL10n.t('noIdentityYet');
   static String get pairedDevices => RifloL10n.t('pairedDevices');
+  static String get pairedDevicesControlDetail =>
+      RifloL10n.t('pairedDevicesControlDetail');
   static String get noPairedDevices => RifloL10n.t('noPairedDevices');
   static String get forgetClosesSession => RifloL10n.t('forgetClosesSession');
   static String get pairedDevicesHint => RifloL10n.t('pairedDevicesHint');
@@ -176,6 +177,7 @@ abstract final class S {
       RifloL10n.f('reconnectAttempt', {'attempt': attempt});
   static String get connectionLost => RifloL10n.t('connectionLost');
   static String get untrustedHost => RifloL10n.t('untrustedHost');
+  static String get backToDevices => RifloL10n.t('backToDevices');
   static String get monitorAll => RifloL10n.t('monitorAll');
   static String get monitorScreen => RifloL10n.t('monitorScreen');
   static String get quality => RifloL10n.t('quality');
@@ -213,6 +215,11 @@ abstract final class S {
   static String get saveHere => RifloL10n.t('saveHere');
   static String get uploadHere => RifloL10n.t('uploadHere');
   static String get remoteHomeFolder => RifloL10n.t('remoteHomeFolder');
+  static String get sendFiles => RifloL10n.t('sendFiles');
+  static String get browseRemoteFiles => RifloL10n.t('browseRemoteFiles');
+  static String get microphone => RifloL10n.t('microphone');
+  static String get muteAudio => RifloL10n.t('muteAudio');
+  static String get unmuteAudio => RifloL10n.t('unmuteAudio');
 
   static String get computer => RifloL10n.t('computer');
 }

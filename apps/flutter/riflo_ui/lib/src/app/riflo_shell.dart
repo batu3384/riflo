@@ -26,7 +26,13 @@ class _RifloShellState extends State<RifloShell> {
   RifloDevice? _sessionDevice;
 
   void _openDevice(RifloDevice device) {
+    widget.directory.setClientSessionActive(device.id, true);
     setState(() => _sessionDevice = device);
+  }
+
+  void _closeDeviceSession(RifloDevice device) {
+    widget.directory.setClientSessionActive(device.id, false);
+    setState(() => _sessionDevice = null);
   }
 
   @override
@@ -36,10 +42,11 @@ class _RifloShellState extends State<RifloShell> {
         fit: StackFit.expand,
         children: [
           WindowsCaptionOverlay(
+            stripColor: RifloColors.sessionBlack,
             child: RemoteSessionPage(
               key: ValueKey(_sessionDevice!.id),
               device: _sessionDevice!,
-              onClose: () => setState(() => _sessionDevice = null),
+              onClose: () => _closeDeviceSession(_sessionDevice!),
               clipboardEnabled: widget.directory.hostSettings.clipboardSync,
               clipboardEnabledProvider: () =>
                   widget.directory.hostSettings.clipboardSync,
@@ -226,24 +233,16 @@ class RifloSidebar extends StatelessWidget {
                               color: RifloColors.textBright,
                             ),
                           ),
-                          SizedBox(height: 2),
                         ],
                       ),
                     ],
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.only(left: 46),
-                    child: Text(
-                      sharing ? S.thisMacShared : S.remoteDesktop,
-                      style: RifloTypography.caption2,
-                    ),
                   ),
                   const SizedBox(height: 26),
                   SidebarItem(
                     index: 0,
                     selected: selected,
                     icon: Icons.devices_other,
-                    selectedIcon: Icons.devices_other,
+                    selectedIcon: Icons.devices,
                     title: S.navDevices,
                     onSelected: onSelected,
                   ),
@@ -251,8 +250,8 @@ class RifloSidebar extends StatelessWidget {
                   SidebarItem(
                     index: 1,
                     selected: selected,
-                    icon: Icons.desktop_mac,
-                    selectedIcon: Icons.desktop_mac,
+                    icon: Icons.desktop_windows_outlined,
+                    selectedIcon: Icons.desktop_windows,
                     title: S.navThisMac,
                     onSelected: onSelected,
                     // macOS MainWindow parity: host durum noktasi Bu Mac
@@ -390,10 +389,12 @@ class _SidebarItemState extends State<SidebarItem> {
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     color: widget.trailingDot,
-                    boxShadow: widget.trailingDot == RifloColors.online
+                    boxShadow:
+                        widget.trailingDot == RifloColors.online ||
+                            widget.trailingDot == RifloColors.warning
                         ? [
                             BoxShadow(
-                              color: RifloColors.online.withValues(alpha: 0.7),
+                              color: widget.trailingDot!.withValues(alpha: 0.7),
                               blurRadius: 4,
                             ),
                           ]

@@ -152,6 +152,7 @@ class WindowsCaptionOverlay extends StatelessWidget {
     required this.child,
     this.enabled,
     this.controller,
+    this.stripColor = RifloColors.meshGrayLow,
   });
 
   final Widget child;
@@ -159,6 +160,10 @@ class WindowsCaptionOverlay extends StatelessWidget {
   /// Testler icin explicit override; production'da platformdan cozulur.
   final bool? enabled;
   final WindowsCaptionController? controller;
+
+  /// Win32 runner gercek seffaflik saglamadigi icin strip, mesh'in statik
+  /// alt-kose rengiyle tonally devam eder; oturum sayfasi siyah override eder.
+  final Color stripColor;
 
   @override
   Widget build(BuildContext context) {
@@ -176,7 +181,10 @@ class WindowsCaptionOverlay extends StatelessWidget {
           left: 0,
           right: 0,
           height: kWindowsCaptionHeight,
-          child: WindowsCaptionStrip(controller: controller),
+          child: ColoredBox(
+            color: stripColor,
+            child: WindowsCaptionStrip(controller: controller),
+          ),
         ),
       ],
     );

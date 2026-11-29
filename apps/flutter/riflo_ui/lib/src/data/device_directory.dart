@@ -40,6 +40,7 @@ class RifloDirectory extends ChangeNotifier {
   final Map<String, TrustedPeerInfo> _trusted = {};
   final Map<String, String> _platformMeta = {};
   final Map<String, bool> _wakeCache = {};
+  final Set<String> activeClientSessionIds = <String>{};
   bool _started = false;
   StreamSubscription<DiscoveryEvent>? _discoverySub;
   StreamSubscription<HostEvent>? _hostSub;
@@ -144,6 +145,18 @@ class RifloDirectory extends ChangeNotifier {
   /// Wake-on-LAN paketi gonderir. Basari yalnizca "paket gonderildi" demektir;
   /// cihazin uyandigi sonraki discovery ile dogrulanir.
   Future<void> wake(RifloDevice device) => backend.wakeDevice(device.id);
+
+  /// Client tarafi oturum canliligi — DeviceCard "Etkin" chip'inin tek
+  /// kaynagi (apple `directory.sessions[device.id]?.isAlive` karsiligi).
+  void setClientSessionActive(String deviceId, bool active) {
+    final changed = active
+        ? activeClientSessionIds.add(deviceId)
+        : activeClientSessionIds.remove(deviceId);
+    if (changed) notifyListeners();
+  }
+
+  Future<void> terminateAllHostConnections() =>
+      backend.terminateAllHostSessions();
 
   Future<void> refreshLocalInfo() async {
     localInfo = await backend.localInfo();

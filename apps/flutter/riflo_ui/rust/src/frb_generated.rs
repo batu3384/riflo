@@ -37,7 +37,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.11.1";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 2087092368;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -984428238;
 
 // Section: executor
 
@@ -1500,6 +1500,40 @@ fn wire__crate__api__set_host_start_at_boot_impl(
         },
     )
 }
+fn wire__crate__api__set_microphone_enabled_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "set_microphone_enabled",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_enabled = <bool>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok =
+                        Result::<_, ()>::Ok(crate::api::set_microphone_enabled(api_enabled))?;
+                    Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__set_sharing_enabled_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1532,6 +1566,40 @@ fn wire__crate__api__set_sharing_enabled_impl(
                     })()
                     .await,
                 )
+            }
+        },
+    )
+}
+fn wire__crate__api__terminate_all_host_sessions_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "terminate_all_host_sessions",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, ()>((move || {
+                    let output_ok = Result::<_, ()>::Ok({
+                        crate::api::terminate_all_host_sessions();
+                    })?;
+                    Ok(output_ok)
+                })())
             }
         },
     )
@@ -2425,17 +2493,19 @@ fn pde_ffi_dispatcher_primary_impl(
         39 => wire__crate__api__set_host_privacy_shield_impl(port, ptr, rust_vec_len, data_len),
         40 => wire__crate__api__set_host_require_approval_impl(port, ptr, rust_vec_len, data_len),
         41 => wire__crate__api__set_host_start_at_boot_impl(port, ptr, rust_vec_len, data_len),
-        42 => wire__crate__api__set_sharing_enabled_impl(port, ptr, rust_vec_len, data_len),
-        43 => wire__crate__api__test_endpoint_bind_impl(port, ptr, rust_vec_len, data_len),
-        44 => wire__crate__api__trusted_peer_list_impl(port, ptr, rust_vec_len, data_len),
-        45 => wire__crate__api__video_frame_count_impl(port, ptr, rust_vec_len, data_len),
-        46 => wire__crate__api__wake_device_impl(port, ptr, rust_vec_len, data_len),
-        47 => wire__crate__api__watch_audio_pcm_impl(port, ptr, rust_vec_len, data_len),
-        48 => wire__crate__api__watch_device_events_impl(port, ptr, rust_vec_len, data_len),
-        49 => wire__crate__api__watch_devices_impl(port, ptr, rust_vec_len, data_len),
-        50 => wire__crate__api__watch_devices_registered_impl(port, ptr, rust_vec_len, data_len),
-        51 => wire__crate__api__watch_host_events_impl(port, ptr, rust_vec_len, data_len),
-        52 => wire__crate__api__watch_session_events_impl(port, ptr, rust_vec_len, data_len),
+        42 => wire__crate__api__set_microphone_enabled_impl(port, ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__set_sharing_enabled_impl(port, ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__terminate_all_host_sessions_impl(port, ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__test_endpoint_bind_impl(port, ptr, rust_vec_len, data_len),
+        46 => wire__crate__api__trusted_peer_list_impl(port, ptr, rust_vec_len, data_len),
+        47 => wire__crate__api__video_frame_count_impl(port, ptr, rust_vec_len, data_len),
+        48 => wire__crate__api__wake_device_impl(port, ptr, rust_vec_len, data_len),
+        49 => wire__crate__api__watch_audio_pcm_impl(port, ptr, rust_vec_len, data_len),
+        50 => wire__crate__api__watch_device_events_impl(port, ptr, rust_vec_len, data_len),
+        51 => wire__crate__api__watch_devices_impl(port, ptr, rust_vec_len, data_len),
+        52 => wire__crate__api__watch_devices_registered_impl(port, ptr, rust_vec_len, data_len),
+        53 => wire__crate__api__watch_host_events_impl(port, ptr, rust_vec_len, data_len),
+        54 => wire__crate__api__watch_session_events_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

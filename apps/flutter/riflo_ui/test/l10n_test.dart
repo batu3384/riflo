@@ -267,7 +267,6 @@ void main() {
     });
   });
 
-
   group('windows override cozumu', () {
     tearDown(() {
       RifloL10n.debugWindowsOverride = null;
@@ -277,13 +276,18 @@ void main() {
       RifloL10n.debugWindowsOverride = true;
       RifloL10n.instance.debugSetPreference('tr');
       expect(RifloL10n.t('navThisMac'), 'Bu Bilgisayar');
-      expect(RifloL10n.t('trayOneDeviceControlling'),
-          'Bir cihaz bu bilgisayarı kontrol ediyor');
       expect(RifloL10n.t('keepAwake'), 'Bilgisayarı uyanık tut');
+      // controlledRemotely bilincli platform-fork'suz: SM R5 canonical copy.
+      expect(
+        RifloL10n.t('controlledRemotely'),
+        'Bu cihaz şu anda uzaktan kontrol ediliyor',
+      );
       RifloL10n.instance.debugSetPreference('en');
       expect(RifloL10n.t('navThisMac'), 'This PC');
-      expect(RifloL10n.t('trayOneDeviceControlling'),
-          'A device is controlling this PC');
+      expect(
+        RifloL10n.t('controlledRemotely'),
+        'This device is being controlled right now',
+      );
     });
 
     test('windows kapaliyken apple parity mac isimlendirmesi korunur', () {
@@ -304,15 +308,19 @@ void main() {
     });
 
     test('windows override tablolari key parity', () {
-      expect(RifloL10n.enWindows.keys.toSet(),
-          RifloL10n.trWindows.keys.toSet());
+      expect(
+        RifloL10n.enWindows.keys.toSet(),
+        RifloL10n.trWindows.keys.toSet(),
+      );
       // her override key'i base tabloda var olmali — olmayan key'ler
       // sessizce olu kod olurdu
       for (final key in RifloL10n.enWindows.keys) {
-        expect(RifloL10n.en.containsKey(key), isTrue,
-            reason: '$key base tabloda yok');
+        expect(
+          RifloL10n.en.containsKey(key),
+          isTrue,
+          reason: '$key base tabloda yok',
+        );
       }
     });
   });
-
 }

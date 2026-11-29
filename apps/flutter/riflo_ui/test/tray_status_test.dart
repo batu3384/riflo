@@ -53,6 +53,8 @@ class _FakeBackend implements RifloBackend {
   @override
   Future<void> hostSendChat(String text) async {}
   @override
+  Future<void> terminateAllHostSessions() async {}
+  @override
   Future<void> setClipboardSync(bool enabled) async {}
   @override
   Future<void> setLanOnly(bool enabled) async {}
@@ -74,11 +76,13 @@ class _RecordingChannel extends MethodChannel {
   _RecordingChannel() : super('riflo/shell');
 
   final List<String> texts = [];
+  final List<Map<dynamic, dynamic>> payloads = [];
 
   @override
   Future<T?> invokeMethod<T>(String method, [dynamic arguments]) async {
     if (method == 'setTrayStatus' && arguments is Map) {
       texts.add(arguments['text'] as String);
+      payloads.add(Map<dynamic, dynamic>.from(arguments));
     }
     return null;
   }
@@ -115,10 +119,10 @@ void main() {
       );
     });
 
-    test('tekil oturum kontrol cumlesi', () {
+    test('tekil oturum de sayili metin kullanir', () {
       expect(
         TrayStatusPusher.statusText(sharingEnabled: true, activeSessions: 1),
-        'A device is controlling this Mac',
+        '1 device connected',
       );
     });
 
@@ -140,12 +144,54 @@ void main() {
       RifloL10n.instance.debugSetPreference('tr');
       expect(
         TrayStatusPusher.statusText(sharingEnabled: true, activeSessions: 1),
-        'Bir cihaz bu Mac\'i kontrol ediyor',
+        '1 cihaz bağlı',
       );
       expect(
         TrayStatusPusher.statusText(sharingEnabled: false, activeSessions: 0),
         'Uzaktan erişim kapalı',
       );
+    });
+  });
+
+  group('visual state ve menu payload', () {
+    test('off/ready/controlled state map edilir', () {
+      expect(
+        TrayStatusPusher.visualState(sharingEnabled: false, activeSessions: 2),
+        TrayVisualState.off,
+      );
+      expect(
+        TrayStatusPusher.visualState(sharingEnabled: true, activeSessions: 0),
+        TrayVisualState.ready,
+      );
+      expect(
+        TrayStatusPusher.visualState(sharingEnabled: true, activeSessions: 1),
+        TrayVisualState.controlled,
+      );
+    });
+
+    test('payload localized menu label ve state tasir', () async {
+      final backend = _FakeBackend();
+      backend.local = backend.local.copyWith(
+        sharingEnabled: true,
+        activeSessions: 1,
+      );
+      final directory = RifloDirectory(backend: backend, deviceName: 'test');
+      await directory.refreshLocalInfo();
+      final channel = _RecordingChannel();
+      final pusher = TrayStatusPusher(
+        directory: directory,
+        channel: channel,
+        enabled: true,
+      );
+      pusher.start();
+      await pumpEventQueue();
+      expect(channel.payloads, isNotEmpty);
+      final payload = channel.payloads.last;
+      expect(payload['state'], 'controlled');
+      expect(payload['show'], 'Show Riflo');
+      expect(payload['exit'], 'Exit');
+      expect(payload['disconnectAll'], 'Disconnect all');
+      pusher.dispose();
     });
   });
 
@@ -188,7 +234,7 @@ void main() {
       backend.local = backend.local.copyWith(activeSessions: 1);
       await directory.refreshLocalInfo();
       await pumpEventQueue();
-      expect(channel.texts.last, 'A device is controlling this Mac');
+      expect(channel.texts.last, '1 device connected');
 
       // Ayni state ile tekrar refresh -> yeni push yok (dedupe).
       final count = channel.texts.length;

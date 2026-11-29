@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -81,6 +82,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     isOnlinePath: !widget.device.isOnline,
     clipboardEnabled: widget.clipboardEnabled,
     clipboardEnabledProvider: widget.clipboardEnabledProvider,
+    microphoneSet: (enabled) => setMicrophoneEnabled(enabled: enabled),
   );
 
   /// Uzak ses playout zinciri — rust jitter/pacing ciktisini native render
@@ -112,6 +114,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   Size _surfaceSize = Size.zero;
   String _status = '';
   bool _failed = false;
+  bool _untrusted = false;
   bool _started = false;
   bool _closing = false;
 
@@ -146,6 +149,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
         if (mounted) {
           setState(() {
             _failed = false;
+            _untrusted = false;
             _status = S.waitingForVideo;
           });
         }
@@ -155,9 +159,8 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
         if (mounted) {
           setState(() {
             _failed = true;
-            _status = kind == ReconnectFailureKind.untrusted
-                ? '${S.connectionFailed}: ${S.untrustedHost}'
-                : S.connectionFailed;
+            _untrusted = kind == ReconnectFailureKind.untrusted;
+            _status = _untrusted ? S.untrustedHost : S.connectionFailed;
           });
         }
       },
@@ -186,10 +189,12 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
       _frames = connectDevice(peerHex: widget.device.id).listen(
         _onWireFrame,
         onError: (Object error) {
+          debugPrint('session stream error: $error');
           if (mounted) {
             setState(() {
               _failed = true;
-              _status = '${S.connectionFailed}: $error';
+              _untrusted = _looksUntrusted(error);
+              _status = _untrusted ? S.untrustedHost : S.connectionFailed;
             });
           }
         },
@@ -208,10 +213,12 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
       );
       if (mounted) setState(() => _status = S.waitingForVideo);
     } catch (error) {
+      debugPrint('session connect error: $error');
       if (mounted) {
         setState(() {
           _failed = true;
-          _status = '${S.connectionFailed}: $error';
+          _untrusted = _looksUntrusted(error);
+          _status = _untrusted ? S.untrustedHost : S.connectionFailed;
         });
       }
     }
@@ -223,7 +230,11 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     _lastWireAt = DateTime.now();
     _session.noteWireFrame(frame.data.length);
     if (_lastSeq >= 0 && frame.seq > _lastSeq + 1) {
-      _seqGaps += frame.seq - _lastSeq - 1;
+      final missing = frame.seq - _lastSeq - 1;
+      _seqGaps += missing;
+      if (kDebugMode) {
+        debugPrint('session sequence gap: +$missing total=$_seqGaps');
+      }
     }
     if (frame.seq > _lastSeq) _lastSeq = frame.seq;
 
@@ -486,7 +497,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                           ),
                           textAlign: TextAlign.center,
                         ),
-                        if (_wireCount > 0) ...[
+                        if (kDebugMode && _wireCount > 0) ...[
                           const SizedBox(height: 8),
                           Text(
                             'wire=$_wireCount decoded=${counters?.decoded ?? 0}',
@@ -497,17 +508,25 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                         ],
                         if (_failed) ...[
                           const SizedBox(height: 16),
-                          RifloButton(
-                            label: S.tryAgain,
-                            prominent: true,
-                            onPressed: () {
-                              _reconnect.reset();
-                              setState(() {
-                                _failed = false;
-                              });
-                              unawaited(_connect());
-                            },
-                          ),
+                          if (_untrusted)
+                            RifloButton(
+                              label: S.backToDevices,
+                              prominent: true,
+                              onPressed: _close,
+                            )
+                          else
+                            RifloButton(
+                              label: S.tryAgain,
+                              prominent: true,
+                              onPressed: () {
+                                _reconnect.reset();
+                                setState(() {
+                                  _failed = false;
+                                  _untrusted = false;
+                                });
+                                unawaited(_connect());
+                              },
+                            ),
                         ],
                       ],
                     ),
@@ -515,14 +534,30 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
             // slice B chrome: cihaz adi + canli istatistik + kalite secici +
             // monitor picker + sohbet + baglantiyi kes.
             if (_started)
-              Positioned(
-                top: RifloSpacing.toolbarTopOffset,
-                left: 0,
-                right: 0,
-                child: SessionChrome(
-                  controller: _session,
-                  deviceName: widget.device.displayName,
-                  onDisconnect: _close,
+              Positioned.fill(
+                child: SessionChromeAutoHide(
+                  enabled: _started,
+                  child: SessionChrome(
+                    controller: _session,
+                    audio: _audio,
+                    deviceName: widget.device.displayName,
+                    onDisconnect: _close,
+                    onSendFiles: () async {
+                      final paths = await pickLocalFiles();
+                      if (paths.isNotEmpty) {
+                        unawaited(_session.transfers.sendFiles(paths));
+                      }
+                    },
+                    onBrowseFiles: () {
+                      unawaited(
+                        showDialog<void>(
+                          context: context,
+                          builder: (_) =>
+                              RemoteFileBrowser(controller: _session.transfers),
+                        ),
+                      );
+                    },
+                  ),
                 ),
               )
             else
@@ -587,47 +622,10 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                 bottom: 10,
                 child: TransferToast(controller: _session.transfers),
               ),
-              Positioned(
-                right: 12,
-                top: RifloSpacing.toolbarTopOffset + 48,
-                child: Column(
-                  children: [
-                    Pressable(
-                      onPressed: () async {
-                        final paths = await pickLocalFiles();
-                        if (paths.isNotEmpty) {
-                          unawaited(_session.transfers.sendFiles(paths));
-                        }
-                      },
-                      child: const GlassCircle(
-                        size: 36,
-                        child: Icon(Icons.upload_file, size: 17),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Pressable(
-                      onPressed: () {
-                        unawaited(
-                          showDialog<void>(
-                            context: context,
-                            builder: (_) => RemoteFileBrowser(
-                              controller: _session.transfers,
-                            ),
-                          ),
-                        );
-                      },
-                      child: const GlassCircle(
-                        size: 36,
-                        child: Icon(Icons.folder_open, size: 17),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
             ],
             // Decode saglik overlay'i — fps / latency / queue depth native
             // sayaclardan; wire tarafi dart sayaclarindan.
-            if (hasVideo)
+            if (kDebugMode && hasVideo)
               Positioned(
                 right: 12,
                 bottom: 10,
@@ -660,8 +658,115 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
       '${latencyMs}ms',
       'q=${counters.inFlight}',
     ];
-    if (counters.dropped > 0) parts.add('drop=${counters.dropped}');
-    if (_seqGaps > 0) parts.add('gap=$_seqGaps');
     return parts.join(' · ');
+  }
+}
+
+bool _looksUntrusted(Object error) {
+  final text = '$error'.toLowerCase();
+  return text.contains('untrusted') ||
+      text.contains('auth') ||
+      text.contains('trust');
+}
+
+/// Oturum chrome'unun native auto-hide davranisi: 4sn hareketsizlikte gizlenir,
+/// pointer ust 64px bolgeye girince geri gelir; connecting fazinda ve popover
+/// acikken gorunur kalir. Widget testlerde timer dogrudan pompalanabilir.
+class SessionChromeAutoHide extends StatefulWidget {
+  const SessionChromeAutoHide({
+    super.key,
+    required this.child,
+    required this.enabled,
+  });
+
+  final Widget child;
+  final bool enabled;
+
+  @override
+  State<SessionChromeAutoHide> createState() => _SessionChromeAutoHideState();
+}
+
+class _SessionChromeAutoHideState extends State<SessionChromeAutoHide> {
+  Timer? _hideTimer;
+  bool _visible = true;
+  bool _pointerInTop = false;
+
+  @override
+  void initState() {
+    super.initState();
+    glassPopoverDepth.addListener(_syncVisibility);
+    _scheduleHide();
+  }
+
+  @override
+  void dispose() {
+    glassPopoverDepth.removeListener(_syncVisibility);
+    _hideTimer?.cancel();
+    super.dispose();
+  }
+
+  void _scheduleHide() {
+    _hideTimer?.cancel();
+    if (!widget.enabled) return;
+    _hideTimer = Timer(RifloMotion.chromeHideDelay, _hideIfAllowed);
+  }
+
+  void _hideIfAllowed() {
+    if (!mounted || _pointerInTop || glassPopoverDepth.value > 0) return;
+    setState(() => _visible = false);
+  }
+
+  void _syncVisibility() {
+    if (glassPopoverDepth.value > 0) {
+      _hideTimer?.cancel();
+      if (!_visible) setState(() => _visible = true);
+    } else {
+      _scheduleHide();
+    }
+  }
+
+  void _enterTop() {
+    _pointerInTop = true;
+    _hideTimer?.cancel();
+    if (!_visible) setState(() => _visible = true);
+  }
+
+  void _exitTop() {
+    _pointerInTop = false;
+    _scheduleHide();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Positioned(
+          top: 0,
+          left: 0,
+          right: 0,
+          height: 64,
+          child: MouseRegion(
+            onEnter: (_) => _enterTop(),
+            onExit: (_) => _exitTop(),
+            child: const SizedBox.expand(),
+          ),
+        ),
+        Positioned(
+          top: RifloSpacing.toolbarTopOffset,
+          left: 0,
+          right: 0,
+          child: AnimatedSlide(
+            offset: _visible ? Offset.zero : const Offset(0, -1.4),
+            duration: RifloMotion.snappy,
+            child: AnimatedOpacity(
+              opacity: _visible ? 1 : 0,
+              duration: RifloMotion.snappy,
+              child: IgnorePointer(ignoring: !_visible, child: widget.child),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 }

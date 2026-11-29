@@ -370,7 +370,7 @@ class DevicePreview extends StatelessWidget {
                   Positioned(
                     left: side * 0.19,
                     right: side * 0.19,
-                    top: side * 0.76,
+                    top: side * 0.735,
                     height: side * 0.07,
                     child: DecoratedBox(
                       decoration: BoxDecoration(
@@ -398,7 +398,11 @@ class DevicePreview extends StatelessWidget {
                             RifloColorsX.previewIconBottom,
                           ],
                         ).createShader(rect),
-                        child: Icon(device.icon, size: side * 0.42),
+                        child: Icon(
+                          device.icon,
+                          size: side * 0.50,
+                          weight: 100,
+                        ),
                       ),
                     ),
                   ),
@@ -420,12 +424,14 @@ class DeviceCard extends StatefulWidget {
     this.onForget,
     this.onWake,
     this.compact = false,
+    this.inSession = false,
   });
   final RifloDevice device;
   final VoidCallback onPressed;
   final VoidCallback? onForget;
   final VoidCallback? onWake;
   final bool compact;
+  final bool inSession;
 
   @override
   State<DeviceCard> createState() => _DeviceCardState();
@@ -496,14 +502,19 @@ class _DeviceCardState extends State<DeviceCard> {
                                 ),
                               ),
                               const Spacer(),
-                              if (device.isOnline)
+                              if (widget.inSession)
                                 GlassChip(
-                                  text: device.isPaired ? S.online : S.nearby,
+                                  text: S.active,
                                   icon: Icons.circle,
                                   iconSize: 7,
-                                  tint: device.isPaired
-                                      ? RifloColors.online
-                                      : RifloColors.cyan,
+                                  tint: RifloColors.accent,
+                                )
+                              else if (device.isOnline)
+                                GlassChip(
+                                  text: S.online,
+                                  icon: Icons.circle,
+                                  iconSize: 7,
+                                  tint: RifloColors.online,
                                 ),
                             ],
                           ),
@@ -576,7 +587,7 @@ class _DeviceCardState extends State<DeviceCard> {
                                   padding: const EdgeInsets.only(left: 8),
                                   child: PopupMenuButton<String>(
                                     tooltip: S.deviceActions,
-                                    color: const Color(0xEE161B24),
+                                    color: RifloColorsX.menuSurface,
                                     shape: RifloRadius.shape(
                                       RifloRadius.control,
                                     ),
@@ -824,7 +835,7 @@ class EmptyLibraryState extends StatelessWidget {
             runSpacing: RifloSpacingX.x10,
             alignment: WrapAlignment.center,
             children: [
-              for (final step in steps)
+              for (final (index, step) in steps.indexed)
                 ConstrainedBox(
                   constraints: const BoxConstraints(
                     minWidth: RifloSpacingX.emptyStepMinWidth,
@@ -833,22 +844,42 @@ class EmptyLibraryState extends StatelessWidget {
                   child: GlassCard(
                     radius: RifloRadius.stepCard,
                     padding: const EdgeInsets.all(13),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(step.$1, color: RifloColors.accent, size: 18),
-                        const SizedBox(height: RifloSpacingX.x8),
-                        SizedBox(
-                          width: 150,
-                          child: Text(
-                            step.$2,
-                            textAlign: TextAlign.center,
-                            style: RifloTypography.caption.copyWith(
-                              color: RifloColors.textSecondary,
+                    child: SizedBox(
+                      width: 150,
+                      child: Stack(
+                        children: [
+                          Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  step.$1,
+                                  color: RifloColors.accent,
+                                  size: 18,
+                                ),
+                                const SizedBox(height: RifloSpacingX.x8),
+                                Text(
+                                  step.$2,
+                                  textAlign: TextAlign.center,
+                                  style: RifloTypography.caption.copyWith(
+                                    color: RifloColors.textSecondary,
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
-                        ),
-                      ],
+                          Positioned(
+                            top: 0,
+                            right: 0,
+                            child: Text(
+                              '${index + 1}',
+                              style: RifloTypography.captionSemibold.copyWith(
+                                color: RifloColors.textTertiary,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -880,23 +911,66 @@ class FilterBar extends StatelessWidget {
       runSpacing: RifloSpacing.filterBarSpacing,
       children: [
         for (final filter in labels.keys)
-          Pressable(
+          _FilterChip(
+            label: labels[filter]!,
+            selected: selected == filter,
             onPressed: () => onChanged(filter),
-            child: GlassSurface(
-              shape: RifloRadius.capsule,
-              tint: selected == filter ? RifloColors.accent : null,
-              tintOpacity: RifloGlass.tintFilterActive,
-              padding: const EdgeInsets.symmetric(
-                horizontal: RifloSpacing.filterChipPaddingH,
-                vertical: RifloSpacing.filterChipPaddingV,
-              ),
-              child: Text(
-                labels[filter]!,
-                style: RifloTypography.captionSemibold,
-              ),
-            ),
           ),
       ],
+    );
+  }
+}
+
+class _FilterChip extends StatefulWidget {
+  const _FilterChip({
+    required this.label,
+    required this.selected,
+    required this.onPressed,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onPressed;
+
+  @override
+  State<_FilterChip> createState() => _FilterChipState();
+}
+
+class _FilterChipState extends State<_FilterChip> {
+  bool _hovering = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hovering = true),
+      onExit: (_) => setState(() => _hovering = false),
+      child: Pressable(
+        onPressed: widget.onPressed,
+        child: GlassSurface(
+          shape: RifloRadius.capsule,
+          tint: widget.selected ? RifloColors.accent : null,
+          tintOpacity: RifloGlass.tintFilterActive,
+          fill: widget.selected
+              ? Colors.transparent
+              : _hovering
+              ? RifloColors.glassFillStrong
+              : Colors.transparent,
+          borderWidth: 0,
+          padding: const EdgeInsets.symmetric(
+            horizontal: RifloSpacing.filterChipPaddingH,
+            vertical: RifloSpacing.filterChipPaddingV,
+          ),
+          child: AnimatedDefaultTextStyle(
+            duration: RifloMotion.snappyFast,
+            style: RifloTypography.captionSemibold.copyWith(
+              color: widget.selected || _hovering
+                  ? RifloColors.textBright
+                  : RifloColors.textPrimary,
+            ),
+            child: Text(widget.label),
+          ),
+        ),
+      ),
     );
   }
 }

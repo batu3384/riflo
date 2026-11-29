@@ -137,8 +137,6 @@ class RifloL10n extends ChangeNotifier {
     'navDevices': 'Devices',
     'navThisMac': 'This Mac',
     'navSettings': 'Settings',
-    'remoteDesktop': 'Remote desktop',
-    'thisMacShared': 'This Mac is being shared',
     // -- library
     'yourDevices': 'Your devices',
     'scanningNetwork': 'Scanning the network',
@@ -156,10 +154,8 @@ class RifloL10n extends ChangeNotifier {
     'online': 'Online',
     'active': 'Active',
     'nearby': 'Nearby',
-    'localNetwork': 'local network',
-    'readyLocalNetwork': 'Ready · Local network',
+    'localNetwork': 'Local network',
     'nearbyNotPaired': 'Nearby · not paired',
-    'overInternet': 'Over the internet',
     'offline': 'Offline',
     'forgetDevice': 'Forget device',
     'deviceActions': 'Device actions',
@@ -207,11 +203,15 @@ class RifloL10n extends ChangeNotifier {
     // -- this device
     'thisMac': 'This Mac',
     'devicesConnected': '{count} devices connected',
+    'deviceConnectedSingular': '1 device connected',
     'remoteAccessOff': 'Remote access is off',
     'readyForConnections': 'Ready for connections',
     'remoteAccess': 'Remote access',
-    'controlledRemotely': 'This Mac is currently being controlled remotely',
+    'controlledRemotely': 'This device is being controlled right now',
     'disconnectAll': 'Disconnect all',
+    'trayShow': 'Show Riflo',
+    'trayExit': 'Exit',
+    'devicesCanConnectDetail': 'Devices allowed to control this device',
     'addNewDevice': 'Add a new device',
     'addNewDeviceDetail': 'Open Riflo on an iPhone, iPad or another Mac, tap this Mac and enter the code. Each device pairs once.',
     'pairingCodeRenewal':
@@ -236,7 +236,6 @@ class RifloL10n extends ChangeNotifier {
     'keepAwakeDetail': 'While remote access is on, the Mac does not sleep when idle; required for internet connections. The display still turns off.',
     'deviceIdentity': 'Device identity',
     'identityWhenEnabled': 'Created when remote access turns on',
-    'trayOneDeviceControlling': 'A device is controlling this Mac',
     // -- settings
     'settings': 'Settings',
     'language': 'Language',
@@ -253,6 +252,7 @@ class RifloL10n extends ChangeNotifier {
     'identitySecurityDetail': 'End-to-end encrypted. Only paired devices can connect; pairing is done once per device.',
     'noIdentityYet': 'No identity yet',
     'pairedDevices': 'Paired devices',
+    'pairedDevicesControlDetail': 'Devices this device can control',
     'noPairedDevices': 'No paired devices yet.',
     'forgetClosesSession':
         'Active sessions with a forgotten device are closed.',
@@ -266,9 +266,10 @@ class RifloL10n extends ChangeNotifier {
     'tryAgain': 'Try again',
     'disconnect': 'Disconnect',
     'reconnecting': 'Reconnecting…',
-    'reconnectAttempt': 'Attempt {attempt}/4 · a network change or brief interruption is possible',
+    'reconnectAttempt': 'Attempt {attempt}/4',
     'connectionLost': 'Connection lost.',
-    'untrustedHost': 'the host does not trust this device — pair again',
+    'untrustedHost': 'Re-pairing required',
+    'backToDevices': 'Back to devices',
     'monitorAll': 'All',
     'monitorScreen': 'Display',
     'quality': 'Quality',
@@ -303,6 +304,11 @@ class RifloL10n extends ChangeNotifier {
     'saveHere': 'Save here',
     'uploadHere': 'Upload here',
     'remoteHomeFolder': 'Remote home folder',
+    'sendFiles': 'Send files',
+    'browseRemoteFiles': 'Browse remote files',
+    'microphone': 'Microphone',
+    'muteAudio': 'Mute audio',
+    'unmuteAudio': 'Unmute audio',
     // -- platform
     'computer': 'Computer',
   };
@@ -333,8 +339,6 @@ class RifloL10n extends ChangeNotifier {
     'navDevices': 'Cihazlar',
     'navThisMac': 'Bu Mac',
     'navSettings': 'Ayarlar',
-    'remoteDesktop': 'Uzaktan masaüstü',
-    'thisMacShared': 'Bu Mac paylaşımda',
     // -- library
     'yourDevices': 'Cihazlarınız',
     'scanningNetwork': 'Ağ taranıyor',
@@ -352,10 +356,8 @@ class RifloL10n extends ChangeNotifier {
     'online': 'Çevrimiçi',
     'active': 'Etkin',
     'nearby': 'Yakında',
-    'localNetwork': 'yerel ağ',
-    'readyLocalNetwork': 'Hazır · Yerel ağ',
+    'localNetwork': 'Yerel ağ',
     'nearbyNotPaired': 'Yakında · eşleşmemiş',
-    'overInternet': 'İnternet üzerinden',
     'offline': 'Çevrimdışı',
     'forgetDevice': 'Cihazı unut',
     'deviceActions': 'Cihaz eylemleri',
@@ -403,11 +405,15 @@ class RifloL10n extends ChangeNotifier {
     // -- this device
     'thisMac': 'Bu Mac',
     'devicesConnected': '{count} cihaz bağlı',
+    'deviceConnectedSingular': '1 cihaz bağlı',
     'remoteAccessOff': 'Uzaktan erişim kapalı',
     'readyForConnections': 'Bağlantılara hazır',
     'remoteAccess': 'Uzaktan erişim',
-    'controlledRemotely': 'Bu Mac şu anda uzaktan kontrol ediliyor',
+    'controlledRemotely': 'Bu cihaz şu anda uzaktan kontrol ediliyor',
     'disconnectAll': 'Tüm bağlantıları kes',
+    'trayShow': 'Riflo\'yu göster',
+    'trayExit': 'Çıkış',
+    'devicesCanConnectDetail': 'Bu cihazı kontrol edebilen cihazlar',
     'addNewDevice': 'Yeni cihaz ekle',
     'addNewDeviceDetail': 'iPhone, iPad veya başka bir Mac\'te Riflo\'yu açın, bu Mac\'e dokunun ve kodu girin. Her cihaz bir kez eşleşir.',
     'pairingCodeRenewal':
@@ -432,7 +438,6 @@ class RifloL10n extends ChangeNotifier {
     'keepAwakeDetail': 'Uzaktan erişim açıkken Mac boşta uyumaz; internetten bağlanabilmek için gerekli. Ekran yine kapanır.',
     'deviceIdentity': 'Cihaz kimliği',
     'identityWhenEnabled': 'Uzaktan erişim açılınca oluşur',
-    'trayOneDeviceControlling': 'Bir cihaz bu Mac\'i kontrol ediyor',
     // -- settings
     'settings': 'Ayarlar',
     'language': 'Dil',
@@ -449,6 +454,7 @@ class RifloL10n extends ChangeNotifier {
     'identitySecurityDetail': 'Uçtan uca şifreli. Yalnızca eşleştiğiniz cihazlar bağlanabilir; eşleştirme her cihaz için bir kez yapılır.',
     'noIdentityYet': 'Kimlik henüz yok',
     'pairedDevices': 'Eşleşmiş cihazlar',
+    'pairedDevicesControlDetail': 'Bu cihazın kontrol edebildiği cihazlar',
     'noPairedDevices': 'Henüz eşleşmiş cihaz yok.',
     'forgetClosesSession': 'Unutulan cihazla açık oturum kapanır.',
     'pairedDevicesHint':
@@ -461,10 +467,10 @@ class RifloL10n extends ChangeNotifier {
     'tryAgain': 'Tekrar dene',
     'disconnect': 'Bağlantıyı kes',
     'reconnecting': 'Bağlantı yeniden kuruluyor…',
-    'reconnectAttempt':
-        'Deneme {attempt}/4 · ağ geçişi veya kısa bir kesinti olabilir',
+    'reconnectAttempt': 'Deneme {attempt}/4',
     'connectionLost': 'Bağlantı koptu.',
-    'untrustedHost': 'host bu cihaza güvenmiyor — yeniden eşleştirin',
+    'untrustedHost': 'Yeniden eşleştirme gerekli',
+    'backToDevices': 'Cihazlara dön',
     'monitorAll': 'Tümü',
     'monitorScreen': 'Ekran',
     'quality': 'Kalite',
@@ -499,6 +505,11 @@ class RifloL10n extends ChangeNotifier {
     'saveHere': 'Buraya kaydet',
     'uploadHere': 'Buraya yükle',
     'remoteHomeFolder': 'Uzak ana klasör',
+    'sendFiles': 'Dosya gönder',
+    'browseRemoteFiles': 'Uzak dosyalara göz at',
+    'microphone': 'Mikrofon',
+    'muteAudio': 'Sesi kapat',
+    'unmuteAudio': 'Sesi aç',
     // -- platform
     'computer': 'Bilgisayar',
   };
@@ -511,32 +522,26 @@ class RifloL10n extends ChangeNotifier {
 
   static const Map<String, String> enWindows = {
     'navThisMac': 'This PC',
-    'thisMacShared': 'This PC is being shared',
     'sharingPromptTitle': 'Control this PC from your iPhone',
     'sharingPromptDetail': 'Remote access is off — iPhones and other devices cannot see this PC. When you turn it on, only paired devices can connect.',
     'thisMac': 'This PC',
-    'controlledRemotely': 'This PC is currently being controlled remotely',
     'addNewDeviceDetail': 'Open Riflo on an iPhone, iPad or another computer, tap this PC and enter the code. Each device pairs once.',
     'devicesCanConnect': 'Devices that can connect to this PC',
     'blankDuringSessionsDetail': "The remote client keeps seeing the desktop; this PC's screen shows only black",
     'keepAwake': 'Keep the PC awake',
     'keepAwakeDetail': 'While remote access is on, the PC does not sleep when idle; required for internet connections. The display still turns off.',
-    'trayOneDeviceControlling': 'A device is controlling this PC',
   };
 
   static const Map<String, String> trWindows = {
     'navThisMac': 'Bu Bilgisayar',
-    'thisMacShared': 'Bu bilgisayar paylaşımda',
     'sharingPromptTitle': 'Bu bilgisayarı iPhone\'dan kontrol edin',
     'sharingPromptDetail': 'Uzaktan erişim kapalı — iPhone ve diğer cihazlar bu bilgisayarı göremez. Açtığınızda yalnızca eşleştirdiğiniz cihazlar bağlanabilir.',
     'thisMac': 'Bu Bilgisayar',
-    'controlledRemotely': 'Bu bilgisayar şu anda uzaktan kontrol ediliyor',
     'addNewDeviceDetail': 'iPhone, iPad veya başka bir bilgisayarda Riflo\'yu açın, bu bilgisayara dokunun ve kodu girin. Her cihaz bir kez eşleşir.',
     'devicesCanConnect': 'Bu bilgisayara bağlanabilen cihazlar',
     'blankDuringSessionsDetail': 'Uzak istemci masaüstünü görmeye devam eder; bu bilgisayarın ekranında yalnızca siyah görünür',
     'keepAwake': 'Bilgisayarı uyanık tut',
     'keepAwakeDetail': 'Uzaktan erişim açıkken bilgisayar boşta uyumaz; internetten bağlanabilmek için gerekli. Ekran yine kapanır.',
-    'trayOneDeviceControlling': 'Bir cihaz bu bilgisayarı kontrol ediyor',
   };
 
   /// Windows override cozumunu test ortaminda zorlamak icin; production'da
@@ -545,7 +550,6 @@ class RifloL10n extends ChangeNotifier {
 
   static bool get _windowsOverridesActive =>
       debugWindowsOverride ?? (!kIsWeb && Platform.isWindows);
-
 }
 
 /// Kalicilik sinifi — testlerde bellek implementasyonu enjekte edilir.

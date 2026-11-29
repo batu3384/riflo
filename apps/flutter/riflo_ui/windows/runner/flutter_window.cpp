@@ -41,6 +41,16 @@ std::wstring Utf16FromUtf8(const std::string& utf8) {
   return output;
 }
 
+TrayIcon::State TrayStateFromString(const std::string& state) {
+  if (state == "ready") {
+    return TrayIcon::State::ready;
+  }
+  if (state == "controlled") {
+    return TrayIcon::State::controlled;
+  }
+  return TrayIcon::State::off;
+}
+
 const char* CaptionButtonName(Win32Window::CaptionButton button) {
   switch (button) {
     case Win32Window::CaptionButton::minimize:
@@ -345,6 +355,24 @@ bool FlutterWindow::OnCreate() {
           return;
         }
         tray->SetStatusText(text);
+        const auto state_it = args.find(flutter::EncodableValue("state"));
+        if (state_it != args.end() &&
+            std::holds_alternative<std::string>(state_it->second)) {
+          tray->SetState(TrayStateFromString(std::get<std::string>(state_it->second)));
+        }
+        const auto show_it = args.find(flutter::EncodableValue("show"));
+        const auto exit_it = args.find(flutter::EncodableValue("exit"));
+        const auto disconnect_it = args.find(flutter::EncodableValue("disconnectAll"));
+        if (show_it != args.end() && exit_it != args.end() &&
+            disconnect_it != args.end() &&
+            std::holds_alternative<std::string>(show_it->second) &&
+            std::holds_alternative<std::string>(exit_it->second) &&
+            std::holds_alternative<std::string>(disconnect_it->second)) {
+          tray->SetMenuLabels(
+              Utf16FromUtf8(std::get<std::string>(show_it->second)),
+              Utf16FromUtf8(std::get<std::string>(exit_it->second)),
+              Utf16FromUtf8(std::get<std::string>(disconnect_it->second)));
+        }
         result->Success();
       });
 
@@ -517,6 +545,14 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     const WORD command = LOWORD(wparam);
     if (command == static_cast<WORD>(TrayIcon::kCommandShow)) {
       RestoreFromTray();
+      return 0;
+    }
+    if (command == static_cast<WORD>(TrayIcon::kCommandDisconnectAll)) {
+      if (shell_channel_) {
+        shell_channel_->InvokeMethod(
+            "terminateAllSessions",
+            std::make_unique<flutter::EncodableValue>());
+      }
       return 0;
     }
     if (command == static_cast<WORD>(TrayIcon::kCommandExit)) {
