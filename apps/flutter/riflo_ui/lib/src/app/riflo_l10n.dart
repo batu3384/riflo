@@ -85,6 +85,12 @@ class RifloL10n extends ChangeNotifier {
   /// duser — hicbir lookup crash etmez, eksik ceviri review'da yakalanir.
   static String t(String key) {
     final lang = instance.active;
+    if (_windowsOverridesActive) {
+      final override = (lang == 'tr' ? trWindows : enWindows)[key];
+      if (override != null) {
+        return override;
+      }
+    }
     final table = lang == 'tr' ? tr : en;
     return table[key] ?? en[key] ?? key;
   }
@@ -496,6 +502,50 @@ class RifloL10n extends ChangeNotifier {
     // -- platform
     'computer': 'Bilgisayar',
   };
+
+  // ---------------------------------------------------------------------------
+  // Windows override'lari — "Mac" isimlendirmesi apple parity'sidir; windows'ta
+  // bu-cihaz referanslari PC/bilgisayar olur. Uzaktaki macOS cihazlari kasteden
+  // string'ler (filterMac gibi) override edilmez.
+  // ---------------------------------------------------------------------------
+
+  static const Map<String, String> enWindows = {
+    'navThisMac': 'This PC',
+    'thisMacShared': 'This PC is being shared',
+    'sharingPromptTitle': 'Control this PC from your iPhone',
+    'sharingPromptDetail': 'Remote access is off — iPhones and other devices cannot see this PC. When you turn it on, only paired devices can connect.',
+    'thisMac': 'This PC',
+    'controlledRemotely': 'This PC is currently being controlled remotely',
+    'addNewDeviceDetail': 'Open Riflo on an iPhone, iPad or another computer, tap this PC and enter the code. Each device pairs once.',
+    'devicesCanConnect': 'Devices that can connect to this PC',
+    'blankDuringSessionsDetail': "The remote client keeps seeing the desktop; this PC's screen shows only black",
+    'keepAwake': 'Keep the PC awake',
+    'keepAwakeDetail': 'While remote access is on, the PC does not sleep when idle; required for internet connections. The display still turns off.',
+    'trayOneDeviceControlling': 'A device is controlling this PC',
+  };
+
+  static const Map<String, String> trWindows = {
+    'navThisMac': 'Bu Bilgisayar',
+    'thisMacShared': 'Bu bilgisayar paylaşımda',
+    'sharingPromptTitle': 'Bu bilgisayarı iPhone\'dan kontrol edin',
+    'sharingPromptDetail': 'Uzaktan erişim kapalı — iPhone ve diğer cihazlar bu bilgisayarı göremez. Açtığınızda yalnızca eşleştirdiğiniz cihazlar bağlanabilir.',
+    'thisMac': 'Bu Bilgisayar',
+    'controlledRemotely': 'Bu bilgisayar şu anda uzaktan kontrol ediliyor',
+    'addNewDeviceDetail': 'iPhone, iPad veya başka bir bilgisayarda Riflo\'yu açın, bu bilgisayara dokunun ve kodu girin. Her cihaz bir kez eşleşir.',
+    'devicesCanConnect': 'Bu bilgisayara bağlanabilen cihazlar',
+    'blankDuringSessionsDetail': 'Uzak istemci masaüstünü görmeye devam eder; bu bilgisayarın ekranında yalnızca siyah görünür',
+    'keepAwake': 'Bilgisayarı uyanık tut',
+    'keepAwakeDetail': 'Uzaktan erişim açıkken bilgisayar boşta uyumaz; internetten bağlanabilmek için gerekli. Ekran yine kapanır.',
+    'trayOneDeviceControlling': 'Bir cihaz bu bilgisayarı kontrol ediyor',
+  };
+
+  /// Windows override cozumunu test ortaminda zorlamak icin; production'da
+  /// Platform.isWindows okunur.
+  static bool? debugWindowsOverride;
+
+  static bool get _windowsOverridesActive =>
+      debugWindowsOverride ?? (!kIsWeb && Platform.isWindows);
+
 }
 
 /// Kalicilik sinifi — testlerde bellek implementasyonu enjekte edilir.

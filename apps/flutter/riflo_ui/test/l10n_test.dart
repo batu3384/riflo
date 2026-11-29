@@ -266,4 +266,53 @@ void main() {
       }
     });
   });
+
+
+  group('windows override cozumu', () {
+    tearDown(() {
+      RifloL10n.debugWindowsOverride = null;
+    });
+
+    test('windows aktifken bu-cihaz stringleri PC varyantina doner', () {
+      RifloL10n.debugWindowsOverride = true;
+      RifloL10n.instance.debugSetPreference('tr');
+      expect(RifloL10n.t('navThisMac'), 'Bu Bilgisayar');
+      expect(RifloL10n.t('trayOneDeviceControlling'),
+          'Bir cihaz bu bilgisayarı kontrol ediyor');
+      expect(RifloL10n.t('keepAwake'), 'Bilgisayarı uyanık tut');
+      RifloL10n.instance.debugSetPreference('en');
+      expect(RifloL10n.t('navThisMac'), 'This PC');
+      expect(RifloL10n.t('trayOneDeviceControlling'),
+          'A device is controlling this PC');
+    });
+
+    test('windows kapaliyken apple parity mac isimlendirmesi korunur', () {
+      RifloL10n.debugWindowsOverride = false;
+      RifloL10n.instance.debugSetPreference('tr');
+      expect(RifloL10n.t('navThisMac'), 'Bu Mac');
+      RifloL10n.instance.debugSetPreference('en');
+      expect(RifloL10n.t('navThisMac'), 'This Mac');
+    });
+
+    test('override disi key\'ler base tablo degerini korur', () {
+      RifloL10n.debugWindowsOverride = true;
+      RifloL10n.instance.debugSetPreference('en');
+      expect(RifloL10n.t('cancel'), RifloL10n.en['cancel']);
+      expect(RifloL10n.t('filterAll'), RifloL10n.en['filterAll']);
+      RifloL10n.instance.debugSetPreference('tr');
+      expect(RifloL10n.t('cancel'), RifloL10n.tr['cancel']);
+    });
+
+    test('windows override tablolari key parity', () {
+      expect(RifloL10n.enWindows.keys.toSet(),
+          RifloL10n.trWindows.keys.toSet());
+      // her override key'i base tabloda var olmali — olmayan key'ler
+      // sessizce olu kod olurdu
+      for (final key in RifloL10n.enWindows.keys) {
+        expect(RifloL10n.en.containsKey(key), isTrue,
+            reason: '$key base tabloda yok');
+      }
+    });
+  });
+
 }
