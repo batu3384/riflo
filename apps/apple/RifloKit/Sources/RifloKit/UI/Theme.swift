@@ -48,9 +48,9 @@ extension Image {
 
 @MainActor extension Device {
     public var statusText: String {
-        if isOnline { return isPaired ? L10n.s("Hazır · Yerel ağ") : L10n.s("Yakında · eşleşmemiş") }
+        if isOnline { return isPaired ? L10n.s("Yerel ağ") : L10n.s("Yakında · eşleşmemiş") }
         if let lastUsed { return L10n.f("Son bağlantı %@", Riflo.relativeString(lastUsed)) }
-        return L10n.s("İnternet üzerinden")
+        return L10n.s("Çevrimdışı")
     }
 }
 

@@ -53,7 +53,7 @@ final class HostService {
 
     var statusText: String {
         if !running { return L10n.s("Uzaktan erişim kapalı") }
-        if activeSessions > 0 { return activeSessions == 1 ? L10n.s("Bir cihaz bu Mac'i kontrol ediyor") : L10n.f("%d cihaz bağlı", activeSessions) }
+        if activeSessions > 0 { return L10n.f("%d cihaz bağlı", activeSessions) }
         if !permissionsReady { return L10n.s("İzin bekleniyor") }
         return L10n.s("Bağlantılara hazır")
     }

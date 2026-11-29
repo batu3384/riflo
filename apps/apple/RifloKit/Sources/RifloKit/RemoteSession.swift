@@ -73,8 +73,8 @@ public final class RemoteSession: Identifiable {
     public private(set) var activeMonitor: UInt8 = 0
     /// Kullanıcı picker'dan seçim yaptı mı — host liste kopyaları seçimi ezmesin diye.
     private var userDidSelectMonitor = false
-    /// "Tümü" varsayılanı yalnızca ilk çok-ekranlı listeye yazılır; Windows host listeyi
-    /// art arda birkaç kez gönderir, sonraki kopyalar activeMonitor'a dokunmamalı.
+    /// Varsayılan yalnızca ilk çok-ekranlı listeye yazılır: macOS host "Tümü" (span),
+    /// Windows host span desteklemediği için ilk monitör. Sonraki liste kopyaları seçimi ezmez.
     private var monitorDefaultApplied = false
     public private(set) var cursor: CGPoint?
     public private(set) var cursorImage: CGImage?
@@ -352,7 +352,11 @@ public final class RemoteSession: Identifiable {
                 // sonraki kopyalar kullanıcının monitör seçimini sessizce eziyordu
                 if list.count > 1, !self.userDidSelectMonitor, !self.monitorDefaultApplied {
                     self.monitorDefaultApplied = true
-                    self.activeMonitor = 255
+                    if self.device.platform == .windows {
+                        self.activeMonitor = list.contains(where: { $0.monitor_id == 0 }) ? 0 : list[0].monitor_id
+                    } else {
+                        self.activeMonitor = 255
+                    }
                 }
             }
         }

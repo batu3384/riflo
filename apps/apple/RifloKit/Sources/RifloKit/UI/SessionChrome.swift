@@ -9,6 +9,18 @@ struct SessionStatusOverlay: View {
     let onClose: () -> Void
 
     var body: some View {
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: bottomPinned ? .bottom : .center)
+            .padding(.bottom, bottomPinned ? 20 : 0)
+            .animation(.snappy(duration: 0.22), value: bottomPinned)
+    }
+
+    private var bottomPinned: Bool {
+        if case .reconnecting(_) = session.state { return true }
+        return false
+    }
+
+    @ViewBuilder private var content: some View {
         switch session.state {
         case .connecting:
             card {
@@ -31,7 +43,7 @@ struct SessionStatusOverlay: View {
             card {
                 ProgressView().controlSize(.large)
                 Text(L10n.s("Bağlantı yeniden kuruluyor…")).font(.headline)
-                Text(L10n.f("Deneme %d/4 · ağ geçişi veya kısa bir kesinti olabilir", attempt))
+                Text(L10n.f("Deneme %d/4", attempt))
                     .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 Button("\(L10n.s("Bağlantıyı kes"))", action: onClose).buttonStyle(.glass)
             }
@@ -336,18 +348,65 @@ private struct QualityChrome: ViewModifier {
     }
 }
 
+/// Çok ekranlı oturumda araç çubuğuna gömülen kompakt ekran seçici.
+/// macOS'ta görünür; iOS alan tasarrufu için seçimi seçenekler menüsünde tutar.
+struct MonitorSegments: View {
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
+    @Bindable var session: RemoteSession
+
+    var body: some View {
+        HStack(spacing: 2) {
+            if session.device.platform != .windows {
+                segment(id: 255, title: L10n.s("Tümü"), detail: L10n.s("Tümü"))
+            }
+            ForEach(session.monitors, id: \.monitor_id) { monitor in
+                segment(
+                    id: monitor.monitor_id,
+                    title: "\(Int(monitor.monitor_id) + 1)",
+                    detail: L10n.f("Ekran %d · %d×%d", Int(monitor.monitor_id) + 1, monitor.width, monitor.height)
+                )
+            }
+        }
+        .padding(2)
+    }
+
+    private func segment(id: UInt8, title: String, detail: String) -> some View {
+        let on = session.activeMonitor == id
+        return Button {
+            session.selectMonitor(id)
+        } label: {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .frame(minHeight: 28)
+                .foregroundStyle(on ? Color.white : Color.white.opacity(0.72))
+                .background { if on { Capsule().fill(Riflo.brand) } }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(detail)
+        .accessibilityAddTraits(on ? .isSelected : AccessibilityTraits())
+        .help(detail)
+    }
+}
+
 /// Ekran ve oturum seçenekleri. Kalite ayrı durur; burada yalnızca ekran, ses ve izleme kalır.
 struct SessionOptionsMenu: View {
     @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     @Bindable var session: RemoteSession
     /// iOS panel idle timer reset — menu item taps live outside the panel hierarchy
     var onInteract: () -> Void = {}
+    /// macOS çok ekran seçimini araç çubuğunda gösterir; iOS'ta menüde kalır.
+    var showsMonitorPicker = true
 
     var body: some View {
         Menu {
-            if session.monitors.count > 1 {
+            if showsMonitorPicker && session.monitors.count > 1 {
                 Picker(L10n.s("Ekran"), selection: Binding(get: { session.activeMonitor }, set: { session.selectMonitor($0); onInteract() })) {
-                    Text(L10n.s("Tümü")).tag(UInt8(255))
+                    if session.device.platform != .windows {
+                        Text(L10n.s("Tümü")).tag(UInt8(255))
+                    }
                     ForEach(session.monitors, id: \.monitor_id) { monitor in
                         Text(L10n.f("Ekran %d · %d×%d", monitor.monitor_id + 1, monitor.width, monitor.height)).tag(monitor.monitor_id)
                     }

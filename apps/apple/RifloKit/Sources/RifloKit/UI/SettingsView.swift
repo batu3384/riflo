@@ -6,20 +6,26 @@ public struct ClientSettingsForm: View {
     @Bindable private var preferences = Preferences.shared
     let directory: DeviceDirectory
     var showsBackdrop: Bool = true
+    var showsTitle: Bool = false
     @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     @State private var copied = false
     @State private var forgetting: Device?
     @Environment(\.horizontalSizeClass) private var sizeClass
 
-    public init(directory: DeviceDirectory, showsBackdrop: Bool = true) {
+    public init(directory: DeviceDirectory, showsBackdrop: Bool = true, showsTitle: Bool = false) {
         self.directory = directory
         self.showsBackdrop = showsBackdrop
+        self.showsTitle = showsTitle
     }
 
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                                card(L10n.s("Dil"), subtitle: nil) {
+                if showsTitle {
+                    Text(L10n.s("Ayarlar"))
+                        .font(.system(size: sizeClass == .compact ? 34 : 40, weight: .bold, design: .rounded))
+                }
+                card(L10n.s("Dil"), subtitle: nil) {
                     Picker(selection: Binding(
                         get: { appLanguage },
                         set: { appLanguage = $0; L10n.setPreference($0) }
@@ -65,12 +71,19 @@ public struct ClientSettingsForm: View {
                         .frame(minHeight: 44)
                     }
                 }
-                card(L10n.s("Eşleşmiş cihazlar"), subtitle: directory.pairedDevices.isEmpty ? L10n.s("Henüz eşleşmiş cihaz yok.") : L10n.s("Unutulan cihazla açık oturum kapanır.")) {
+                card(L10n.s("Eşleşmiş cihazlar"), subtitle: L10n.s("Bu cihazın kontrol edebildiği cihazlar")) {
                     if directory.pairedDevices.isEmpty {
+                        Text(L10n.s("Henüz eşleşmiş cihaz yok."))
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
                         Text(L10n.s("Karşı cihazda eşleştirme kodunu gösterin, sonra listeden ona dokunun."))
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text(L10n.s("Unutulan cihazla açık oturum kapanır."))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                     ForEach(directory.pairedDevices) { device in
                         HStack(spacing: 12) {

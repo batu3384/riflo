@@ -125,11 +125,12 @@ public struct LibraryView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(L10n.s("Cihazlarınız"))
                 .font(.system(size: compact ? 34 : 40, weight: .bold, design: .rounded))
-            let online = directory.devices.filter(\.isOnline).count
+            let pairedOnline = directory.pairedDevices.filter(\.isOnline).count
+            let anyOnline = directory.devices.contains(where: \.isOnline)
             HStack(spacing: 8) {
                 if directory.status == .ready {
-                    StatusDot(online: online > 0)
-                    Text(summary(online: online))
+                    StatusDot(online: anyOnline)
+                    Text(summary(pairedOnline: pairedOnline))
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -164,10 +165,13 @@ public struct LibraryView: View {
         .accessibilityIdentifier("riflo-remote-entry")
     }
 
-    private func summary(online: Int) -> String {
+    private func summary(pairedOnline: Int) -> String {
         let total = directory.pairedDevices.count
-        if total == 0 { return online > 0 ? L10n.f("Yakında %d cihaz bulundu", online) : L10n.s("Ağ taranıyor") }
-        return L10n.f("%d cihaz · %d çevrimiçi", total, online)
+        if total == 0 {
+            let nearby = directory.nearbyDevices.count
+            return nearby > 0 ? L10n.f("Yakında %d cihaz bulundu", nearby) : L10n.s("Ağ taranıyor")
+        }
+        return L10n.f("%d cihaz · %d çevrimiçi", total, pairedOnline)
     }
 
     private var nearby: some View {

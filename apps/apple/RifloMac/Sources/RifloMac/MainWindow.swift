@@ -65,12 +65,7 @@ struct MainWindow: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 10) {
                 BrandMark(size: 36)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("Riflo").font(.system(.headline, design: .rounded).weight(.bold))
-                    Text(model.host.running ? L10n.s("Bu Mac paylaşımda") : L10n.s("Uzaktan masaüstü"))
-                        .font(.caption2).foregroundStyle(.secondary)
-                        .contentTransition(.opacity)
-                }
+                Text("Riflo").font(.system(.headline, design: .rounded).weight(.bold))
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 8)
@@ -111,7 +106,7 @@ struct MainWindow: View {
                     Circle()
                         .fill(model.host.activeSessions > 0 ? Riflo.warning : (model.host.running ? Riflo.online : Color.white.opacity(0.22)))
                         .frame(width: 7, height: 7)
-                        .shadow(color: model.host.running ? Riflo.online.opacity(0.7) : .clear, radius: 4)
+                        .shadow(color: model.host.activeSessions > 0 ? Riflo.warning.opacity(0.7) : (model.host.running ? Riflo.online.opacity(0.7) : .clear), radius: 4)
                         .accessibilityHidden(true)
                 }
             }
@@ -159,13 +154,7 @@ struct MainWindow: View {
         case .thisMac:
             ThisMacView(host: model.host, showsBackdrop: false)
         case .settings:
-            VStack(alignment: .leading, spacing: 0) {
-                Text("Ayarlar")
-                    .font(.system(size: 40, weight: .bold, design: .rounded))
-                    .padding(.leading, 28)
-                    .padding(.top, 26)
-                ClientSettingsForm(directory: model.directory, showsBackdrop: false)
-            }
+            ClientSettingsForm(directory: model.directory, showsBackdrop: false, showsTitle: true)
         }
     }
 }

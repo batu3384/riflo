@@ -59,15 +59,19 @@ public struct Device: Identifiable, Hashable, Sendable {
     }
 
     /// SF Symbol — Mac modeli addan tahmin edilir.
-    public var symbol: String {
+    public static func macSymbol(forName name: String) -> String {
         let lower = name.lowercased()
+        if lower.contains("macbook") { return "laptopcomputer" }
+        if lower.contains("mini") { return "macmini" }
+        if lower.contains("studio") { return "macstudio" }
+        if lower.contains("pro") { return "macpro.gen3" }
+        return "desktopcomputer"
+    }
+
+    /// SF Symbol — platform ve varsa model ipucuyla.
+    public var symbol: String {
         switch platform {
-        case .mac:
-            if lower.contains("mini") { return "macmini" }
-            if lower.contains("studio") { return "macstudio" }
-            if lower.contains("macbook") { return "laptopcomputer" }
-            if lower.contains("pro") && !lower.contains("book") { return "macpro.gen3" }
-            return "desktopcomputer"
+        case .mac: return Self.macSymbol(forName: name)
         case .windows: return "pc"
         case .iphone: return "iphone"
         case .ipad: return "ipad"

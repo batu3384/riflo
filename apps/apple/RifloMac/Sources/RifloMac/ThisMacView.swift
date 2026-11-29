@@ -41,7 +41,7 @@ struct ThisMacView: View {
 
     private var hero: some View {
         HStack(spacing: 18) {
-            Image(systemName: "macmini")
+            Image(systemName: Device.macSymbol(forName: host.deviceName))
                 .font(.system(size: 42, weight: .light))
                 .foregroundStyle(host.running ? Riflo.accent : .secondary)
                 .frame(width: 64)
@@ -75,7 +75,7 @@ struct ThisMacView: View {
     private var activeBanner: some View {
         HStack(spacing: 12) {
             Image(systemName: "eye.fill").foregroundStyle(Riflo.warning)
-            Text(L10n.s("Bu Mac şu anda uzaktan kontrol ediliyor")).font(.headline)
+            Text(L10n.s("Bu cihaz şu anda uzaktan kontrol ediliyor")).font(.headline)
             Spacer()
             Button("\(L10n.s("Tüm bağlantıları kes"))", role: .destructive) { host.disconnectAll() }
                 .buttonStyle(.glassProminent)
@@ -165,7 +165,7 @@ struct ThisMacView: View {
     }
 
     private var clients: some View {
-        card(L10n.s("Bu Mac'e bağlanabilen cihazlar"), subtitle: nil) {
+        card(L10n.s("Bu Mac'e bağlanabilen cihazlar"), subtitle: L10n.s("Bu cihazı kontrol edebilen cihazlar")) {
             ForEach(host.clients) { peer in
                 HStack {
                     Image(systemName: "iphone.and.arrow.forward").foregroundStyle(.secondary).frame(width: 24)

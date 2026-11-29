@@ -53,7 +53,6 @@ public struct SessionWindowView: View {
             RemoteCursorOverlay(session: session)
 
             SessionStatusOverlay(session: session, onClose: onClose)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             Group {
                 if session.state == .connected && (chromeVisible || typing) {
@@ -108,6 +107,10 @@ public struct SessionWindowView: View {
                 }
                 SessionStatsLabel(session: session)
                 QualitySwitch(session: session, embedded: true)
+                if session.monitors.count > 1 {
+                    MonitorSegments(session: session)
+                        .accessibilityLabel(L10n.s("Ekran"))
+                }
                 Button { session.toggleMicrophone() } label: {
                     Image(systemName: session.microphoneOn ? "mic.fill" : "mic")
                         .foregroundStyle(session.microphoneOn ? Riflo.accent : .primary)
@@ -143,7 +146,7 @@ public struct SessionWindowView: View {
                     .menuIndicator(.hidden)
                     .fixedSize()
                     .help(L10n.s("Sistem kısayolları ve metin gönderme"))
-                SessionOptionsMenu(session: session)
+                SessionOptionsMenu(session: session, showsMonitorPicker: false)
                     .menuIndicator(.hidden)
                     .fixedSize()
                 Button {
