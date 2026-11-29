@@ -200,3 +200,21 @@ Flutter SDK: /Users/batuhanyuksel/flutter-sdk/bin/flutter (PATHte degil — tam 
   3. installer gercek install/upgrade/uninstall dongusu (service payload hazir: dist/windows/riflo-service.exe)
   4. windows audio kulak testi + Inno dongusu sonrasi dogfooding
 - FAZ0-5 TAMAMLANDI: protokol ack, apple fixes, flutter theme/shell/video/input/parity, host lifecycle+windows host core, connect-race, audio+chat, settings+approval+shield+migration, tray/close/rename/installer, webui infaz — 55+ commit tek gecede
+
+## Checkpoint 21 — installer PASS + eprintln hardening
+- installer: gercek install->run->watchdog respawn->uninstall dongusu PASS (9fe42dd uninstall fix'i ile). uninstall artik service stop+taskkill yapiyor. artifact PC'de: riflo-setup-0.1.0.exe 14.8MB
+- eprintln hardening push'lu 028b1ab — 16 site non-panicking, workspace 171 test
+- MIGRATION NUANSI: test pc'nin flutter identity'si migration logic'ten ONCE olusmustu — hic migrate olmadi (20214ba5 != legacy afe70ae7). dogru davranis (mevcut identity ezilmez) ama test pc artifact case. gercek kullanicilar winapp->flutter direkt upgrade'de dogru migrate olur. pc'de continuity istenirse: RifloFlutter identity.key+trusted.store sil -> migration tekrar ateslenir
+- AKTIF: SA 9a830c9f shield stall, SA f7f092c8 windows custom titlebar+window sizing
+
+## Checkpoint 22 — shield stall NOT-A-BUG (kapandi)
+- A/B kanit: shield OFF idle masaustunde de acquire=0 (timeout=238-240); shield ON animasyonla acquire 49-53/2sn, frames=1005/1005. occlusion bug'i YOK — dxgi update-driven, idle desktop frame uretmez, tasarim geregi
+- capture loop saglikli: shield altinda polling devam ediyor, input/click storm'da 27fps wire
+- iyilestirme notu (dusuk pri): stats'ta 'capture no-update' durumunu ayri gostermek; flutter watchdog zaten keyframe istegiyle self-correct ediyor
+
+## Checkpoint 23 — windows ui fidelity + l10n platform-awareness
+- PUSH'LU: 2ea0b65 frameless custom caption (8/8 pc behavior kanitli: drag/resize/min-1120x720/maximize/dblclick/tray), 074bff9 windows'ta "Bu Bilgisayar" override'lari (12 key, tr suffix harmony, test hook'lu)
+- kullanicinin powershell konsolu test sirasinda minimize olmustu — restore edildi (elevated task ile)
+- snap-layout flyout descoped (transparent child window teknik notu win32_window.cpp:520-525'te)
+- bilinen minik polish: restore sonrasi close hover state takili kalabiliyor (visual-only)
+- AKTIF: SA dcec7990 son master pc deploy + gorsel dogrulama — sonrasinda dogfooding hazir
