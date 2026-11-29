@@ -24,11 +24,30 @@ final class HostController: NSObject, @unchecked Sendable {
     private var spanPixelFormat: OSType = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
     private var lastSpanEncode = ContinuousClock.now
     private let shield = PrivacyShield()
+    /// Monitör pipeline meta durumu displayStateLock ile korunur: seçim callback'leri
+    /// her oturumun ayrı Rust control task'inden gelebilir; lock'suz okunan bayat
+    /// spanning/active değerleri rebuild yarışı üretiyordu.
     private var availableDisplays: [SCDisplay]?
-    private var activeDisplayIndex = 0
+    /// Yalnızca tek-ekran yakalamada anlamlıdır. nil: span modu ya da rebuild geçişi —
+    /// span'da bayat 0 değeri "Ekran 1" seçimini no-op sanma hatasını üretmişti.
+    private var activeDisplayIndex: Int?
+    private struct MonitorSelection {
+        let sequence: UInt64
+        let index: Int
+        let session: RifloSession?
+    }
     /// Pipeline kurulmadan gelen monitör seçimi — reconnect restore yarışında kaybolmasın
     /// diye saklanır; startMediaPipeline ilk hattı doğrudan bu hedefe kurar.
-    private var pendingDisplaySelection: Int?
+    private var pendingDisplaySelection: MonitorSelection?
+    private let displayStateLock = NSLock()
+    private var monitorSwitchRunning = false
+    private var monitorSwitchQueue: [MonitorSelection] = []
+    private var monitorSelectionSequence: UInt64 = 0
+    /// Capture/encoder teardown+rebuild üreten tüm yollar (ilk kurulum, monitör seçimi,
+    /// kalite profili, oturum kapanışı) bu zincirde FIFO teklemlenir. NSLock yalnızca
+    /// kuyruk başını korur; async rebuild'ler zincirin await'leriyle serileşir.
+    private let pipelineMutationLock = NSLock()
+    private var pipelineMutationTail: Task<Void, Never>?
     private var encoder: EncodeEngine?
     // dinamik cozunurluk: ABR bitrate dusukken capture scale down, yukselince geri.
     // hysteresis: dusme hizli, yukselme uzun stabilite gerektirir — flap onlemi
@@ -63,6 +82,84 @@ final class HostController: NSObject, @unchecked Sendable {
     private var running = false
     private let lock = NSLock()
     private weak var service: HostService?
+
+    /// Monitör/pipeline zinciri düşük frekanslı ama teşhis açısından kritik:
+    /// tüm dinamik alanlar açık işaretlenir — bu zincir log'suzken sessiz ölüyordu.
+    private func hostInfo(_ message: String) {
+        hostLogger.info("\(message, privacy: .public)")
+    }
+
+    private func hostError(_ message: String) {
+        hostLogger.error("\(message, privacy: .public)")
+    }
+
+    private func pipelineSnapshot() -> (displays: [SCDisplay]?, starting: Bool, spanning: Bool, activeDisplayIndex: Int?) {
+        displayStateLock.lock()
+        defer { displayStateLock.unlock() }
+        return (availableDisplays, pipelineStarting, spanning, activeDisplayIndex)
+    }
+
+    private func setPipelineStarting(_ value: Bool) {
+        displayStateLock.lock()
+        pipelineStarting = value
+        displayStateLock.unlock()
+    }
+
+    private func setAvailableDisplays(_ displays: [SCDisplay]) {
+        displayStateLock.lock()
+        availableDisplays = displays
+        displayStateLock.unlock()
+    }
+
+    private func setCaptureLayout(spanning newSpanning: Bool, activeDisplayIndex newIndex: Int?) {
+        displayStateLock.lock()
+        spanning = newSpanning
+        activeDisplayIndex = newIndex
+        displayStateLock.unlock()
+    }
+
+    private func isSpanning() -> Bool {
+        displayStateLock.lock()
+        defer { displayStateLock.unlock() }
+        return spanning
+    }
+
+    private func takePendingDisplaySelection() -> MonitorSelection? {
+        displayStateLock.lock()
+        let pending = pendingDisplaySelection
+        pendingDisplaySelection = nil
+        displayStateLock.unlock()
+        return pending
+    }
+
+    /// Kapanan oturumun seçimleri gelecek oturuma sızmasın. Çalışan drain varsa
+    /// mevcut rebuild'i bitirip boş kuyrukta kendini kapatır; burada flag sıfırlanmaz.
+    private func clearMonitorSelections(reason: String) {
+        displayStateLock.lock()
+        let dropped = monitorSwitchQueue.count + (pendingDisplaySelection == nil ? 0 : 1)
+        monitorSwitchQueue.removeAll()
+        pendingDisplaySelection = nil
+        displayStateLock.unlock()
+        if dropped > 0 {
+            hostInfo("monitor-switch event=selections-cleared reason=\(reason) dropped=\(dropped)")
+        }
+    }
+
+    /// Rebuild üreten async işleri FIFO sıraya bağlar. İş bitmeden sonraki başlamaz;
+    /// böylece monitör seçimi ile keskin-mod/oturum-kapanışı teardown'u aynı capture
+    /// ve encoder nesneleri üzerinde yarışamaz.
+    private func enqueuePipelineMutation(_ operation: @escaping @Sendable () async -> Void) {
+        pipelineMutationLock.lock()
+        let previous = pipelineMutationTail
+        let task = Task {
+            if let previous {
+                _ = await previous.value
+            }
+            await operation()
+        }
+        pipelineMutationTail = task
+        pipelineMutationLock.unlock()
+    }
 
     /// Host trust store yalnızca bu Mac'e bağlanmak için eşleşmiş cihazları içerir.
     /// Eskiden client store'daki her peer buraya kopyalanıyordu: bu Mac'in bağlandığı
@@ -311,8 +408,8 @@ final class HostController: NSObject, @unchecked Sendable {
                         self?.service?.receiveFileOffer(offer, session: session)
                     }
                 }
-                session.setMonitorSelectHandler { [weak self] monitorId in
-                    self?.switchDisplay(index: Int(monitorId))
+                session.setMonitorSelectHandler { [weak self, weak session] monitorId in
+                    self?.switchDisplay(index: Int(monitorId), session: session)
                 }
                 session.setChatHandler { [weak self] text in
                     Task { @MainActor [weak self] in
@@ -331,14 +428,17 @@ final class HostController: NSObject, @unchecked Sendable {
                     }
                     self?.service?.chat.markRead()
                 }
-                if let displays = self.availableDisplays, !displays.isEmpty {
+                if let displays = self.pipelineSnapshot().displays, !displays.isEmpty {
                     let list = self.monitorInfoList(displays)
-                    Task.detached { try? session.sendMonitors(list) }
+                    let result = self.sendMonitorListNow(list, targets: [session], event: "session-initial")
+                    self.hostInfo("monitor-list event=session-initial targets=1 sent=\(result.sent) failed=\(result.failed)")
                 }
                 // capture nil ama kurulumu sürüyor olabilir (async Task) — çift pipeline'ı önle
-                if capture == nil && !pipelineStarting {
-                    pipelineStarting = true
-                    startMediaPipeline()
+                if capture == nil && !self.pipelineSnapshot().starting {
+                    self.setPipelineStarting(true)
+                    self.enqueuePipelineMutation { [weak self] in
+                        await self?.startMediaPipeline()
+                    }
                 } else {
                     encoder?.requestKeyframe()
                 }
@@ -355,69 +455,73 @@ final class HostController: NSObject, @unchecked Sendable {
         }
     }
 
-    private func startMediaPipeline() {
-        Task { [weak self] in
-            guard let self else { return }
-            defer { self.pipelineStarting = false }
-            do {
-                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-                guard !content.displays.isEmpty else {
-                    await MainActor.run { [weak self] in
-                        self?.service?.reportError(L10n.s("Ekran yakalanamadı. Sistem Ayarları › Gizlilik › Ekran Kaydı iznini kontrol edin."))
-                    }
-                    self.startScreenPermissionRecovery()
-                    return
-                }
-                self.availableDisplays = content.displays
-                self.activeDisplayIndex = 0
-                // reconnect restore: client pipeline kurulmadan monitör seçimini gönderdiyse
-                // ilk hat doğrudan o hedefe kurulur — span kurup yıkmak boşuna karartma olur
-                let pending = self.pendingDisplaySelection
-                self.pendingDisplaySelection = nil
-                let pendingSingle: Int? = pending.flatMap { $0 != 255 && $0 < content.displays.count ? $0 : nil }
-                if content.displays.count > 1, pendingSingle == nil {
-                    try await self.startSpanPipeline(displays: Array(content.displays.prefix(2)))
-                } else {
-                    let index = pendingSingle ?? 0
-                    self.activeDisplayIndex = index
-                    try await self.startCapturePipeline(display: content.displays[index])
-                }
-                // kurulum sürerken stashlenen geç seçim: hat artık tam kuruldu — pipelineStarting
-                // burada erken düşürülür ki switch normal yoldan uygulayabilsin (defer yine de
-                // hata yolları için durur; false yazmak idempotent). capture/encoder atandığı
-                // için teardown çift pipeline yarışı olmadan temiz söker.
-                self.pipelineStarting = false
-                if let late = self.pendingDisplaySelection {
-                    self.pendingDisplaySelection = nil
-                    self.switchDisplay(index: late)
-                }
-                if self.sharpDirty || (self.encoder?.isSharp ?? false) != self.sharpMode {
-                    self.sharpDirty = false
-                    self.scheduleReplace(notice: nil)
-                }
-                self.screenCaptureDidStart()
-                // oturum varsa monitör listesini gönder
-                for session in self.currentSessions() where content.displays.count > 0 {
-                    let list = self.monitorInfoList(content.displays)
-                    Task.detached { try? session.sendMonitors(list) }
-                }
-            } catch {
-                if self.sharpMode, let display = self.availableDisplays?.first {
-                    self.sharpMode = false
-                    self.encoder?.stop()
-                    self.capture = nil
-                    self.encoder = nil
-                    if (try? await self.startCapturePipeline(display: display)) != nil {
-                        self.tellClients(L10n.s("Keskin görüntü açılamadı. Dengeli görüntüye dönüldü."))
-                        return
-                    }
-                }
+    private func startMediaPipeline() async {
+        defer { self.setPipelineStarting(false) }
+        do {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            guard !content.displays.isEmpty else {
                 await MainActor.run { [weak self] in
                     self?.service?.reportError(L10n.s("Ekran yakalanamadı. Sistem Ayarları › Gizlilik › Ekran Kaydı iznini kontrol edin."))
                 }
-                if !CGPreflightScreenCaptureAccess() {
-                    self.startScreenPermissionRecovery()
+                self.startScreenPermissionRecovery()
+                return
+            }
+            let sizes = content.displays.map { "\($0.width)x\($0.height)" }.joined(separator: ",")
+            self.hostInfo("capture-pipeline event=enumerated displays=\(content.displays.count) sizes=\(sizes)")
+            self.setAvailableDisplays(content.displays)
+            self.setCaptureLayout(spanning: false, activeDisplayIndex: nil)
+            // reconnect restore: client pipeline kurulmadan monitör seçimini gönderdiyse
+            // ilk hat doğrudan o hedefe kurulur — span kurup yıkmak boşuna karartma olur
+            let pending = self.takePendingDisplaySelection()
+            let pendingSingle: Int? = pending.flatMap { selection in
+                selection.index != 255 && selection.index < content.displays.count ? selection.index : nil
+            }
+            if let pending, pendingSingle == nil, pending.index != 255 {
+                self.hostError("monitor-switch seq=\(pending.sequence) event=pending-invalid index=\(pending.index) displays=\(content.displays.count)")
+            }
+            if content.displays.count > 1, pendingSingle == nil {
+                try await self.startSpanPipeline(displays: Array(content.displays.prefix(2)))
+            } else {
+                let index = pendingSingle ?? 0
+                try await self.startCapturePipeline(display: content.displays[index], displayIndex: index)
+            }
+            // kurulum sürerken stashlenen geç seçim: hat artık tam kuruldu — pipelineStarting
+            // burada erken düşürülür ki switch normal yoldan uygulayabilsin (defer yine de
+            // hata yolları için durur; false yazmak idempotent). capture/encoder atandığı
+            // için teardown çift pipeline yarışı olmadan temiz söker.
+            self.setPipelineStarting(false)
+            if let late = self.takePendingDisplaySelection() {
+                self.enqueueDisplaySelection(late, source: "startup-late")
+            }
+            if self.sharpDirty || (self.encoder?.isSharp ?? false) != self.sharpMode {
+                self.sharpDirty = false
+                self.scheduleReplace(notice: nil)
+            }
+            self.screenCaptureDidStart()
+            // oturum varsa monitör listesini gönder
+            if content.displays.count > 0 {
+                let targets = self.currentSessions()
+                let list = self.monitorInfoList(content.displays)
+                let result = self.sendMonitorListNow(list, targets: targets, event: "pipeline-ready")
+                self.hostInfo("monitor-list event=pipeline-ready targets=\(targets.count) sent=\(result.sent) failed=\(result.failed)")
+            }
+        } catch {
+            self.hostError("capture-pipeline event=start-failed error=\(String(describing: error))")
+            if self.sharpMode, let display = self.pipelineSnapshot().displays?.first {
+                self.sharpMode = false
+                self.encoder?.stop()
+                self.capture = nil
+                self.encoder = nil
+                if (try? await self.startCapturePipeline(display: display)) != nil {
+                    self.tellClients(L10n.s("Keskin görüntü açılamadı. Dengeli görüntüye dönüldü."))
+                    return
                 }
+            }
+            await MainActor.run { [weak self] in
+                self?.service?.reportError(L10n.s("Ekran yakalanamadı. Sistem Ayarları › Gizlilik › Ekran Kaydı iznini kontrol edin."))
+            }
+            if !CGPreflightScreenCaptureAccess() {
+                self.startScreenPermissionRecovery()
             }
         }
     }
@@ -441,9 +545,14 @@ final class HostController: NSObject, @unchecked Sendable {
                 guard let self, !Task.isCancelled else { return }
                 guard self.isRunning(), !self.currentSessions().isEmpty else { return }
                 if self.capture != nil { return }
-                if self.pipelineStarting { continue }
+                if self.pipelineSnapshot().starting { continue }
                 if CGPreflightScreenCaptureAccess() {
-                    self.sessionSetupQueue.sync { self.startMediaPipeline() }
+                    self.sessionSetupQueue.sync {
+                        self.setPipelineStarting(true)
+                        self.enqueuePipelineMutation { [weak self] in
+                            await self?.startMediaPipeline()
+                        }
+                    }
                 }
                 delay = min(delay * 2, .seconds(10))
             }
@@ -463,6 +572,23 @@ final class HostController: NSObject, @unchecked Sendable {
         Task { @MainActor [weak self] in
             self?.service?.clearError()
         }
+    }
+
+    /// Monitör listesi gönderimleri protokolün geriye uyumlu ack/yenileme taşıyıcısıdır;
+    /// hata burada da görünür olur (eski `try?` zincirin sessiz ölüm noktasıydı).
+    private func sendMonitorListNow(_ list: [RifloMonitorInfo], targets: [RifloSession], event: String) -> (sent: Int, failed: Int) {
+        var sent = 0
+        var failed = 0
+        for target in targets {
+            do {
+                try target.sendMonitors(list)
+                sent += 1
+            } catch {
+                failed += 1
+                hostError("monitor-list event=\(event) result=send-failed error=\(String(describing: error))")
+            }
+        }
+        return (sent, failed)
     }
 
     private func monitorInfoList(_ displays: [SCDisplay]) -> [RifloMonitorInfo] {
@@ -517,7 +643,9 @@ final class HostController: NSObject, @unchecked Sendable {
                             return
                         }
                         DisplayWake.releaseDisplay()
-                        Task {
+                        self.clearMonitorSelections(reason: "last-session-ended")
+                        self.enqueuePipelineMutation { [weak self] in
+                            guard let self else { return }
                             await self.stopCapturePair()
                             self.encoder?.stop()
                             self.encoder = nil
@@ -546,7 +674,8 @@ final class HostController: NSObject, @unchecked Sendable {
         }
     }
 
-    private func startCapturePipeline(display: SCDisplay) async throws {
+    private func startCapturePipeline(display: SCDisplay, displayIndex: Int? = nil) async throws {
+        let resolvedDisplayIndex = displayIndex ?? pipelineSnapshot().displays?.firstIndex(where: { $0.displayID == display.displayID })
         // caps enforcement: client connect'te ilk kontrol mesajı olarak capabilities
         // gönderiyor — kısa bekleme çoğu durumda caps'in gelmesini sağlar. Client'ın
         // ilan ettiği fps/çözünürlük tavanları encode yapılandırmasını sınırlar:
@@ -575,6 +704,8 @@ final class HostController: NSObject, @unchecked Sendable {
         }
         // capture çıkışı encode boyutunda: SCK streamConfig width/height kaynağı
         // donanımda scale eder — VT session kaynak/encode boyutu eşleşmesi sağlanır
+        let displayLabel = resolvedDisplayIndex.map(String.init) ?? "?"
+        hostInfo("capture-pipeline event=start mode=single display=\(displayLabel) size=\(encWidth)x\(encHeight) fps=\(targetFps) sharp=\(useSharp)")
         let configuration = CaptureConfiguration(
             width: encWidth,
             height: encHeight,
@@ -608,7 +739,10 @@ final class HostController: NSObject, @unchecked Sendable {
         capture.audioOutput = self
         try await capture.start(display: display, configuration: configuration)
         injector.setTargetDisplay(display.displayID)
-        spanning = false
+        setCaptureLayout(spanning: false, activeDisplayIndex: resolvedDisplayIndex)
+        if resolvedDisplayIndex == nil {
+            hostError("capture-pipeline event=active-index-unresolved displayID=\(display.displayID)")
+        }
         self.capture = capture
         self.encoder = encoder
         scaleFactor = 1.0
@@ -616,6 +750,7 @@ final class HostController: NSObject, @unchecked Sendable {
         scaleBaseH = encHeight
         lowBitrateSince = nil
         highBitrateSince = nil
+        hostInfo("capture-pipeline event=started mode=single display=\(displayLabel) size=\(encWidth)x\(encHeight)")
         noteFrame()
     }
 
@@ -649,6 +784,7 @@ final class HostController: NSObject, @unchecked Sendable {
         }
         let leftSize = fitted(displays[0])
         let rightSize = fitted(displays[1])
+        hostInfo("capture-pipeline event=start mode=span canvas=\(canvasW)x\(canvasH) left=\(leftSize.0)x\(leftSize.1) right=\(rightSize.0)x\(rightSize.1) fps=\(targetFps) sharp=\(useSharp)")
         let encoder = EncodeEngine()
         encoder.output = self
         encoder.onSharpOverloaded = { [weak self] in self?.leaveSharpBecauseOfLoad() }
@@ -673,9 +809,15 @@ final class HostController: NSObject, @unchecked Sendable {
         try await left.start(display: displays[0], configuration: CaptureConfiguration(
             width: leftSize.0, height: leftSize.1, fps: targetFps, captureAudio: true, pixelFormat: format
         ))
-        try await right.start(display: displays[1], configuration: CaptureConfiguration(
-            width: rightSize.0, height: rightSize.1, fps: targetFps, pixelFormat: format
-        ))
+        do {
+            try await right.start(display: displays[1], configuration: CaptureConfiguration(
+                width: rightSize.0, height: rightSize.1, fps: targetFps, pixelFormat: format
+            ))
+        } catch {
+            // sağ taraf açılamazsa sol akış yetim kalıp ekranı gizlice yakalamaya devam eder
+            await left.stop()
+            throw error
+        }
         spanCanvas = CGSize(width: canvasW, height: canvasH)
         spanPixelFormat = format
         spanBuffers = [nil, nil]
@@ -684,15 +826,16 @@ final class HostController: NSObject, @unchecked Sendable {
             SpanPlacement(display: CGDisplayBounds(displays[1].displayID), content: CGRect(x: 0.5, y: 0, width: 0.5, height: 1))
         ]
         injector.setSpan(spanPlacements)
-        spanning = true
+        setCaptureLayout(spanning: true, activeDisplayIndex: nil)
         capture = left
         extraCapture = right
         self.encoder = encoder
+        hostInfo("capture-pipeline event=started mode=span canvas=\(canvasW)x\(canvasH)")
         noteFrame()
     }
 
     fileprivate func spanFrame(_ index: Int, _ frame: CapturedFrame) {
-        guard spanning, index >= 0, index < 2 else { return }
+        guard isSpanning(), index >= 0, index < 2 else { return }
         spanBuffers[index] = frame.pixelBuffer
         guard let left = spanBuffers[0], let right = spanBuffers[1] else { return }
         let now = ContinuousClock.now
@@ -720,7 +863,7 @@ final class HostController: NSObject, @unchecked Sendable {
         let extra = extraCapture
         capture = nil
         extraCapture = nil
-        spanning = false
+        setCaptureLayout(spanning: false, activeDisplayIndex: nil)
         await primary?.stop()
         await extra?.stop()
     }
@@ -862,15 +1005,27 @@ final class HostController: NSObject, @unchecked Sendable {
             return
         }
         replacingPipeline = true
-        Task { [weak self] in
+        enqueuePipelineMutation { [weak self] in
             guard let self else { return }
-            guard let displays = self.availableDisplays, self.activeDisplayIndex < displays.count else {
+            let snapshot = self.pipelineSnapshot()
+            guard let displays = snapshot.displays, !displays.isEmpty else {
                 self.replacingPipeline = false
                 return
             }
+            let display: SCDisplay
+            if snapshot.spanning {
+                // span rebuild'i display argümanını kullanmaz; yalnızca tek-ekran dalı kullanır
+                display = displays[0]
+            } else {
+                guard let active = snapshot.activeDisplayIndex, active < displays.count else {
+                    self.replacingPipeline = false
+                    return
+                }
+                display = displays[active]
+            }
             let text = self.pendingNotice
             self.pendingNotice = nil
-            await self.replacePipeline(display: displays[self.activeDisplayIndex], notice: text)
+            await self.replacePipeline(display: display, notice: text)
             self.replacingPipeline = false
             if self.replaceAgain || (self.encoder?.isSharp ?? false) != self.sharpMode {
                 self.replaceAgain = false
@@ -880,15 +1035,16 @@ final class HostController: NSObject, @unchecked Sendable {
     }
 
     private func replacePipeline(display: SCDisplay, notice: String?) async {
-        let wasSpanning = spanning
+        let snapshot = pipelineSnapshot()
+        let wasSpanning = snapshot.spanning
         await stopCapturePair()
         encoder?.stop()
         encoder = nil
         do {
-            if wasSpanning, let displays = availableDisplays, displays.count > 1 {
+            if wasSpanning, let displays = snapshot.displays, displays.count > 1 {
                 try await startSpanPipeline(displays: Array(displays.prefix(2)))
             } else {
-                try await startCapturePipeline(display: display)
+                try await startCapturePipeline(display: display, displayIndex: snapshot.activeDisplayIndex)
             }
             encoder?.requestKeyframe()
             applyPrivacyShield()
@@ -914,48 +1070,190 @@ final class HostController: NSObject, @unchecked Sendable {
         }
     }
 
+    private func displayModeDescription(spanning: Bool, activeDisplayIndex: Int?) -> String {
+        if spanning { return "span" }
+        if let activeDisplayIndex { return "single(\(activeDisplayIndex))" }
+        return "none"
+    }
+
     /// Client monitör seçtiğinde yakalama hattını yeni display'e taşır.
-    private func switchDisplay(index: Int) {
-        // pipeline henüz kurulmadıysa ya da kurulumu sürüyorsa (reconnect restore
-        // yarışı) seçim düşmesin — startMediaPipeline ilk hattı doğrudan bu hedefe kurar;
-        // burada müdahale etmek kurulumdaki hatla çift pipeline yarışı yaratırdı
-        if availableDisplays == nil || pipelineStarting {
-            pendingDisplaySelection = index
-            return
+    /// Seçimler tek async drain üzerinden seri uygulanır; rebuild sırasında gelenler
+    /// sıralanır ve mutlak hedef oldukları için aradaki bayatlar en yeniye birleştirilir.
+    private func switchDisplay(index: Int, session: RifloSession?) {
+        displayStateLock.lock()
+        monitorSelectionSequence += 1
+        let selection = MonitorSelection(sequence: monitorSelectionSequence, index: index, session: session)
+        let deferSelection = availableDisplays == nil || pipelineStarting
+        if deferSelection {
+            pendingDisplaySelection = selection
         }
-        if index == 255 {
-            Task { [weak self] in
-                // span zaten aktifse yeniden kurmak boşuna karartma — no-op
-                guard let self, let displays = self.availableDisplays, displays.count > 1, !self.spanning else { return }
-                await self.stopCapturePair()
-                self.encoder?.stop()
-                self.encoder = nil
-                try? await self.startSpanPipeline(displays: Array(displays.prefix(2)))
-                self.encoder?.requestKeyframe()
-                self.applyPrivacyShield()
+        let mode = displayModeDescription(spanning: spanning, activeDisplayIndex: activeDisplayIndex)
+        let starting = pipelineStarting
+        let ready = availableDisplays != nil
+        displayStateLock.unlock()
+
+        hostInfo("monitor-switch seq=\(selection.sequence) event=received index=\(index) current=\(mode) deferred=\(deferSelection) starting=\(starting) displaysReady=\(ready)")
+        guard !deferSelection else { return }
+        enqueueDisplaySelection(selection, source: "wire")
+    }
+
+    private func enqueueDisplaySelection(_ selection: MonitorSelection, source: String) {
+        displayStateLock.lock()
+        let insertion = monitorSwitchQueue.firstIndex(where: { $0.sequence > selection.sequence }) ?? monitorSwitchQueue.count
+        monitorSwitchQueue.insert(selection, at: insertion)
+        let shouldStart = !monitorSwitchRunning
+        if shouldStart { monitorSwitchRunning = true }
+        let depth = monitorSwitchQueue.count
+        displayStateLock.unlock()
+
+        hostInfo("monitor-switch seq=\(selection.sequence) event=queued source=\(source) depth=\(depth) busy=\(!shouldStart)")
+        guard shouldStart else { return }
+        enqueuePipelineMutation { [weak self] in
+            guard let self else { return }
+            await self.drainMonitorSwitchQueue()
+        }
+    }
+
+    private func dequeueLatestMonitorSelection() -> (selection: MonitorSelection?, dropped: Int) {
+        displayStateLock.lock()
+        defer { displayStateLock.unlock() }
+        guard !monitorSwitchQueue.isEmpty else {
+            monitorSwitchRunning = false
+            return (nil, 0)
+        }
+        // Hedefler mutlak durumdur: rebuild sırasında biriken ara seçimleri uygulamak
+        // yalnızca gereksiz karartma yaratır; en yeni hedef kazanır.
+        let selection = monitorSwitchQueue[monitorSwitchQueue.count - 1]
+        let dropped = monitorSwitchQueue.count - 1
+        monitorSwitchQueue.removeAll()
+        return (selection, dropped)
+    }
+
+    private func drainMonitorSwitchQueue() async {
+        while true {
+            let next = dequeueLatestMonitorSelection()
+            guard let selection = next.selection else {
+                hostInfo("monitor-switch event=drained")
+                return
             }
+            if next.dropped > 0 {
+                hostInfo("monitor-switch seq=\(selection.sequence) event=coalesced dropped=\(next.dropped)")
+            }
+            await performDisplaySwitch(selection)
+        }
+    }
+
+    private func performDisplaySwitch(_ selection: MonitorSelection) async {
+        let startedAt = Date()
+        let snapshot = pipelineSnapshot()
+        let currentMode = displayModeDescription(spanning: snapshot.spanning, activeDisplayIndex: snapshot.activeDisplayIndex)
+        let wantsSpan = selection.index == 255
+        hostInfo("monitor-switch seq=\(selection.sequence) event=begin target=\(selection.index) current=\(currentMode)")
+
+        guard isRunning() else {
+            hostInfo("monitor-switch seq=\(selection.sequence) event=aborted reason=host-stopped")
             return
         }
-        Task { [weak self] in
-            guard let self, let displays = self.availableDisplays, index < displays.count else { return }
-            // sentinel karşılaştırması yok: no-op yalnızca o ekran gerçekten tek başına
-            // yakalanırken — span modunda activeDisplayIndex bayattır ve host span ile
-            // açıldığı için 0'a eşit ilk seçimi (Ekran 1) sessizce yutuyordu
-            if !self.spanning, index == self.activeDisplayIndex { return }
-            let display = displays[index]
-            self.activeDisplayIndex = index
-            await self.stopCapturePair()
-            self.encoder?.stop()
-            self.encoder = nil
+        if let session = selection.session, session.isClosed {
+            hostInfo("monitor-switch seq=\(selection.sequence) event=aborted reason=session-closed")
+            return
+        }
+        guard !currentSessions().isEmpty else {
+            hostInfo("monitor-switch seq=\(selection.sequence) event=aborted reason=no-sessions")
+            return
+        }
+        guard let displays = snapshot.displays, !displays.isEmpty else {
+            hostError("monitor-switch seq=\(selection.sequence) event=invalid reason=no-displays")
+            return
+        }
+        guard wantsSpan ? displays.count > 1 : selection.index < displays.count else {
+            hostError("monitor-switch seq=\(selection.sequence) event=invalid index=\(selection.index) displays=\(displays.count)")
+            return
+        }
+
+        let alreadyActive = wantsSpan ? snapshot.spanning : (!snapshot.spanning && snapshot.activeDisplayIndex == selection.index)
+        if alreadyActive {
+            hostInfo("monitor-switch seq=\(selection.sequence) event=noop target=\(selection.index)")
+            sendMonitorListRefresh(selection: selection, reason: "noop-ack")
+            return
+        }
+
+        let wasSpanning = snapshot.spanning
+        let previousActive = snapshot.activeDisplayIndex
+        hostInfo("monitor-switch seq=\(selection.sequence) event=stop-begin from=\(currentMode)")
+        await stopCapturePair()
+        encoder?.stop()
+        encoder = nil
+        hostInfo("monitor-switch seq=\(selection.sequence) event=stop-complete")
+
+        do {
+            if wantsSpan {
+                try await startSpanPipeline(displays: Array(displays.prefix(2)))
+            } else {
+                try await startCapturePipeline(display: displays[selection.index], displayIndex: selection.index)
+            }
+            // Yeni encoder/codec parametre setleri ilk keyframe ile wire'a gömülür;
+            // client decoder'ın eski boyut/parametrelerle delta kareleri yutmasını önler.
+            encoder?.requestKeyframe()
+            hostInfo("monitor-switch seq=\(selection.sequence) event=keyframe-requested")
+            // capture yeniden kuruldu — kalkan exclude listesi sıfırlandı, tekrar uygula
+            applyPrivacyShield()
+            sendMonitorListRefresh(selection: selection, reason: "switch-ack")
+            let elapsedMs = Int(Date().timeIntervalSince(startedAt) * 1000)
+            hostInfo("monitor-switch seq=\(selection.sequence) event=success target=\(selection.index) elapsedMs=\(elapsedMs)")
+        } catch {
+            hostError("monitor-switch seq=\(selection.sequence) event=failed target=\(selection.index) error=\(String(describing: error))")
+            reportMonitorSwitchFailure(error, selection: selection)
+            await restoreDisplayLayout(spanning: wasSpanning, activeDisplayIndex: previousActive, displays: displays, selection: selection)
+        }
+    }
+
+    private func restoreDisplayLayout(spanning wasSpanning: Bool, activeDisplayIndex previousActive: Int?, displays: [SCDisplay], selection: MonitorSelection) async {
+        hostInfo("monitor-switch seq=\(selection.sequence) event=rollback-begin")
+        do {
+            if wasSpanning, displays.count > 1 {
+                try await startSpanPipeline(displays: Array(displays.prefix(2)))
+            } else if let previousActive, previousActive < displays.count {
+                try await startCapturePipeline(display: displays[previousActive], displayIndex: previousActive)
+            } else {
+                hostError("monitor-switch seq=\(selection.sequence) event=rollback-unavailable")
+                return
+            }
+            encoder?.requestKeyframe()
+            applyPrivacyShield()
+            hostInfo("monitor-switch seq=\(selection.sequence) event=rollback-success")
+        } catch {
+            hostError("monitor-switch seq=\(selection.sequence) event=rollback-failed error=\(String(describing: error))")
+        }
+    }
+
+    /// CONTROL_MONITOR_LIST aktif monitör alanı taşımaz; mevcut geriye uyumlu ack,
+    /// seçim uygulandıktan SONRA aynı sıralı control stream'inden listenin yeniden
+    /// gönderilmesidir. Gönderim hatası artık sessizce yutulmaz.
+    private func sendMonitorListRefresh(selection: MonitorSelection, reason: String) {
+        guard let displays = pipelineSnapshot().displays, !displays.isEmpty else {
+            hostError("monitor-switch seq=\(selection.sequence) event=ack-skipped reason=no-displays")
+            return
+        }
+        let list = monitorInfoList(displays)
+        let targets = currentSessions()
+        let result = sendMonitorListNow(list, targets: targets, event: "switch-ack")
+        hostInfo("monitor-switch seq=\(selection.sequence) event=ack-complete reason=\(reason) targets=\(targets.count) sent=\(result.sent) failed=\(result.failed)")
+    }
+
+    /// HostService hatası yalnızca host UI'sında görünür; istemcinin de sessiz kalmaması
+    /// için aynı mesaj mevcut chat kontrol mesajıyla seçimi yapan oturuma iletilir.
+    private func reportMonitorSwitchFailure(_ error: Error, selection: MonitorSelection) {
+        let message = L10n.f("Ekran değiştirilemedi: %@", error.localizedDescription)
+        Task { @MainActor [weak self] in
+            self?.service?.reportError(message)
+        }
+        let targets = selection.session.map { [$0] } ?? currentSessions()
+        for target in targets {
             do {
-                try await self.startCapturePipeline(display: display)
-                self.encoder?.requestKeyframe()
-                // capture yeniden kuruldu — kalkan exclude listesi sıfırlandı, tekrar uygula
-                self.applyPrivacyShield()
+                try target.sendChat(message)
             } catch {
-                await MainActor.run { [weak self] in
-                    self?.service?.reportError(L10n.f("Ekran değiştirilemedi: %@", error.localizedDescription))
-                }
+                hostError("monitor-switch seq=\(selection.sequence) event=error-send-failed error=\(String(describing: error))")
             }
         }
     }
@@ -1023,6 +1321,7 @@ final class HostController: NSObject, @unchecked Sendable {
         frameWatch?.cancel()
         frameWatch = nil
         stopScreenPermissionRecovery()
+        clearMonitorSelections(reason: "host-stop")
         let center = DistributedNotificationCenter.default()
         lockObservers.forEach { center.removeObserver($0) }
         lockObservers = []
