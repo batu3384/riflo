@@ -398,6 +398,53 @@ struct MonitorSegments: View {
     }
 }
 
+/// Viewport kontrol menüsü — fit / 1:1 ve merkez-focal continuous zoom.
+/// Sayısal değer zoom çarpanıdır (%100 varsayılan); semboller ve oranlar
+/// dil-bağımsız olduğu için bu küçük kontrol yeni l10n anahtarı eklemez.
+struct ViewportMenu: View {
+    @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
+    let viewport: SessionViewport
+    /// iOS panel idle timer reset — menu item taps live outside the panel hierarchy
+    var onInteract: () -> Void = {}
+
+    var body: some View {
+        let _ = appLanguage
+        Menu {
+            Button(L10n.s("Ekrana sığdır"), systemImage: "arrow.down.right.and.arrow.up.left") {
+                viewport.setMode(.fit)
+                onInteract()
+            }
+            Button("1:1 / 100%", systemImage: "rectangle") {
+                viewport.setMode(.actualSize)
+                onInteract()
+            }
+            Divider()
+            Button("+", systemImage: "plus.magnifyingglass") {
+                viewport.zoomStep(1.25)
+                onInteract()
+            }
+            Button("\(viewport.zoomPercent)%", systemImage: "arrow.counterclockwise") {
+                viewport.resetZoom()
+                onInteract()
+            }
+            Button("−", systemImage: "minus.magnifyingglass") {
+                viewport.zoomStep(0.8)
+                onInteract()
+            }
+        } label: {
+            HStack(spacing: 2) {
+                Image(systemName: "magnifyingglass")
+                Text("\(viewport.zoomPercent)%")
+                    .font(.caption2.monospacedDigit())
+                    .minimumScaleFactor(0.6)
+                    .lineLimit(1)
+            }
+        }
+        .accessibilityLabel("Zoom")
+        .accessibilityIdentifier("riflo-viewport-menu")
+    }
+}
+
 /// Ekran ve oturum seçenekleri. Kalite ayrı durur; burada yalnızca ekran, ses ve izleme kalır.
 struct SessionOptionsMenu: View {
     @AppStorage(L10n.defaultsKey) private var appLanguage = "system"

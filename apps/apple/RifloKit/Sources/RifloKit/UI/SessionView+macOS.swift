@@ -19,6 +19,7 @@ public struct SessionWindowView: View {
     @State private var browsing = false
     @State private var typing = false
     @State private var fileError: String?
+    @State private var viewport = SessionViewport()
 
     public init(session: RemoteSession, onClose: @escaping () -> Void) {
         self.session = session
@@ -29,7 +30,7 @@ public struct SessionWindowView: View {
         let _ = appLanguage
         ZStack(alignment: .top) {
             Color.black
-            RemoteCanvasMac(session: session) { location in
+            RemoteCanvasMac(session: session, viewport: viewport) { location in
                 pointerMoved(location)
             }
             .opacity(session.hasVideo ? 1 : 0)
@@ -51,7 +52,7 @@ public struct SessionWindowView: View {
                         .allowsHitTesting(false)
                 }
             }
-            RemoteCursorOverlay(session: session)
+            RemoteCursorOverlay(session: session, viewport: viewport)
 
             SessionStatusOverlay(session: session, onClose: onClose)
 
@@ -108,6 +109,10 @@ public struct SessionWindowView: View {
                 }
                 SessionStatsLabel(session: session)
                 QualitySwitch(session: session, embedded: true)
+                ViewportMenu(viewport: viewport)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Zoom")
                 if session.monitors.count > 1 {
                     MonitorSegments(session: session)
                         .accessibilityLabel(L10n.s("Ekran"))
@@ -207,18 +212,29 @@ public struct SessionWindowView: View {
 /// AppKit girdi yüzeyi: fare/klavye olaylarını doğrudan protokole çevirir.
 struct RemoteCanvasMac: NSViewRepresentable {
     let session: RemoteSession
+    let viewport: SessionViewport
     let onPointer: (CGPoint) -> Void
 
     func makeNSView(context: Context) -> RemoteInputView {
         let view = RemoteInputView()
         view.session = session
+        view.viewport = viewport
         view.onPointer = onPointer
+        viewport.onTransformChange = { [weak view] _ in
+            view?.applyViewportToRenderer()
+        }
         view.attach(renderer: session.renderer)
         return view
     }
 
     func updateNSView(_ view: RemoteInputView, context: Context) {
         view.onPointer = onPointer
+        view.viewport = viewport
+        viewport.onTransformChange = { [weak view] _ in
+            view?.applyViewportToRenderer()
+        }
+        // SwiftUI update turu içinde observable write re-entrant olmasın.
+        DispatchQueue.main.async { [weak view] in view?.syncViewportGeometry() }
         view.window?.isRestorable = false
         view.window?.invalidateCursorRects(for: view)
     }
@@ -226,11 +242,14 @@ struct RemoteCanvasMac: NSViewRepresentable {
 
 final class RemoteInputView: NSView {
     weak var session: RemoteSession?
+    var viewport: SessionViewport?
     var onPointer: (CGPoint) -> Void = { _ in }
     private weak var renderer: MetalRenderer?
     private var trackingArea: NSTrackingArea?
     private var scrollRemainder = CGPoint.zero
     private var pressedModifiers: Set<UInt16> = []
+    private var viewportPanning = false
+    private var lastPanPoint: CGPoint?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -247,6 +266,38 @@ final class RemoteInputView: NSView {
         metal.frame = bounds
         metal.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         layer?.addSublayer(metal)
+        applyViewportToRenderer()
+    }
+
+    /// Controller'daki kullanıcı seçimini güncel renderer video boyutu ve view
+    /// geometry ile çözer. Dinamik çözünürlükte renderer authoritative'dir.
+    private func resolvedViewport() -> ViewportTransform {
+        var transform = viewport?.transform ?? ViewportTransform()
+        transform.updateGeometry(video: renderer?.videoSize ?? transform.videoSize, view: bounds.size)
+        return transform
+    }
+
+    /// Imperative MetalRenderer köprüsü — controller değişince ve layout'ta çağrılır.
+    func applyViewportToRenderer() {
+        renderer?.setViewport(resolvedViewport())
+    }
+
+    /// Canonical controller geometry'sini günceller; renderer köprüsü idempotent tazelenir.
+    func syncViewportGeometry() {
+        let resolved = resolvedViewport()
+        if let viewport, resolved != viewport.transform {
+            viewport.transform = resolved
+        } else {
+            renderer?.setViewport(resolved)
+        }
+    }
+
+    /// AppKit'in sol-alt köşeli event noktasını canonical viewport'un sol-üst
+    /// koordinatına çevirir. Fit simetrik olduğunda eski mapping ile aynı sonuçtur;
+    /// pan/actual-size'ta y ekseninin doğru yönü için zorunludur.
+    private func topLeftPoint(for event: NSEvent) -> CGPoint {
+        let point = convert(event.locationInWindow, from: nil)
+        return CGPoint(x: point.x, y: bounds.height - point.y)
     }
 
     private static let blankCursor: NSCursor = {
@@ -289,6 +340,7 @@ final class RemoteInputView: NSView {
         renderer.layer.contentsScale = scale
         CATransaction.commit()
         renderer.updateDrawableSize(CGSize(width: bounds.width * scale, height: bounds.height * scale))
+        syncViewportGeometry()
     }
 
     override func updateTrackingAreas() {
@@ -301,29 +353,81 @@ final class RemoteInputView: NSView {
 
     // MARK: Fare
 
-    /// Görünüm noktasını, letterbox'ı hesaba katarak uzak ekranın 0…65535 alanına eşler.
+    /// Görünüm noktasını renderer/cursor ile aynı canonical viewport transform'unun
+    /// tersiyle uzak ekranın 0…65535 alanına eşler. Letterbox kenarları mevcut
+    /// davranışla uyumlu olarak en yakın video kenarına clamp'lenir.
     private func sendPosition(_ event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        onPointer(CGPoint(x: point.x, y: bounds.height - point.y))
-        let video = renderer?.videoSize ?? .zero
-        let fit = MetalRenderer.fittedRect(video: video, in: bounds.size)
-        guard fit.width > 0, fit.height > 0 else { return }
-        let nx = min(max((point.x - fit.minX) / fit.width, 0), 1)
-        let ny = min(max(1 - (point.y - fit.minY) / fit.height, 0), 1)
-        session?.send(.mouseMoveAbsolute(x: Int32(nx * 65535), y: Int32(ny * 65535)))
+        let point = topLeftPoint(for: event)
+        onPointer(point)
+        guard let unit = resolvedViewport().unitPoint(forViewPoint: point, clampToEdges: true) else { return }
+        session?.send(.mouseMoveAbsolute(x: Int32(unit.x * 65535), y: Int32(unit.y * 65535)))
     }
 
     override func mouseMoved(with event: NSEvent) { sendPosition(event) }
-    override func mouseDragged(with event: NSEvent) { sendPosition(event) }
+    override func mouseDragged(with event: NSEvent) {
+        if viewportPanning {
+            let point = topLeftPoint(for: event)
+            if let last = lastPanPoint {
+                panViewport(by: CGPoint(x: point.x - last.x, y: point.y - last.y))
+            }
+            lastPanPoint = point
+            return
+        }
+        sendPosition(event)
+    }
     override func rightMouseDragged(with event: NSEvent) { sendPosition(event) }
-    override func otherMouseDragged(with event: NSEvent) { sendPosition(event) }
+    override func otherMouseDragged(with event: NSEvent) {
+        if viewportPanning {
+            let point = topLeftPoint(for: event)
+            if let last = lastPanPoint {
+                panViewport(by: CGPoint(x: point.x - last.x, y: point.y - last.y))
+            }
+            lastPanPoint = point
+            return
+        }
+        sendPosition(event)
+    }
+
+    private func zoomViewport(by factor: CGFloat, at point: CGPoint) {
+        guard let viewport else { return }
+        var transform = resolvedViewport()
+        transform.zoomAt(factor, focalPoint: point)
+        viewport.transform = transform
+    }
+
+    private func panViewport(by delta: CGPoint) {
+        guard let viewport, delta != .zero else { return }
+        var transform = resolvedViewport()
+        transform.panBy(delta)
+        viewport.transform = transform
+    }
+
+    /// Trackpad pinch — Apple sözleşmesinde magnification mevcut ölçeğe eklenir.
+    override func magnify(with event: NSEvent) {
+        guard let viewport else { return }
+        var transform = resolvedViewport()
+        transform.setZoom(transform.zoom + event.magnification, focalPoint: topLeftPoint(for: event))
+        viewport.transform = transform
+    }
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        // Trackpad kullanıcıları için erişilebilir pan yolu: zoom'lu viewport'ta
+        // ⌥+sol-drag içeriği taşır; normal sol input ve fit moddaki remote click korunur.
+        if event.modifierFlags.contains(.option), resolvedViewport().canPan {
+            viewportPanning = true
+            lastPanPoint = topLeftPoint(for: event)
+            return
+        }
         sendPosition(event)
         session?.send(.mouseButton(button: 0, down: true))
     }
     override func mouseUp(with event: NSEvent) {
+        if viewportPanning {
+            viewportPanning = false
+            lastPanPoint = nil
+            return
+        }
         sendPosition(event)
         session?.send(.mouseButton(button: 0, down: false))
     }
@@ -336,15 +440,38 @@ final class RemoteInputView: NSView {
         session?.send(.mouseButton(button: 1, down: false))
     }
     override func otherMouseDown(with event: NSEvent) {
+        // Pan gerçekten mümkünse middle-drag viewport'u taşır; fit letterbox'ta
+        // middle-click uzak host'a gitmeye devam eder. Flutter session parity'si.
+        if resolvedViewport().canPan {
+            viewportPanning = true
+            lastPanPoint = topLeftPoint(for: event)
+            return
+        }
         sendPosition(event)
         session?.send(.mouseButton(button: 2, down: true))
     }
     override func otherMouseUp(with event: NSEvent) {
+        if viewportPanning {
+            viewportPanning = false
+            lastPanPoint = nil
+            return
+        }
         sendPosition(event)
         session?.send(.mouseButton(button: 2, down: false))
     }
 
     override func scrollWheel(with event: NSEvent) {
+        // Ctrl+scroll viewport zoom'udur (flutter parity); normal scroll uzak host'a gider.
+        if event.modifierFlags.contains(.control) {
+            // Trackpad delta zaten piksel; mekanik tekerlek ±1 satır sayar —
+            // bir notch yaklaşık 100px scroll ile aynı zoom adımını üretir.
+            let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 100
+            zoomViewport(
+                by: ViewportTransform.zoomFactor(forScrollDelta: delta),
+                at: topLeftPoint(for: event)
+            )
+            return
+        }
         // protokol birimi satırın 1/10'u ≈ 1 pt: trackpad pikselleri doğrudan, tekerlek ×10
         let precise = event.hasPreciseScrollingDeltas
         var scale: CGFloat = precise ? 1 : 10

@@ -12,6 +12,10 @@ public final class MetalRenderer: @unchecked Sendable {
     private let sizeLock = NSLock()
     private var lastVideoSize: CGSize = .zero
     private var lastPixelBuffer: CVPixelBuffer?
+    /// UI katmanının mantıksal-nokta uzayındaki kanonik viewport kopyası.
+    /// Render sırasında güncel kare boyutuyla yeniden çözülür; mode/zoom/pan aynı kalır.
+    private var viewportTransform = ViewportTransform()
+    private var hasViewportTransform = false
 
     /// Son çözülen karenin piksel boyutu — girdi koordinatları letterbox'a göre eşlenir.
     public var videoSize: CGSize {
@@ -28,6 +32,47 @@ public final class MetalRenderer: @unchecked Sendable {
         let size = CGSize(width: video.width * scale, height: video.height * scale)
         return CGRect(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2,
                       width: size.width, height: size.height)
+    }
+
+    /// Kanonik viewport durumunu günceller ve son kareyi yeni dönüşümle yeniden çizer.
+    /// Transform'un görünüm boyutu mantıksal nokta birimindedir; renderer drawable
+    /// piksel oranını kendi target boyutundan çıkarır. Video boyutu burada güncel
+    /// kareyle eşleşmezse kare boyutu authoritative kabul edilir (dinamik çözünürlük).
+    public func setViewport(_ transform: ViewportTransform) {
+        sizeLock.lock()
+        let changed = !hasViewportTransform || viewportTransform != transform
+        viewportTransform = transform
+        hasViewportTransform = true
+        let buffer = changed ? lastPixelBuffer : nil
+        sizeLock.unlock()
+        if let buffer { submit(pixelBuffer: buffer) }
+    }
+
+    /// Transformun mantıksal video çerçevesini drawable piksel uzayına taşır.
+    /// Transform henüz bağlanmadıysa ya da layout geçerli değilse eski contain-fit
+    /// davranışı korunur — ilk kare layout'tan önce gelirse siyah/boş kalmaz.
+    private func viewportRect(video: CGSize, in target: CGSize) -> CGRect {
+        sizeLock.lock()
+        let configured = hasViewportTransform ? viewportTransform : nil
+        sizeLock.unlock()
+        guard var transform = configured,
+              transform.viewSize.width > 0, transform.viewSize.height > 0,
+              target.width > 0, target.height > 0 else {
+            return Self.fittedRect(video: video, in: target)
+        }
+        transform.updateGeometry(video: video, view: transform.viewSize)
+        let logical = transform.videoRect
+        guard logical.width > 0, logical.height > 0 else {
+            return Self.fittedRect(video: video, in: target)
+        }
+        let scaleX = target.width / transform.viewSize.width
+        let scaleY = target.height / transform.viewSize.height
+        return CGRect(
+            x: logical.minX * scaleX,
+            y: logical.minY * scaleY,
+            width: logical.width * scaleX,
+            height: logical.height * scaleY
+        )
     }
 
     /// Görünüm boyutu değişince çağrılır; son kare yeni boyutta yeniden çizilir
@@ -157,8 +202,11 @@ public final class MetalRenderer: @unchecked Sendable {
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: passDescriptor) else { return }
         encoder.setRenderPipelineState(pipelineState)
         let target = CGSize(width: drawable.texture.width, height: drawable.texture.height)
-        let fit = Self.fittedRect(video: CGSize(width: width, height: height), in: target)
-        encoder.setViewport(MTLViewport(originX: fit.minX, originY: fit.minY, width: fit.width, height: fit.height, znear: 0, zfar: 1))
+        let frame = viewportRect(video: CGSize(width: width, height: height), in: target)
+        // Büyütülmüş/pan'lenmiş frame bilinçli olarak drawable sınırlarını taşabilir;
+        // Metal rasterizer render target dışını kırpar. UIView post-scale yoktur —
+        // zoom gerçekten video geometrisinin büyütülmüş destination rect'iyle yapılır.
+        encoder.setViewport(MTLViewport(originX: frame.minX, originY: frame.minY, width: frame.width, height: frame.height, znear: 0, zfar: 1))
         encoder.setFragmentTexture(yTexture, index: 0)
         encoder.setFragmentTexture(uvTexture, index: 1)
         var videoRange: Float = Self.isVideoRange(pixelBuffer) ? 1 : 0

@@ -45,14 +45,18 @@ struct GestureTranslator {
 /// UIKit dokunma yakalama + Metal yüzeyi.
 struct RemoteCanvas: UIViewRepresentable {
     let session: RemoteSession
+    let viewport: SessionViewport
     var keyboardVisible: Bool
-    var zoomResetToken = 0
     var directTouch = true
 
     func makeUIView(context: Context) -> TouchCaptureView {
         let view = TouchCaptureView()
         view.isMultipleTouchEnabled = true
         view.backgroundColor = .black
+        view.viewport = viewport
+        viewport.onTransformChange = { [weak view] _ in
+            view?.applyViewportToRenderer()
+        }
         view.attachRenderer(session.renderer)
         var translator = GestureTranslator()
         let haptic = UIImpactFeedbackGenerator(style: .light)
@@ -87,10 +91,13 @@ struct RemoteCanvas: UIViewRepresentable {
 
     func updateUIView(_ view: TouchCaptureView, context: Context) {
         view.directTouch = directTouch
-        if view.zoomResetToken != zoomResetToken {
-            view.zoomResetToken = zoomResetToken
-            view.resetZoom()
+        view.viewport = viewport
+        viewport.onTransformChange = { [weak view] _ in
+            view?.applyViewportToRenderer()
         }
+        // Geometry mutation'ı SwiftUI update turu içinde re-entrant olabilir;
+        // canonical write bir sonraki main tick'e ertelenir, renderer zaten imperative güncel.
+        DispatchQueue.main.async { [weak view] in view?.syncViewportGeometry() }
         // Focus grabs may only fill a vacuum: this re-evaluates on every stats
         // tick, and stealing first responder from a sheet input (chat, type-text)
         // drops the user's keyboard mid-typing.
@@ -130,19 +137,56 @@ final class TouchCaptureView: UIView {
     /// yazılım klavyesi için gizli giriş alanı — first responder olunca klavye açılır;
     /// karakterler delegate üzerinden HID key event'lerine çevrilir
     private(set) var keyboardField: SoftwareKeyboardField?
-    var zoomResetToken = 0
+    var viewport: SessionViewport?
     var directTouch = true
     var onDirect: ([InputEvent], Bool) -> Void = { _, _ in }
     private var directStart: (id: ObjectIdentifier, point: CGPoint, time: TimeInterval)?
     private var directDragging = false
+    private var directPanning = false
+    private var directLastPoint: CGPoint?
 
-    /// Görünüm noktası → uzak ekran (0…65535), letterbox'a göre.
+    /// Controller'daki kullanıcı seçimini güncel renderer video boyutu ve view
+    /// geometry ile çözer. Dinamik çözünürlükte renderer authoritative'dir;
+    /// controller'ın video boyutu bir istatistik tick'i eski kalabilir.
+    private func resolvedViewport() -> ViewportTransform {
+        var transform = viewport?.transform ?? ViewportTransform()
+        transform.updateGeometry(video: renderer?.videoSize ?? transform.videoSize, view: bounds.size)
+        return transform
+    }
+
+    /// Imperative MetalRenderer köprüsü — controller değişince ve layout'ta çağrılır.
+    func applyViewportToRenderer() {
+        renderer?.setViewport(resolvedViewport())
+    }
+
+    /// Canonical controller geometry'sini günceller. Değer zaten aynıysa bile
+    /// renderer köprüsü idempotent biçimde tazelenir (ilk attach/layout sırası).
+    func syncViewportGeometry() {
+        let resolved = resolvedViewport()
+        if let viewport, resolved != viewport.transform {
+            viewport.transform = resolved
+        } else {
+            renderer?.setViewport(resolved)
+        }
+    }
+
+    private func prefersViewportPan() -> Bool {
+        directTouch && resolvedViewport().canPan
+    }
+
+    private func panViewport(by delta: CGPoint) {
+        guard let viewport, delta != .zero else { return }
+        var transform = resolvedViewport()
+        transform.panBy(delta)
+        viewport.transform = transform
+    }
+
+    /// Görünüm noktası → uzak ekran (0…65535), renderer/cursor ile aynı
+    /// viewport transform'unun tersi. Letterbox kenarları mevcut davranışla
+    /// uyumlu olarak en yakın video kenarına clamp'lenir.
     private func remotePoint(_ point: CGPoint) -> InputEvent? {
-        let fit = MetalRenderer.fittedRect(video: renderer?.videoSize ?? .zero, in: bounds.size)
-        guard fit.width > 0, fit.height > 0 else { return nil }
-        let nx = min(max((point.x - fit.minX) / fit.width, 0), 1)
-        let ny = min(max((point.y - fit.minY) / fit.height, 0), 1)
-        return .mouseMoveAbsolute(x: Int32(nx * 65535), y: Int32(ny * 65535))
+        guard let unit = resolvedViewport().unitPoint(forViewPoint: point, clampToEdges: true) else { return nil }
+        return .mouseMoveAbsolute(x: Int32(unit.x * 65535), y: Int32(unit.y * 65535))
     }
 
     /// Finger travel (pt) before a touch becomes a drag. 6pt fired on resting-finger
@@ -150,6 +194,8 @@ final class TouchCaptureView: UIView {
     private static let dragThreshold: CGFloat = 12
 
     /// Doğrudan dokunma: dokun = o noktaya tık, sürükle = basılı sürükleme.
+    /// Zoom/pan aktifken tek parmak sürükleme viewport'u taşır; tap yine aynı
+    /// canonical inverse ile uzak tıklamaya dönüşür. Trackpad modu dokunulmaz.
     /// İkinci parmak gelince iptal edilir ve jest motoru (kaydırma/sağ tık) devralır.
     private func handleDirect(_ touches: Set<UITouch>, phase: TouchSample.Phase, totalTouches: Int) {
         guard directTouch else { return }
@@ -157,6 +203,8 @@ final class TouchCaptureView: UIView {
             if directDragging { onDirect([.mouseButton(button: 0, down: false)], false) }
             directStart = nil
             directDragging = false
+            directPanning = false
+            directLastPoint = nil
             return
         }
         guard let touch = touches.first else { return }
@@ -165,11 +213,34 @@ final class TouchCaptureView: UIView {
         case .began:
             directStart = (ObjectIdentifier(touch), point, touch.timestamp)
             directDragging = false
-            if let move = remotePoint(point) { onDirect([move], false) }
+            directPanning = false
+            directLastPoint = point
+            // Pan yapılabilir viewport'ta ilk hareket tap mı pan mı diye beklenir;
+            // aksi halde pan başlarken imleç gereksiz yere dokunma noktasına sıçrar.
+            if !prefersViewportPan(), let move = remotePoint(point) { onDirect([move], false) }
         case .moved:
-            guard let start = directStart, start.id == ObjectIdentifier(touch), let move = remotePoint(point) else { return }
+            guard let start = directStart, start.id == ObjectIdentifier(touch) else { return }
+            if directPanning {
+                if let last = directLastPoint {
+                    panViewport(by: CGPoint(x: point.x - last.x, y: point.y - last.y))
+                }
+                directLastPoint = point
+                return
+            }
             let travel = hypot(point.x - start.point.x, point.y - start.point.y)
             if travel > Self.dragThreshold { longPressTimer?.invalidate() }
+            if prefersViewportPan(), !directDragging {
+                // Eşik öncesi hareket viewport'a uygulanmaz; böylece pan başlangıcında
+                // içerik sıçramaz. Uzun basma drag'i başlamışsa kullanıcı pan değil
+                // uzak sürükleme istiyordur — aşağıdaki input yolu korunur.
+                guard travel > Self.dragThreshold else { return }
+                directPanning = true
+                directLastPoint = point
+                engine.reset()
+                longPressTimer?.invalidate()
+                return
+            }
+            guard let move = remotePoint(point) else { return }
             if !directDragging, travel > Self.dragThreshold {
                 directDragging = true
                 // the press must land on the FIRST touch point, not the threshold
@@ -184,7 +255,9 @@ final class TouchCaptureView: UIView {
             }
         case .ended:
             guard let start = directStart, start.id == ObjectIdentifier(touch) else { return }
-            if directDragging {
+            if directPanning {
+                // pan bitişi input değildir — click/flash gönderilmez
+            } else if directDragging {
                 let elapsed = touch.timestamp - start.time
                 let displacement = hypot(point.x - start.point.x, point.y - start.point.y)
                 if elapsed < 0.4, displacement <= Self.dragThreshold + 2, let startMove = remotePoint(start.point) {
@@ -202,10 +275,14 @@ final class TouchCaptureView: UIView {
             }
             directStart = nil
             directDragging = false
+            directPanning = false
+            directLastPoint = nil
         case .cancelled:
             if directDragging { onDirect([.mouseButton(button: 0, down: false)], false) }
             directStart = nil
             directDragging = false
+            directPanning = false
+            directLastPoint = nil
         }
     }
 
@@ -229,14 +306,11 @@ final class TouchCaptureView: UIView {
         }
     }
 
-    /// İki parmak kıstırma: yakınlaştırma + kaydırma. Bu sırada jest motoru susar;
-    /// yoksa kıstırma uzak tarafa kaydırma olarak giderdi.
+    /// İki parmak kıstırma: canonical focal zoom + ortak parmak hareketiyle pan.
+    /// Bu sırada jest motoru susar; yoksa kıstırma uzak tarafa kaydırma olarak giderdi.
     private var pinching = false
-    private var zoom: CGFloat = 1
-    private var offset: CGPoint = .zero
-    private var pinchStartZoom: CGFloat = 1
-    private var pinchStartOffset: CGPoint = .zero
-    private var pinchStartCenter: CGPoint = .zero
+    private var pinchLastScale: CGFloat = 1
+    private var pinchLastCenter: CGPoint = .zero
     private lazy var pinch: UIPinchGestureRecognizer = {
         let recognizer = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
         recognizer.cancelsTouchesInView = false
@@ -245,48 +319,34 @@ final class TouchCaptureView: UIView {
     }()
 
     @objc private func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
-        guard let container = superview else { return }
-        let center = recognizer.location(in: container)
         switch recognizer.state {
         case .began:
             if directDragging { onDirect([.mouseButton(button: 0, down: false)], false) }
             directDragging = false
+            directPanning = false
             directStart = nil
+            directLastPoint = nil
             pinching = true
             engine.reset()
             longPressTimer?.invalidate()
-            pinchStartZoom = zoom
-            pinchStartOffset = offset
-            pinchStartCenter = center
+            syncViewportGeometry()
+            pinchLastScale = 1
+            pinchLastCenter = recognizer.location(in: self)
         case .changed:
-            let newZoom = min(max(pinchStartZoom * recognizer.scale, 1), 5)
-            // kıstırma noktası sabit kalsın + parmak hareketi kaydırsın
-            let ratio = newZoom / pinchStartZoom
-            let mid = CGPoint(x: bounds.midX, y: bounds.midY)
-            var next = CGPoint(
-                x: (pinchStartOffset.x - (pinchStartCenter.x - mid.x)) * ratio + (pinchStartCenter.x - mid.x) + (center.x - pinchStartCenter.x),
-                y: (pinchStartOffset.y - (pinchStartCenter.y - mid.y)) * ratio + (pinchStartCenter.y - mid.y) + (center.y - pinchStartCenter.y)
-            )
-            let limitX = bounds.width * (newZoom - 1) / 2
-            let limitY = bounds.height * (newZoom - 1) / 2
-            next.x = min(max(next.x, -limitX), limitX)
-            next.y = min(max(next.y, -limitY), limitY)
-            zoom = newZoom
-            offset = next
-            applyTransform()
+            guard recognizer.scale.isFinite, recognizer.scale > 0, pinchLastScale > 0 else { return }
+            let center = recognizer.location(in: self)
+            let factor = recognizer.scale / pinchLastScale
+            var transform = resolvedViewport()
+            // Önce eski merkez etrafında zoom, sonra merkez kayması kadar pan:
+            // başlangıçtaki odak video noktası iki parmağın güncel ortasında kalır.
+            transform.zoomAt(factor, focalPoint: pinchLastCenter)
+            transform.panBy(CGPoint(x: center.x - pinchLastCenter.x, y: center.y - pinchLastCenter.y))
+            viewport?.transform = transform
+            pinchLastScale = recognizer.scale
+            pinchLastCenter = center
         default:
             break
         }
-    }
-
-    private func applyTransform() {
-        transform = CGAffineTransform(translationX: offset.x, y: offset.y).scaledBy(x: zoom, y: zoom)
-    }
-
-    func resetZoom() {
-        zoom = 1
-        offset = .zero
-        UIView.animate(withDuration: 0.25) { self.applyTransform() }
     }
 
     override class var layerClass: AnyClass { CAMetalLayer.self }
@@ -319,6 +379,7 @@ final class TouchCaptureView: UIView {
         self.renderer = renderer
         renderer.attachExternalLayer(metalLayer)
         metalLayer.contentsScale = traitCollection.displayScale
+        applyViewportToRenderer()
     }
 
     override func layoutSubviews() {
@@ -327,6 +388,7 @@ final class TouchCaptureView: UIView {
         engine.setViewSize(width: bounds.width, height: bounds.height)
         let scale = window?.screen.scale ?? traitCollection.displayScale
         renderer?.updateDrawableSize(CGSize(width: bounds.width * scale, height: bounds.height * scale))
+        syncViewportGeometry()
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -437,9 +499,18 @@ final class TouchCaptureView: UIView {
                 let outputs = self.engine.longPressFired()
                 if self.directTouch {
                     let held = outputs.contains { if case .buttonDown = $0 { true } else { false } }
-                    if held, !self.directDragging {
+                    if held, !self.directDragging, !self.directPanning {
                         self.directDragging = true
-                        self.onDirect([.mouseButton(button: 0, down: true)], false)
+                        var events: [InputEvent] = []
+                        // Pan-yapılabilir viewport'ta başlangıç move'u tap/pan kararını
+                        // beklemek için ertelenmişti; uzun basma input drag'ine dönüştüyse
+                        // tuş basılmadan önce imleç ilk dokunma noktasına konumlanmalı.
+                        if self.prefersViewportPan(), let start = self.directStart,
+                           let move = self.remotePoint(start.point) {
+                            events.append(move)
+                        }
+                        events.append(.mouseButton(button: 0, down: true))
+                        self.onDirect(events, false)
                     }
                 } else {
                     self.onOutputs(outputs)

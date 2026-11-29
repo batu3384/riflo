@@ -22,7 +22,7 @@ public struct SessionScreen: View {
     @State private var importing = false
     @State private var browsing = false
     @State private var typing = false
-    @State private var zoomReset = 0
+    @State private var viewport = SessionViewport()
     // GestureState self-resets on end/cancel — a menu opening mid-touch cannot
     // wedge this true and disable auto-hide for good
     @GestureState private var panelTouching = false
@@ -41,12 +41,12 @@ public struct SessionScreen: View {
         let _ = appLanguage
         ZStack {
             Color.black.ignoresSafeArea()
-            RemoteCanvas(session: session, keyboardVisible: keyboard, zoomResetToken: zoomReset, directTouch: preferences.directTouch)
+            RemoteCanvas(session: session, viewport: viewport, keyboardVisible: keyboard, directTouch: preferences.directTouch)
                 .ignoresSafeArea()
                 .opacity(session.hasVideo ? 1 : 0)
                 .animation(.smooth(duration: 0.28), value: session.hasVideo)
                 .accessibilityIdentifier("riflo-session-surface")
-            RemoteCursorOverlay(session: session)
+            RemoteCursorOverlay(session: session, viewport: viewport)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
             SessionStatusOverlay(session: session, onClose: onClose)
@@ -177,7 +177,12 @@ public struct SessionScreen: View {
                             .frame(width: 44, height: 44)
                             .glassEffect(.regular.interactive(), in: .circle)
                             .simultaneousGesture(TapGesture().onEnded { noteMenuOpen() })
-                        round("arrow.down.right.and.arrow.up.left", label: L10n.s("Ekrana sığdır")) { zoomReset += 1 }
+                        round("arrow.down.right.and.arrow.up.left", label: L10n.s("Ekrana sığdır")) { viewport.setMode(.fit) }
+                        ViewportMenu(viewport: viewport, onInteract: noteMenuInteract)
+                            .font(.body)
+                            .frame(width: 44, height: 44)
+                            .glassEffect(.regular.interactive(), in: .circle)
+                            .simultaneousGesture(TapGesture().onEnded { noteMenuOpen() })
                         round(preferences.directTouch ? "hand.tap" : "rectangle.and.hand.point.up.left",
                               label: preferences.directTouch ? L10n.s("Dokunmatik mod (trackpad'e geç)") : L10n.s("Trackpad modu (dokunmatiğe geç)"),
                               active: preferences.directTouch) {
