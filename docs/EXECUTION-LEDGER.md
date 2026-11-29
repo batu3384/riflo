@@ -254,3 +254,9 @@ Flutter SDK: /Users/batuhanyuksel/flutter-sdk/bin/flutter (PATHte degil — tam 
   - SA e9c73a03 apple radar/library polish
 - DIKKAT: bu uc isin calismasi working tree'de — session kapanirsa dosyalar diskte kalir ama commit'sizdir; once commit'lenmeli
 - YARIN: agent completion'larini commit'le, pc deploy + gorsel dogrulama, sonra F4 kalanlari (mac content-transition, permission strings)
+
+## Checkpoint 29 — wave-1+2 TAMAMLANDI (agac temiz, hepsi push'lu)
+- c7d28ea flutter session: gercek borderless fullscreen (f11/ctrl+alt+enter), canonical viewport (fit/100/stretch+zoom/pan), bt709, letterbox click-leak fix, 254/254
+- 6976d61 apple viewport: metal crop-zoom (uiview hack olu), ios cursor desync fix, pan jestleri, macos viewport menu+trackpad pinch, riflomedia 24/24
+- a6b808f apple radar gate + library polish
+- YARIN KALAN: (1) pc deploy + windows fullscreen/bt709/runner compile dogrulamasi — KRITIK, c++ hic derlenmedi; (2) macos release rebuild (dist icin); (3) ios fiziksel cihaz dogrulamasi; (4) kucuk borclar: permission strings, monitor 0ms-race (ffi registration), ayri-oturum-penceresi karari
