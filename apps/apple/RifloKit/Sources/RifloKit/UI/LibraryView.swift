@@ -11,7 +11,12 @@ public struct LibraryView: View {
     @State private var filter: Filter = .all
     @State private var pairing: Device?
     @State private var connectById = false
+    @State private var scanning = false
     @Environment(\.horizontalSizeClass) private var sizeClass
+
+    /// İlk mDNS browse'ın ısınma penceresi — discovery hiç durmadığı için
+    /// bu yalnızca başlangıç ısınmasını temsil eder, kalıcı "tarama aktif" durumu değildir.
+    private static let scanWarmupSeconds: TimeInterval = 4
 
     enum Filter: String, CaseIterable, Identifiable {
         case all = "Tümü", online = "Çevrimiçi", mac = "Mac", windows = "Windows"
@@ -24,6 +29,13 @@ public struct LibraryView: View {
             case .windows: "pc"
             }
         }
+    }
+
+    /// Grid giriş gecikmesi kimlik yerine sıraya bağlanır; ForEach kimliği yine cihaz kimliğidir.
+    private struct IndexedDevice: Identifiable {
+        let index: Int
+        let device: Device
+        var id: String { device.id }
     }
 
     public init(directory: DeviceDirectory, banner: AnyView? = nil, showsBackdrop: Bool = true, onOpen: @escaping (RemoteSession) -> Void) {
@@ -67,11 +79,14 @@ public struct LibraryView: View {
                     case .failed(let message):
                         ContentUnavailableView("\(L10n.s("Riflo başlatılamadı"))", systemImage: "exclamationmark.triangle", description: Text(message))
                     case .ready:
-                        if directory.devices.isEmpty {
+                        EmptyStateGate(empty: directory.devices.isEmpty) {
                             EmptyLibrary()
-                        } else {
-                            if !directory.nearbyDevices.isEmpty { nearby }
-                            if !directory.pairedDevices.isEmpty { library }
+                        } content: {
+                            VStack(alignment: .leading, spacing: 26) {
+                                if !directory.nearbyDevices.isEmpty { nearby }
+                                if !directory.pairedDevices.isEmpty { library }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                 }
@@ -86,6 +101,16 @@ public struct LibraryView: View {
             .rifloHideScrollLine()
         }
         .preferredColorScheme(.dark)
+        .task(id: directory.discoveryStartedAt) {
+            scanning = false
+            guard directory.status == .ready, let startedAt = directory.discoveryStartedAt else { return }
+            let remaining = Self.scanWarmupSeconds - Date().timeIntervalSince(startedAt)
+            guard remaining > 0 else { return }
+            scanning = true
+            try? await Task.sleep(for: .seconds(remaining))
+            guard !Task.isCancelled else { return }
+            scanning = false
+        }
         .alert("\(L10n.s("Cihaz unutulsun mu?"))", isPresented: Binding(
             get: { forgetting != nil },
             set: { if !$0 { forgetting = nil } }
@@ -134,10 +159,25 @@ public struct LibraryView: View {
                     Text(summary(pairedOnline: pairedOnline))
                         .font(.callout)
                         .foregroundStyle(.secondary)
+                    scanningIndicator
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Header'daki küçük tarama nabzı. Sabit çerçeve, kaybolurken özet metnini
+    /// kaydırmaz; görünüm hiyerarşisinden çıktığı için animasyon pencere bitince durur.
+    private var scanningIndicator: some View {
+        ZStack {
+            if scanning {
+                ScanningPulse()
+                    .transition(.opacity)
+            }
+        }
+        .frame(width: 14, height: 14)
+        .animation(.snappy(duration: 0.28), value: scanning)
+        .accessibilityHidden(!scanning)
     }
 
     /// Farklı ağdaki cihaza bağlanma girişi — araç çubuğundaki simge tek başına bulunmuyordu.
@@ -213,18 +253,25 @@ public struct LibraryView: View {
                     Text(L10n.s("Bu filtrede cihaz yok."))
                         .foregroundStyle(.secondary)
                     Button("\(L10n.s("Tüm cihazları göster"))") {
-                        withAnimation(.snappy) { filter = .all }
+                        selectFilter(.all)
                     }
                     .buttonStyle(.glass)
                 }
                 .frame(maxWidth: .infinity, minHeight: 160)
+                .transition(.opacity)
             } else {
                 LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
-                    ForEach(paired) { device in
-                        DeviceCard(device: device, session: directory.sessions[device.id], compact: compact, action: { open(device) }, cardMenu: { menu(for: device) })
-                            .contextMenu { menu(for: device) }
+                    ForEach(paired.enumerated().map { IndexedDevice(index: $0.offset, device: $0.element) }) { item in
+                        DeviceCard(device: item.device, session: directory.sessions[item.device.id], compact: compact, action: { open(item.device) }, cardMenu: { menu(for: item.device) })
+                            .contextMenu { menu(for: item.device) }
+                            .cardEntrance(index: item.index)
+                            .transition(.opacity)
                     }
                 }
+                // Yalnızca kimlik/sıra değişimi grid hareketini tetikler; online
+                // yazısı veya son-kullanım zamanı güncellenince kartlar yeniden zıplamaz.
+                .animation(.snappy(duration: 0.28), value: paired.map(\.id))
+                .transition(.opacity)
             }
         }
     }
@@ -234,7 +281,7 @@ public struct LibraryView: View {
             HStack(spacing: 6) {
                 ForEach(Filter.allCases) { item in
                     Button {
-                        withAnimation(.snappy) { filter = item }
+                        selectFilter(item)
                     } label: {
                         Label(L10n.s(item.rawValue), systemImage: item.symbol)
                             .labelStyle(.titleOnly)
@@ -271,6 +318,13 @@ public struct LibraryView: View {
 
     private var forgetAlert: some View {
         EmptyView()
+    }
+
+    /// Tüm filtre değişimleri aynı hareket dilinden geçer — chip ve boş-filtre
+    /// sıfırlama butonu ayrı animasyon kararları taşımaz.
+    private func selectFilter(_ item: Filter) {
+        guard filter != item else { return }
+        withAnimation(.snappy(duration: 0.28)) { filter = item }
     }
 
     private func open(_ device: Device) {
@@ -421,6 +475,63 @@ struct PressableStyle: ButtonStyle {
     }
 }
 
+/// Kartların ilk görünümü — layout yerinde kalır, yalnızca opacity+scale yumuşatılır.
+/// Gecikme ilk birkaç kartla sınırlı; cihaz sayısı artsa da kuyruk uzamaz.
+private struct CardEntrance: ViewModifier {
+    let index: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var appeared = false
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(appeared ? 1 : 0)
+            .scaleEffect(appeared ? 1 : 0.96)
+            .onAppear {
+                guard !appeared else { return }
+                if reduceMotion {
+                    appeared = true
+                    return
+                }
+                let delay = Double(min(index, 5)) * 0.04
+                withAnimation(.spring(duration: 0.42, bounce: 0.1).delay(delay)) {
+                    appeared = true
+                }
+            }
+    }
+}
+
+private extension View {
+    func cardEntrance(index: Int) -> some View {
+        modifier(CardEntrance(index: index))
+    }
+}
+
+/// Header'daki ilk-tarama penceresinin mikro göstergesi — tek yayılan halka.
+/// Büyük boş-durum radarından ayrıdır; discovery hiç durmadığı için yalnızca
+/// ısınma süresince hiyerarşide kalır.
+private struct ScanningPulse: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var pulse = false
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(Riflo.cyan.opacity(0.6), lineWidth: 1)
+                .scaleEffect(pulse ? 1.35 : 0.45)
+                .opacity(pulse ? 0 : 0.9)
+            Circle()
+                .fill(Riflo.cyan)
+                .frame(width: 4, height: 4)
+        }
+        .onAppear {
+            if !reduceMotion {
+                withAnimation(.easeOut(duration: 1.8).repeatForever(autoreverses: false)) { pulse = true }
+            }
+        }
+        .accessibilityLabel(L10n.s("Ağ taranıyor"))
+    }
+}
+
 /// Yayılan halkalarla tarama simgesi.
 struct RadarIcon: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -437,6 +548,97 @@ struct RadarIcon: View {
             Circle().fill(Riflo.cyan).frame(width: 6, height: 6)
         }
         .onAppear { if !reduceMotion { phase = true } }
+    }
+}
+
+// MARK: - Boş durum kapısı
+
+/// Boş kütüphane radarının minimum görünme süresi. Süre ölçümü görünümde;
+/// geçiş kararları burada küçük ve doğrudan test edilebilir tutulur.
+struct EmptyStateGateModel {
+    private(set) var showsEmpty: Bool
+    private var minimumElapsed = false
+    private var exitPending = false
+
+    init(empty: Bool) {
+        showsEmpty = empty
+    }
+
+    /// true dönerse yeni bir boş episode başladı — görünüm minimum-süre sayacını yeniden kurar.
+    @discardableResult
+    mutating func update(empty: Bool) -> Bool {
+        if empty {
+            // Boş duruma dönmekte bekleme yok; sayaç hâlâ aynı episode'daysa çıkışı iptal et.
+            exitPending = false
+            guard !showsEmpty else { return false }
+            showsEmpty = true
+            minimumElapsed = false
+            return true
+        }
+        guard showsEmpty else { return false }
+        if minimumElapsed {
+            showsEmpty = false
+            exitPending = false
+        } else {
+            exitPending = true
+        }
+        return false
+    }
+
+    mutating func minimumReached() {
+        minimumElapsed = true
+        guard exitPending else { return }
+        showsEmpty = false
+        exitPending = false
+    }
+}
+
+/// Radarın 100–300 ms'lik ilk mDNS yanıtıyla flash'lanmasını engeller.
+/// Sayfa hiç boş açılmadıysa kapı devreye girmez; içerik beklemeden gösterilir.
+private struct EmptyStateGate<EmptyContent: View, Content: View>: View {
+    let empty: Bool
+    let minimumVisible: Duration
+    @ViewBuilder let emptyContent: EmptyContent
+    @ViewBuilder let content: Content
+
+    @State private var model: EmptyStateGateModel
+    @State private var episode: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(
+        empty: Bool,
+        minimumVisible: Duration = .seconds(1.8),
+        @ViewBuilder emptyContent: () -> EmptyContent,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.empty = empty
+        self.minimumVisible = minimumVisible
+        self.emptyContent = emptyContent()
+        self.content = content()
+        _model = State(initialValue: EmptyStateGateModel(empty: empty))
+        _episode = State(initialValue: empty ? 1 : 0)
+    }
+
+    var body: some View {
+        Group {
+            if model.showsEmpty {
+                emptyContent
+                    .transition(.opacity)
+            } else {
+                content
+                    .transition(.opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.3), value: model.showsEmpty)
+        .onChange(of: empty) { _, newValue in
+            if model.update(empty: newValue) { episode += 1 }
+        }
+        .task(id: episode) {
+            guard episode > 0, model.showsEmpty else { return }
+            try? await Task.sleep(for: minimumVisible)
+            guard !Task.isCancelled else { return }
+            model.minimumReached()
+        }
     }
 }
 
@@ -469,6 +671,7 @@ private struct StartingView: View {
 private struct EmptyLibrary: View {
     @State private var spin = false
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var unit: CGFloat { sizeClass == .compact ? 0.7 : 1 }
 
     var body: some View {
@@ -495,7 +698,9 @@ private struct EmptyLibrary: View {
             }
             .frame(height: 210 * unit)
             .onAppear {
-                withAnimation(.linear(duration: 3.5).repeatForever(autoreverses: false)) { spin = true }
+                if !reduceMotion {
+                    withAnimation(.linear(duration: 3.5).repeatForever(autoreverses: false)) { spin = true }
+                }
             }
             VStack(spacing: 8) {
                 Text(L10n.s("Cihazlar aranıyor")).font(.system(.title2, design: .rounded).weight(.bold))

@@ -36,3 +36,71 @@ import CoreGraphics
         #expect(abs(fit.minY - 218.75) < 0.01)
     }
 }
+
+@Suite struct LibraryInteractionTests {
+    @Test func emptyGateHoldsRadarUntilMinimumElapses() {
+        var gate = EmptyStateGateModel(empty: true)
+        #expect(gate.showsEmpty)
+
+        // İçerik erken gelir — radar flash'lanmaz, minimum süre çıkışı tamamlar.
+        let restart = gate.update(empty: false)
+        #expect(!restart)
+        #expect(gate.showsEmpty)
+        gate.minimumReached()
+        #expect(!gate.showsEmpty)
+    }
+
+    @Test func emptyGateExitsImmediatelyAfterMinimumElapsed() {
+        var gate = EmptyStateGateModel(empty: true)
+        gate.minimumReached()
+        #expect(gate.showsEmpty)
+
+        let restart = gate.update(empty: false)
+        #expect(!restart)
+        #expect(!gate.showsEmpty)
+    }
+
+    @Test func emptyGateNeverDelaysInitiallyPopulatedLibrary() {
+        var gate = EmptyStateGateModel(empty: false)
+        #expect(!gate.showsEmpty)
+        let restart = gate.update(empty: false)
+        #expect(!restart)
+        #expect(!gate.showsEmpty)
+    }
+
+    @Test func emptyGateReentersEmptyWithoutDelayAndStartsNewEpisode() {
+        var gate = EmptyStateGateModel(empty: false)
+        let firstEpisode = gate.update(empty: true)
+        #expect(firstEpisode)
+        #expect(gate.showsEmpty)
+        gate.minimumReached()
+        let exitRestart = gate.update(empty: false)
+        #expect(!exitRestart)
+        #expect(!gate.showsEmpty)
+
+        // İkinci boş episode kendi minimumunu başlatır — önceki episode'dan
+        // kalan "süre doldu" bayrağı erken çıkış üretmez.
+        let secondEpisode = gate.update(empty: true)
+        #expect(secondEpisode)
+        #expect(gate.showsEmpty)
+        let earlyExit = gate.update(empty: false)
+        #expect(!earlyExit)
+        #expect(gate.showsEmpty)
+    }
+
+    @Test func emptyGateReemptyingCancelsPendingExit() {
+        var gate = EmptyStateGateModel(empty: true)
+        let exitRestart = gate.update(empty: false)
+        #expect(!exitRestart)
+        let reenterRestart = gate.update(empty: true)
+        #expect(!reenterRestart)
+
+        // Aynı boş episode sürdüğü için sayaç çıkış yapmaz; sonra içerik gelirse
+        // minimum çoktan dolduğu için beklemeden geçilir.
+        gate.minimumReached()
+        #expect(gate.showsEmpty)
+        let finalExit = gate.update(empty: false)
+        #expect(!finalExit)
+        #expect(!gate.showsEmpty)
+    }
+}

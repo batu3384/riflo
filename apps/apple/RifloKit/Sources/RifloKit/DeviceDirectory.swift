@@ -26,6 +26,10 @@ public final class DeviceDirectory {
     public private(set) var devices: [Device] = []
     public private(set) var sessions: [String: RemoteSession] = [:]
 
+    /// İlk mDNS browse'ın başlatıldığı an — arayüzdeki ilk-tarama penceresi
+    /// sayfa yeniden yaratıldığında bile duvar saatine göre doğru kalır.
+    private(set) var discoveryStartedAt: Date?
+
     /// Listeden gizlenecek kimlikler — Mac'te kendi host kimliği.
     public var hiddenPeerIds: Set<String> = [] {
         didSet { rebuild() }
@@ -86,17 +90,21 @@ public final class DeviceDirectory {
     private func didLoad(handle: RifloClientHandle, peerId: String) {
         client = handle
         localPeerId = peerId
-        status = .ready
+        // Trust kayıtları ready'den önce yüklenir — eşleşmiş cihazı olan kullanıcı
+        // tek kareliğine bile boş-kütüphane radarını görmez.
         refreshTrusted()
+        status = .ready
         #if os(iOS)
         discovery.start { [weak self] event in
             Task { @MainActor [weak self] in self?.handle(event) }
         }
+        discoveryStartedAt = .now
         #else
         do {
             try discovery.start { [weak self] event in
                 Task { @MainActor [weak self] in self?.handle(event) }
             }
+            discoveryStartedAt = .now
         } catch {
             status = .failed(L10n.s("Yerel ağ taranamıyor. Yerel Ağ iznini kontrol edin."))
         }
