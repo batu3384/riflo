@@ -62,9 +62,33 @@ Name: "installservice"; Description: "Windows servisi olarak kur (oturum açılm
 Filename: "{app}\riflo-service.exe"; Parameters: "--service-install --quiet"; Tasks: installservice; Flags: runhidden waituntilterminated
 Filename: "{app}\{#AppExeName}"; Description: "Riflo'yu başlat"; Flags: nowait postinstall skipifsilent
 
+[Code]
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  ResultCode: Integer;
+begin
+  { usAppMutexCheck kullanıcı onayından sonra, Inno'nun mutex denetiminden hemen
+    önce gelir. Watchdog agent'ı birkaç saniye içinde geri başlatabildiği için
+    önce servisi durdurmak gerekir; aksi halde silent uninstall mutex prompt'unu
+    suppressed-Cancel ile karşılar ve hiç başlayamaz. }
+  if CurUninstallStep = usAppMutexCheck then
+  begin
+    Exec(ExpandConstant('{sys}\sc.exe'), 'stop RifloService', '', SW_HIDE,
+      ewWaitUntilTerminated, ResultCode);
+    Log('uninstall: sc stop RifloService exit=' + IntToStr(ResultCode));
+    Sleep(2000);
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM riflo.exe /T', '', SW_HIDE,
+      ewWaitUntilTerminated, ResultCode);
+    Log('uninstall: taskkill riflo.exe exit=' + IntToStr(ResultCode));
+    Sleep(1000);
+  end;
+end;
+
 [UninstallRun]
-; kaldirilmadan once servisi temizle
+; kaldirilmadan once servisi temizle; ikinci taskkill servis durdurma
+; basarisiz/respawn race edge'inde agent'in dosyalari kilitlemesini engeller.
 Filename: "{app}\riflo-service.exe"; Parameters: "--service-remove --quiet"; Flags: runhidden waituntilterminated; RunOnceId: "removeservice"
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM riflo.exe /T"; Flags: runhidden waituntilterminated; RunOnceId: "stopagent"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
