@@ -77,6 +77,7 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>NSLocalNetworkUsageDescription</key><string>Riflo, aynı ağdaki cihazlarınızı bulmak ve onlarla bağlantı kurmak için yerel ağı kullanır.</string>
     <key>NSMicrophoneUsageDescription</key><string>Karşı bilgisayarın hoparlöründen konuşmak için mikrofon kullanılır.</string>
+    <key>NSScreenCaptureUsageDescription</key><string>Uzak masaüstü paylaşımı için bu Mac'in ekranı yayınlanır.</string>
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
     <key>NSBonjourServices</key>
@@ -86,6 +87,25 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+
+# 5b) InfoPlist.strings — sistem izin diyalogları SİSTEM locale'ini takip eder
+# (uygulama içi dil tercihi değil). Info.plist'teki ham Türkçe değerler geliştirme
+# dili (CFBundleDevelopmentRegion=tr) fallback'idir; tr.lproj bunlarla birebir aynı
+# tutulmalı. eşleşmeyen dillerde (de, fr...) fallback tr'ye düşer — bilinçli karar:
+# authored dil Türkçe, in-app L10n fallback'i de Türkçe.
+mkdir -p "$APP_DIR/Contents/Resources/tr.lproj" "$APP_DIR/Contents/Resources/en.lproj"
+
+cat > "$APP_DIR/Contents/Resources/tr.lproj/InfoPlist.strings" <<'STRINGS'
+"NSLocalNetworkUsageDescription" = "Riflo, aynı ağdaki cihazlarınızı bulmak ve onlarla bağlantı kurmak için yerel ağı kullanır.";
+"NSMicrophoneUsageDescription" = "Karşı bilgisayarın hoparlöründen konuşmak için mikrofon kullanılır.";
+"NSScreenCaptureUsageDescription" = "Uzak masaüstü paylaşımı için bu Mac'in ekranı yayınlanır.";
+STRINGS
+
+cat > "$APP_DIR/Contents/Resources/en.lproj/InfoPlist.strings" <<'STRINGS'
+"NSLocalNetworkUsageDescription" = "Riflo uses the local network to find and connect to your devices.";
+"NSMicrophoneUsageDescription" = "Riflo uses the microphone to talk through the remote computer's speakers.";
+"NSScreenCaptureUsageDescription" = "Riflo shares this Mac's screen for remote desktop access.";
+STRINGS
 
 # 6) imza — Developer ID varsa onunla: kimlik sabit kalır, anahtar zinciri ve
 # Ekran Kaydı / Erişilebilirlik izinleri her build'de yeniden sorulmaz.

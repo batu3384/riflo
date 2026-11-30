@@ -1,0 +1,8 @@
+/*
+  InfoPlist.strings (en) — system permission prompt copy.
+  These follow the SYSTEM locale, not the in-app language override (L10n).
+*/
+
+"NSLocalNetworkUsageDescription" = "Riflo uses the local network to find and connect to your computers.";
+"NSCameraUsageDescription" = "Riflo uses the camera to scan the pairing QR code.";
+"NSMicrophoneUsageDescription" = "Riflo uses the microphone to talk through the remote computer's speakers.";

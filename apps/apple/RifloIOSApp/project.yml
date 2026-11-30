@@ -1,6 +1,10 @@
 name: RifloIOSApp
 options:
   bundleIdPrefix: dev.riflo
+  # geliştirme dili tr: Info.plist ham değerleri Türkçe authored, CFBundleDevelopmentRegion
+  # $(DEVELOPMENT_LANGUAGE) üzerinden tr çözülür — Apple konvansiyonu gereği fallback dili
+  # authored dille eşleşmeli. en tr.lproj/en.lproj InfoPlist.strings ile localize edilir.
+  developmentLanguage: tr
   deploymentTarget:
     iOS: "26.0"
 
@@ -17,6 +21,10 @@ targets:
       - path: Support/Assets.xcassets
       - path: Support/PrivacyInfo.xcprivacy
         buildPhase: resources
+      # sistem izin metinleri locale'e göre — xcodegen .lproj algısı yalnızca taranan
+      # bir kaynak dizininin doğrudan çocuklarında çalışır; dosyaları tek tek vermek
+      # variant group ÜRETMEZ (düz kopya bug'ı). Localization/ bu yüzden ayrı dizin.
+      - path: Support/Localization
     info:
       path: Support/Info.plist
       # xcodegen Info.plist'i her üretimde bu listeden yeniden yazar — anahtarlar burada tutulmalı

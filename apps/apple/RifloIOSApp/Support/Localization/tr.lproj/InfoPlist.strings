@@ -1,0 +1,10 @@
+/*
+  InfoPlist.strings (tr) — sistem izin diyalogları metinleri.
+  Sistem locale'ini takip eder; uygulama içi dil tercihi (L10n) bunları ETKİLEMEZ.
+  Info.plist'teki ham değerler geliştirme dili (tr) fallback'idir — buradaki metinlerle
+  birebir aynı tutulmalı.
+*/
+
+"NSLocalNetworkUsageDescription" = "Riflo, aynı ağdaki bilgisayarlarınızı bulmak ve onlara bağlanmak için yerel ağı kullanır.";
+"NSCameraUsageDescription" = "Eşleştirme karekodunu taramak için kamera kullanılır.";
+"NSMicrophoneUsageDescription" = "Karşı bilgisayarın hoparlöründen konuşmak için mikrofon kullanılır.";

@@ -98,7 +98,9 @@ export RIFLO_SIGN_IDENTITY="$IDENTITY"   # paketleyicinin ara imzası da aynı k
 [ -x "$APP_DIR/Contents/MacOS/$BINARY_NAME" ] || fail "bundle binary eksik"
 
 # --- 2) Info.plist rafineleri (imzadan önce — imza mühürü sonra atılır) --------
-step "2/8 Info.plist: sürüm + usage stringleri"
+step "2/8 Info.plist: sürüm"
+# usage stringleri artık package-macos-app.sh'te tek kaynak (ham tr fallback +
+# tr/en.lproj InfoPlist.strings) — burada yalnızca sürüm damgalanır.
 # PlistBuddy Türkçe apostrofda ("Mac'in") sessiz parse error verip exit 0 dönüyor — plistlib kullanılır
 PLIST="$APP_DIR/Contents/Info.plist" python3 - "$VERSION" "$BUILD_NUMBER" <<'PYEOF'
 import os, plistlib, sys
@@ -107,13 +109,12 @@ with open(path, "rb") as f:
     p = plistlib.load(f)
 p["CFBundleShortVersionString"] = sys.argv[1]
 p["CFBundleVersion"] = sys.argv[2]
-# ScreenCaptureKit amaç metni — yoksa macOS ekran kaydı isteğinde çıplak dialog gösterir
-p.setdefault("NSScreenCaptureUsageDescription",
-             "Uzak masaüstü paylaşımı için bu Mac'in ekranı yayınlanır.")
+if "NSScreenCaptureUsageDescription" not in p:
+    sys.exit("hata: NSScreenCaptureUsageDescription paketleyicide eksik — imza öncesi dur")
 with open(path, "wb") as f:
     plistlib.dump(p, f)
 PYEOF
-echo "CFBundleShortVersionString=$VERSION CFBundleVersion=$BUILD_NUMBER + NSScreenCaptureUsageDescription"
+echo "CFBundleShortVersionString=$VERSION CFBundleVersion=$BUILD_NUMBER"
 
 # --- 3) release imzası: hardened runtime + secure timestamp, içten dışa --------
 step "3/8 Developer ID imzası (hardened runtime, secure timestamp)"
