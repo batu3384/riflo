@@ -1,5 +1,39 @@
 # Execution Ledger — Flutter Pivot + Full Remediation Program
 
+## Checkpoint — PC VALIDATION WAVE CLOSED (2026-11-30, commit eeb9da9)
+
+PC erisim duzeltmesi: host **192.168.1.107** (.146 eski/kapali). ssh -i ~/.ssh/riflo-pc-test batuhan@192.168.1.107.
+
+Wave-3 (fullscreen/viewport/reconnect/color) uctan uca PC-kanitli kapandi:
+
+- **Fullscreen revert bug'i**: kok neden WindowsCaptionOverlay'in tree-shape degisimi —
+  bare child <-> Stack>Padding>child gecisi Flutter reconciliation'da session page'i
+  unmount ediyor, dispose exitFullscreen cagiriyordu (10-40ms revert). fsDebugLog
+  enstrumantasyonuyla kanitlandi (5 dispose-exit/repro), fix sonrasi 12 enter/exit
+  pair'de sifir reaktif exit. DERS: visibility degisimi agac seklini asla degistirmemeli.
+- **Fullscreen state machine**: shared window-lifetime controller + serialized
+  transition queue + execution-time target resolution. 5 alternating F11/toolbar
+  cycle stabil, caption strip fullscreen'de pixel-verified gizli, 60fps sustained.
+- **Reconnect storm**: FRB bridge ClientConnector bypass + non-terminal chains +
+  overlapping attempts — 20k connect/3958 accept'ten tam 1 accept'e. Generation-gated
+  single-flight connector + cancellation tokens + terminal chains. Fullscreen
+  correlation da ayni unmount/mount cascade'mis — ayri video-pipeline bug'i yokmus.
+- **BT.709 full-range**: wire format full-range (macOS host BiPlanarFullRange),
+  client limited varsayiyordu. Fix pixel-proven: slope ratio 0.9998, flat-region exact.
+  BORC: Windows host VideoProcessor nominal range'i dogrulanmadi — wire canonicalization
+  (host-side normalize) ayri wave.
+- **260/260 flutter test**, analyze temiz.
+- TestFlight build 202611301137 yuklendi (permission strings + l10n + viewport dahil).
+- macOS /Applications/Riflo.app permission-string'li taze build (notarize hala
+  credential bekliyor: xcrun notarytool store-credentials riflo-notary --team-id 7YVWLQPCG4).
+- Test infra notu: debug RifloE2EHarness 14fps uretir, release 60fps — fps validasyonu
+  icin debug harness yaniltici.
+
+Kalan bilinen borclar: offline cihaz platform ikonu (trust record'a platform alani —
+core data-model isi), Windows host video range dogrulamasi, reconnect bottom card
+overlap tasarimi, iOS ikon/launch polish, harness debug-build fps.
+
+
 ## Decision frame (user-approved)
 - Flutter pivot: YES — webui receives ZERO further investment, wholesale deletion at Flutter parity.
 - Windows UI must be a replica of the macOS SwiftUI design language.
