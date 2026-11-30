@@ -26,7 +26,6 @@ class _RifloShellState extends State<RifloShell> {
   RifloDevice? _sessionDevice;
 
   void _openDevice(RifloDevice device) {
-    widget.directory.setClientSessionActive(device.id, true);
     setState(() => _sessionDevice = device);
   }
 
@@ -37,27 +36,28 @@ class _RifloShellState extends State<RifloShell> {
 
   @override
   Widget build(BuildContext context) {
-    if (_sessionDevice != null) {
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          WindowsCaptionOverlay(
-            stripColor: RifloColors.sessionBlack,
-            child: RemoteSessionPage(
-              key: ValueKey(_sessionDevice!.id),
-              device: _sessionDevice!,
-              onClose: () => _closeDeviceSession(_sessionDevice!),
-              clipboardEnabled: widget.directory.hostSettings.clipboardSync,
-              clipboardEnabledProvider: () =>
-                  widget.directory.hostSettings.clipboardSync,
+    final device = _sessionDevice;
+    return ApprovalRequestOverlay(
+      directory: widget.directory,
+      child: device == null
+          ? _buildWorkspace(context)
+          : WindowsCaptionOverlay(
+              stripColor: RifloColors.sessionBlack,
+              child: RemoteSessionPage(
+                key: ValueKey(device.id),
+                device: device,
+                onClose: () => _closeDeviceSession(device),
+                onVideoReadyChanged: (ready) =>
+                    widget.directory.setClientSessionActive(device.id, ready),
+                clipboardEnabled: widget.directory.hostSettings.clipboardSync,
+                clipboardEnabledProvider: () =>
+                    widget.directory.hostSettings.clipboardSync,
+              ),
             ),
-          ),
-          // Host approval UI session sayfasındayken de görünür — aksi halde
-          // kullanıcı uzak oturumdayken gelen istek timeout'a düşerdi.
-          ApprovalRequestOverlay(directory: widget.directory),
-        ],
-      );
-    }
+    );
+  }
+
+  Widget _buildWorkspace(BuildContext context) {
     return Scaffold(
       backgroundColor: Colors.black,
       body: Row(
@@ -84,7 +84,6 @@ class _RifloShellState extends State<RifloShell> {
                     1 => ThisDevicePage(directory: widget.directory),
                     _ => SettingsPage(directory: widget.directory),
                   },
-                  ApprovalRequestOverlay(directory: widget.directory),
                 ],
               ),
             ),
@@ -96,75 +95,104 @@ class _RifloShellState extends State<RifloShell> {
 }
 
 class ApprovalRequestOverlay extends StatelessWidget {
-  const ApprovalRequestOverlay({super.key, required this.directory});
+  const ApprovalRequestOverlay({
+    super.key,
+    required this.directory,
+    required this.child,
+  });
   final RifloDirectory directory;
+  final Widget child;
 
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: directory,
-      builder: (context, _) {
+      child: child,
+      builder: (context, content) {
         final request = directory.pendingApproval;
-        if (request == null) return const SizedBox.shrink();
-        final displayName = request.name.isNotEmpty
-            ? request.name
-            : '${request.peerId.substring(0, request.peerId.length < 12 ? request.peerId.length : 12)}…';
-        return Container(
-          color: Colors.black.withValues(alpha: 0.46),
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 390),
-              child: GlassCard(
-                radius: RifloRadius.card,
-                padding: const EdgeInsets.all(22),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Icon(
-                          Icons.privacy_tip_outlined,
-                          color: RifloColors.warning,
-                        ),
-                        const SizedBox(width: RifloSpacingX.x10),
-                        Text(
-                          S.connectionRequest,
-                          style: RifloTypography.headline,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: RifloSpacingX.x10),
-                    Text(
-                      S.connectionRequestDetail(displayName),
-                      style: RifloTypography.body.copyWith(
-                        color: RifloColors.textSecondary,
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        RifloButton(
-                          label: S.deny,
-                          destructive: true,
-                          onPressed: () =>
-                              directory.resolveApproval(request, false),
-                        ),
-                        const SizedBox(width: RifloSpacingX.x10),
-                        RifloButton(
-                          label: S.allow,
-                          prominent: true,
-                          onPressed: () =>
-                              directory.resolveApproval(request, true),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
+        final blocking = request != null;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            ExcludeFocus(
+              excluding: blocking,
+              child: ExcludeSemantics(
+                excluding: blocking,
+                child: AbsorbPointer(absorbing: blocking, child: content),
               ),
             ),
-          ),
+            if (request != null)
+              ColoredBox(
+                color: const Color(0xB3000000),
+                child: FocusScope(
+                  key: ValueKey(request.id),
+                  autofocus: true,
+                  child: Dialog(
+                    backgroundColor: RifloColors.workspacePanelBottom,
+                    insetPadding: const EdgeInsets.all(16),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 390),
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(
+                              Icons.privacy_tip_outlined,
+                              color: RifloColors.warning,
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              S.connectionRequest,
+                              style: RifloTypography.sectionHeader,
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              S.connectionRequestDetail(
+                                request.name.isNotEmpty
+                                    ? request.name
+                                    : String.fromCharCodes(
+                                        request.peerId.runes.take(12),
+                                      ),
+                              ),
+                              style: RifloTypography.body.copyWith(
+                                color: RifloColors.cardSubtitle,
+                              ),
+                            ),
+                            const SizedBox(height: 20),
+                            Align(
+                              alignment: AlignmentDirectional.centerEnd,
+                              child: Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  RifloButton(
+                                    label: S.deny,
+                                    onPressed: () => directory.resolveApproval(
+                                      request,
+                                      false,
+                                    ),
+                                  ),
+                                  RifloButton(
+                                    label: S.allow,
+                                    prominent: true,
+                                    onPressed: () => directory.resolveApproval(
+                                      request,
+                                      true,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
         );
       },
     );
@@ -191,21 +219,18 @@ class RifloSidebar extends StatelessWidget {
         final active = directory.localInfo.activeSessions;
         return Container(
           width: RifloSpacing.sidebarWidthIdeal,
-          decoration: BoxDecoration(
-            color: RifloColors.sidebarBase,
-            border: const Border(
-              right: BorderSide(color: RifloColorsX.hairline),
+          decoration: const BoxDecoration(
+            border: Border(
+              right: BorderSide(color: RifloColors.workspaceBorder),
             ),
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
               colors: [
-                RifloColors.accent.withValues(
-                  alpha: RifloOpacityX.sidebarTopGlow,
-                ),
-                Colors.transparent,
+                RifloColors.workspacePanelTop,
+                RifloColors.workspaceRail,
               ],
-              stops: const [0, 0.28],
+              stops: [0, 0.32],
             ),
           ),
           child: SafeArea(
@@ -329,79 +354,88 @@ class _SidebarItemState extends State<SidebarItem> {
     // macOS MainWindow sidebarButton: secili kapsul accent 0.22 dolgu +
     /// accent→cyan gradyan hairline kenarlik; metin callout medium/semibold.
     final shape = RifloRadius.shape(RifloRadius.control);
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovering = true),
-      onExit: (_) => setState(() => _hovering = false),
-      child: Pressable(
-        onPressed: () => widget.onSelected(widget.index),
-        child: AnimatedContainer(
-          duration: RifloMotion.snappy,
-          constraints: const BoxConstraints(
-            minHeight: RifloSpacing.sidebarItemMinHeight,
-          ),
-          padding: const EdgeInsets.symmetric(
-            horizontal: RifloSpacing.sidebarItemPaddingH,
-          ),
-          decoration: ShapeDecoration(
-            shape: isSelected
-                ? shape.copyWith(
-                    side: BorderSide(
-                      color: RifloColors.accent.withValues(
-                        alpha: RifloOpacityX.sidebarSelectionEdgeA,
+    return Semantics(
+      selected: isSelected,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovering = true),
+        onExit: (_) => setState(() => _hovering = false),
+        child: Pressable(
+          onPressed: () => widget.onSelected(widget.index),
+          child: AnimatedContainer(
+            duration: RifloMotion.snappy,
+            constraints: const BoxConstraints(
+              minHeight: RifloSpacing.sidebarItemMinHeight,
+            ),
+            padding: const EdgeInsets.symmetric(
+              horizontal: RifloSpacing.sidebarItemPaddingH,
+            ),
+            decoration: ShapeDecoration(
+              shape: isSelected
+                  ? shape.copyWith(
+                      side: BorderSide(
+                        color: RifloColors.accent.withValues(
+                          alpha: RifloOpacityX.sidebarSelectionEdgeA,
+                        ),
                       ),
+                    )
+                  : shape,
+              color: isSelected
+                  ? RifloColors.accent.withValues(
+                      alpha: RifloOpacityX.sidebarSelectionFill,
+                    )
+                  : _hovering
+                  ? RifloColors.inputFill
+                  : Colors.transparent,
+            ),
+            child: Row(
+              children: [
+                Icon(
+                  isSelected
+                      ? (widget.selectedIcon ?? widget.icon)
+                      : widget.icon,
+                  size: 15,
+                  color: isSelected ? RifloColors.accent : color,
+                ),
+                const SizedBox(width: RifloSpacing.sidebarItemSpacing),
+                Expanded(
+                  child: Text(
+                    widget.title,
+                    style: RifloTypography.callout.copyWith(
+                      color: color,
+                      fontWeight: isSelected
+                          ? FontWeight.w600
+                          : FontWeight.w500,
                     ),
-                  )
-                : shape,
-            color: isSelected
-                ? RifloColors.accent.withValues(
-                    alpha: RifloOpacityX.sidebarSelectionFill,
-                  )
-                : _hovering
-                ? RifloColors.inputFill
-                : Colors.transparent,
-          ),
-          child: Row(
-            children: [
-              Icon(
-                isSelected ? (widget.selectedIcon ?? widget.icon) : widget.icon,
-                size: 15,
-                color: isSelected ? RifloColors.accent : color,
-              ),
-              const SizedBox(width: RifloSpacing.sidebarItemSpacing),
-              Expanded(
-                child: Text(
-                  widget.title,
-                  style: RifloTypography.callout.copyWith(
-                    color: color,
-                    fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                    overflow: TextOverflow.ellipsis,
                   ),
-                  overflow: TextOverflow.ellipsis,
                 ),
-              ),
-              if ((widget.badgeCount ?? 0) > 0) ...[
-                ChatBadge(count: widget.badgeCount!),
-                const SizedBox(width: RifloSpacingX.x6),
+                if ((widget.badgeCount ?? 0) > 0) ...[
+                  ChatBadge(count: widget.badgeCount!),
+                  const SizedBox(width: RifloSpacingX.x6),
+                ],
+                if (widget.trailingDot != null)
+                  Container(
+                    width: RifloSpacingX.sidebarHostDot,
+                    height: RifloSpacingX.sidebarHostDot,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: widget.trailingDot,
+                      boxShadow:
+                          widget.trailingDot == RifloColors.online ||
+                              widget.trailingDot == RifloColors.warning
+                          ? [
+                              BoxShadow(
+                                color: widget.trailingDot!.withValues(
+                                  alpha: 0.7,
+                                ),
+                                blurRadius: 4,
+                              ),
+                            ]
+                          : null,
+                    ),
+                  ),
               ],
-              if (widget.trailingDot != null)
-                Container(
-                  width: RifloSpacingX.sidebarHostDot,
-                  height: RifloSpacingX.sidebarHostDot,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: widget.trailingDot,
-                    boxShadow:
-                        widget.trailingDot == RifloColors.online ||
-                            widget.trailingDot == RifloColors.warning
-                        ? [
-                            BoxShadow(
-                              color: widget.trailingDot!.withValues(alpha: 0.7),
-                              blurRadius: 4,
-                            ),
-                          ]
-                        : null,
-                  ),
-                ),
-            ],
+            ),
           ),
         ),
       ),

@@ -8,10 +8,6 @@ public final class Preferences {
     public static let shared = Preferences()
     private let defaults = UserDefaults.standard
 
-    /// Bu cihaza (host) her bağlantıda kullanıcı onayı istenir.
-    public var requireApproval: Bool {
-        didSet { defaults.set(requireApproval, forKey: Keys.requireApproval) }
-    }
     /// Yalnızca yerel ağ — relay/internet kapalı. Çekirdek yeniden başlatılınca uygulanır.
     public var lanOnly: Bool {
         didSet { defaults.set(lanOnly, forKey: Keys.lanOnly) }
@@ -43,7 +39,6 @@ public final class Preferences {
     }
 
     private enum Keys {
-        static let requireApproval = "riflo.requireApproval"
         static let lanOnly = "riflo.lanOnly"
         static let lockOnSessionEnd = "riflo.lockOnSessionEnd"
         static let storePreviews = "riflo.storeSessionPreviews"
@@ -55,7 +50,6 @@ public final class Preferences {
     }
 
     private init() {
-        requireApproval = defaults.bool(forKey: Keys.requireApproval)
         lanOnly = defaults.bool(forKey: Keys.lanOnly)
         lockOnSessionEnd = defaults.bool(forKey: Keys.lockOnSessionEnd)
         // ekran önizlemeleri kaldırıldı: eski sürümlerin kaydettiği kareler silinir

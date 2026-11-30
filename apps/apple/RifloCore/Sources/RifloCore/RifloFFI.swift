@@ -10,6 +10,7 @@ public enum RifloError: Error, Sendable {
     /// trusted sanıyordu ama host unutmuş (reinstall/keychain wipe). Client stale
     /// trust kaydını düşürüp yeniden eşleştirme akışı açmalı.
     case untrustedByHost
+    case approvalNotGranted
     case unknown(Int32)
     case operationFailed(String)
 
@@ -20,6 +21,7 @@ public enum RifloError: Error, Sendable {
         case -3: self = .networkError
         case -4: self = .closed
         case -10: self = .untrustedByHost
+        case -11: self = .approvalNotGranted
         default: self = .unknown(status)
         }
     }
@@ -33,6 +35,7 @@ extension RifloError: CustomStringConvertible {
         case .networkError: return "networkError"
         case .closed: return "closed"
         case .untrustedByHost: return "untrustedByHost"
+        case .approvalNotGranted: return "approvalNotGranted"
         case .unknown(let code): return "unknown(\(code))"
         case .operationFailed(let msg): return "operationFailed(\(msg))"
         }
@@ -47,6 +50,7 @@ extension RifloError: CustomStringConvertible {
         case .networkError: return "Cihaza ulaşılamadı — çevrimdışı olabilir veya ağ bağlantınızı kontrol edin"
         case .closed: return "Bağlantı karşı tarafça kapatıldı"
         case .untrustedByHost: return "Karşı cihaz bu cihazı tanımıyor — yeniden eşleştirme gerekli. Eşleştirme kaydı temizlendi; cihaza dokunup yeni kod ile tekrar eşleştirin."
+        case .approvalNotGranted: return "Karşı cihaz bağlantıyı onaylamadı."
         case .unknown(let code): return "Beklenmeyen hata (kod \(code))"
         case .operationFailed(let msg): return msg
         }
@@ -112,12 +116,13 @@ final class ApprovalHandlerBox: @unchecked Sendable {
 }
 
 /// SECURITY.md §6: kullanıcı trusted listesinde cihaz adı ve zamanları görebilmeli.
-/// FFI liste formatı: hex<TAB>name<TAB>paired_at<TAB>last_used (eski kayıtlar hex-only).
+/// FFI list: peer ID, name, pairing time, last use, and unattended permission.
 public struct TrustedPeer: Sendable, Identifiable {
     public let id: String
     public let name: String
     public let pairedAt: Date?
     public let lastUsed: Date?
+    public let allowsWithoutApproval: Bool
 
     static func parse(line: String) -> TrustedPeer? {
         let fields = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
@@ -128,7 +133,8 @@ public struct TrustedPeer: Sendable, Identifiable {
             id: hex,
             name: fields.count > 1 ? fields[1] : "",
             pairedAt: paired.map { Date(timeIntervalSince1970: $0) },
-            lastUsed: used.map { Date(timeIntervalSince1970: $0) }
+            lastUsed: used.map { Date(timeIntervalSince1970: $0) },
+            allowsWithoutApproval: fields.count > 4 && fields[4] == "1"
         )
     }
 
@@ -153,10 +159,10 @@ public final class RifloHostHandle: @unchecked Sendable {
         return riflo_host_port(handle)
     }
 
-    public init() throws {
+    public init(requiringApproval: Bool = false) throws {
         _ = RifloRuntime.shared
         var host: OpaquePointer?
-        try require(riflo_host_create(&host))
+        try require(requiringApproval ? riflo_host_create_with_approval(&host) : riflo_host_create(&host))
         self.handle = host
     }
 
@@ -235,6 +241,10 @@ public final class RifloHostHandle: @unchecked Sendable {
     /// SECURITY.md §7: her bağlantıda kullanıcı onayı politikası.
     public func setRequireApproval(_ require: Bool) {
         _ = riflo_host_set_require_approval(handle, require ? 1 : 0)
+    }
+
+    public func setPeerUnattended(_ peerId: String, enabled: Bool) throws {
+        try peerId.withCString { try require(riflo_host_set_peer_unattended(handle, $0, enabled ? 1 : 0)) }
     }
 
     /// Onay isteği callback'i — peer hex ve request id ile çağrılır, karar resolveApproval ile döner.

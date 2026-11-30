@@ -56,21 +56,15 @@ public struct ClientSettingsForm: View {
                     SettingToggle(title: L10n.s("Yalnızca yerel ağ"), detail: nil, isOn: $preferences.lanOnly)
                 }
                 card(L10n.s("Bu cihaz"), subtitle: L10n.s("Uçtan uca şifreli. Yalnızca eşleştiğiniz cihazlar bağlanabilir; eşleştirme her cihaz için bir kez yapılır.")) {
-                    HStack(spacing: 12) {
-                        Text(directory.localPeerId.isEmpty ? L10n.s("Kimlik henüz yok") : directory.localPeerId)
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .textSelection(.enabled)
-                        Spacer(minLength: 8)
-                        Button("\(L10n.s(copied ? "Kopyalandı" : "Kimliği kopyala"))", systemImage: copied ? "checkmark" : "doc.on.doc") {
-                            copy(directory.localPeerId)
-                            copied = true
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) {
+                            identityLabel.frame(minWidth: 100, alignment: .leading)
+                            copyIdentityButton.fixedSize(horizontal: true, vertical: false)
                         }
-                        .buttonStyle(.glass)
-                        .disabled(directory.localPeerId.isEmpty)
-                        .frame(minHeight: 44)
+                        VStack(alignment: .leading, spacing: 4) {
+                            identityLabel
+                            copyIdentityButton
+                        }
                     }
                 }
                 card(L10n.s("Eşleşmiş cihazlar"), subtitle: L10n.s("Bu cihazın kontrol edebildiği cihazlar")) {
@@ -130,6 +124,26 @@ public struct ClientSettingsForm: View {
         } message: {
             Text(L10n.f("%@ ile eşleşme kaldırılır. Açık oturum kapanır. Tekrar bağlanmak için karşı cihazda yeni bir eşleştirme kodu gerekir.", forgetting?.displayName ?? ""))
         }
+    }
+
+    private var identityLabel: some View {
+        Text(directory.localPeerId.isEmpty ? L10n.s("Kimlik henüz yok") : directory.localPeerId)
+            .font(.system(.caption, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var copyIdentityButton: some View {
+        Button("\(L10n.s(copied ? "Kopyalandı" : "Kimliği kopyala"))", systemImage: copied ? "checkmark" : "doc.on.doc") {
+            copy(directory.localPeerId)
+            copied = true
+        }
+        .buttonStyle(.glass)
+        .disabled(directory.localPeerId.isEmpty)
+        .frame(minHeight: 44)
     }
 
     private func card<Content: View>(_ title: String, subtitle: String?, @ViewBuilder content: () -> Content) -> some View {

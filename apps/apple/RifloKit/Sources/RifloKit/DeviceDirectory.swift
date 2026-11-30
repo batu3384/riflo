@@ -21,14 +21,16 @@ public final class DeviceDirectory {
         case failed(String)
     }
 
+    enum DiscoveryStatus: Sendable {
+        case starting, browsing, unavailable
+    }
+
     public private(set) var status: Status = .starting
     public private(set) var localPeerId = ""
     public private(set) var devices: [Device] = []
     public private(set) var sessions: [String: RemoteSession] = [:]
 
-    /// İlk mDNS browse'ın başlatıldığı an — arayüzdeki ilk-tarama penceresi
-    /// sayfa yeniden yaratıldığında bile duvar saatine göre doğru kalır.
-    private(set) var discoveryStartedAt: Date?
+    private(set) var discoveryStatus: DiscoveryStatus = .starting
 
     /// Listeden gizlenecek kimlikler — Mac'te kendi host kimliği.
     public var hiddenPeerIds: Set<String> = [] {
@@ -98,15 +100,15 @@ public final class DeviceDirectory {
         discovery.start { [weak self] event in
             Task { @MainActor [weak self] in self?.handle(event) }
         }
-        discoveryStartedAt = .now
+        discoveryStatus = .browsing
         #else
         do {
             try discovery.start { [weak self] event in
                 Task { @MainActor [weak self] in self?.handle(event) }
             }
-            discoveryStartedAt = .now
+            discoveryStatus = .browsing
         } catch {
-            status = .failed(L10n.s("Yerel ağ taranamıyor. Yerel Ağ iznini kontrol edin."))
+            discoveryStatus = .unavailable
         }
         #endif
         let monitor = NWPathMonitor()

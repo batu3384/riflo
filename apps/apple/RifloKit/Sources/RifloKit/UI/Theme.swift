@@ -12,6 +12,12 @@ public enum Riflo {
     public static let warning = Color(red: 1.0, green: 0.70, blue: 0.25)
     public static let danger = Color(red: 1.0, green: 0.36, blue: 0.36)
 
+    public static let workspaceRail = Color(red: 16/255, green: 23/255, blue: 32/255)
+    public static let workspacePanelTop = Color(red: 26/255, green: 42/255, blue: 56/255)
+    static let workspacePanelBottom = Color(red: 17/255, green: 26/255, blue: 36/255)
+    static let workspaceRaised = Color(red: 36/255, green: 56/255, blue: 75/255)
+    public static let workspaceBorder = Color(red: 113/255, green: 136/255, blue: 162/255).opacity(0.20)
+
     public static let brand = LinearGradient(colors: [accent, cyan], startPoint: .topLeading, endPoint: .bottomTrailing)
 
     public static let cardRadius: CGFloat = 22
@@ -29,11 +35,6 @@ public enum Riflo {
         return relative.localizedString(for: date, relativeTo: .now)
     }
 
-    /// Her cihaza sabit, kendine özgü bir renk tonu (kimlikten türetilir).
-    static func hue(for id: String) -> Double {
-        let sum = id.unicodeScalars.reduce(0) { ($0 &* 31 &+ Int($1.value)) & 0xFFFF }
-        return 0.50 + Double(sum % 1000) / 1000.0 * 0.32
-    }
 }
 
 extension Image {
@@ -136,48 +137,6 @@ struct StatusDot: View {
             return
         }
         withAnimation(.easeOut(duration: 1.8).repeatForever(autoreverses: false)) { pulse = true }
-    }
-}
-
-/// Cihaz görseli — ekran içeriği gösterilmez. Ürün fotoğrafı düzeni: koyu zemin,
-/// cihaza özgü renkte yumuşak spot ışık, cihazın altında zemin gölgesi.
-struct DevicePreview: View {
-    let device: Device
-
-    var body: some View {
-        let hue = Riflo.hue(for: device.id)
-        Color.clear
-            .aspectRatio(Riflo.previewAspect, contentMode: .fit)
-            .overlay {
-                GeometryReader { geometry in
-                    let side = min(geometry.size.width, geometry.size.height)
-                    ZStack {
-                        LinearGradient(colors: [Color(white: 0.13), Color(white: 0.05)], startPoint: .top, endPoint: .bottom)
-                        RadialGradient(
-                            colors: [Color(hue: hue, saturation: 0.55, brightness: device.isOnline ? 0.55 : 0.28).opacity(0.85), .clear],
-                            center: UnitPoint(x: 0.5, y: 0.42), startRadius: 4, endRadius: side * 0.75
-                        )
-                        Ellipse()
-                            .fill(.black.opacity(0.55))
-                            .frame(width: side * 0.62, height: side * 0.07)
-                            .blur(radius: side * 0.03)
-                            .offset(y: side * 0.27)
-                        Image(systemName: device.symbol)
-                            .resizable()
-                            .scaledToFit()
-                            .fontWeight(.ultraLight)
-                            .symbolRenderingMode(.hierarchical)
-                            .foregroundStyle(
-                                LinearGradient(colors: [.white, Color(white: 0.72)], startPoint: .top, endPoint: .bottom)
-                            )
-                            .frame(width: side * 0.58, height: side * 0.42)
-                            .shadow(color: .black.opacity(0.45), radius: side * 0.04, y: side * 0.03)
-                            .offset(y: -side * 0.02)
-                    }
-                    .frame(width: geometry.size.width, height: geometry.size.height)
-                }
-            }
-            .clipped()
     }
 }
 

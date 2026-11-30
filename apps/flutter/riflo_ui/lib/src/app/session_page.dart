@@ -46,6 +46,7 @@ class RemoteSessionPage extends StatefulWidget {
     this.audioBridge,
     this.clipboardEnabled = true,
     this.clipboardEnabledProvider,
+    this.onVideoReadyChanged,
   });
 
   final RifloDevice device;
@@ -67,6 +68,7 @@ class RemoteSessionPage extends StatefulWidget {
   /// Production shell directory'den canlı ayar okur; yoksa [clipboardEnabled]
   /// oturum açılışındaki sabit değer kullanılır.
   final bool Function()? clipboardEnabledProvider;
+  final ValueChanged<bool>? onVideoReadyChanged;
 
   @override
   State<RemoteSessionPage> createState() => _RemoteSessionPageState();
@@ -149,6 +151,9 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   /// Full chrome yalnız host ack/ilk frame sonrası açılır; stream nesnesinin
   /// yaratılması bağlantı kanıtı sayılmaz.
   bool _started = false;
+  bool _videoReady = false;
+  Timer? _videoStartupTimer;
+  DateTime? _lastStartupKeyframeRequest;
   bool _closing = false;
 
   /// Platform channel'a gonderilmis, henuz native cevap donmemis frame
@@ -178,8 +183,14 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     _reconnect = ReconnectController(
       attemptConnect: _attemptReconnect,
       onAttempt: (attempt) {
+        if (_videoReady) widget.onVideoReadyChanged?.call(false);
         _session.markReconnecting(attempt);
-        if (mounted) setState(() => _status = S.reconnecting);
+        if (mounted) {
+          setState(() {
+            _videoReady = false;
+            _status = S.reconnecting;
+          });
+        }
       },
       onConnected: () {
         _markSessionStarted();
@@ -191,7 +202,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
           setState(() {
             _failed = true;
             _untrusted = kind == ReconnectFailureKind.untrusted;
-            _status = _untrusted ? S.untrustedHost : S.connectionFailed;
+            _status = _connectionFailureText(kind);
           });
         }
       },
@@ -246,8 +257,12 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     _firstVideoStatsTimer = null;
     _firstVideoStatsPolls = 0;
     _session.markConnecting();
+    _videoStartupTimer?.cancel();
+    _videoStartupTimer = null;
+    _lastStartupKeyframeRequest = null;
     setState(() {
       _started = false;
+      _videoReady = false;
       _status = S.connectingTo(widget.device.displayName);
     });
     _controller.reset();
@@ -262,6 +277,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     await _teardownWireConnection();
     if (_closing || serial != _connectSerial) return;
     try {
+      await _bridge.shutdown();
       _textureId = await _bridge.initialize();
     } catch (_) {
       // Native renderer plugin'i olmayan test target'inda wire sayimi yine calisir.
@@ -303,7 +319,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   /// Host ack'i ya da ilk wire frame'i oturumun gerçekten kurulduğunun ilk
   /// kanıtıdır; stream nesnesinin yaratılması bağlantı kanıtı değildir.
   void _markSessionStarted() {
-    if (_closing) return;
+    if (_closing || _failed) return;
     // slice B katmanlari baglaninca baslar — event stream, pano pollu,
     // fps/bitrate/rtt sayaci. Rust baslatma hatasi input'u kirmasin diye
     // guard'li: session bridge rust'suz testlerde cagrilmaz.
@@ -311,6 +327,23 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
       _session.start();
     } catch (_) {}
     if (!mounted) return;
+    final serial = _connectSerial;
+    _videoStartupTimer ??= Timer(const Duration(seconds: 12), () {
+      if (!mounted ||
+          _closing ||
+          serial != _connectSerial ||
+          _failed ||
+          _videoReady) {
+        return;
+      }
+      _session.markFailed();
+      setState(() {
+        _started = false;
+        _failed = true;
+        _status = S.videoStartupFailed;
+      });
+      unawaited(_teardownWireConnection());
+    });
     setState(() {
       _started = true;
       _failed = false;
@@ -381,13 +414,17 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   Future<bool> _attemptReconnect() async {
     final serial = ++_connectSerial;
     await _teardownWireConnection();
-    if (_closing) return false;
+    if (_closing || serial != _connectSerial) return false;
     _controller.reset();
     _sampler.reset();
     _firstVideoStatsTimer?.cancel();
     _firstVideoStatsTimer = null;
     _firstVideoStatsPolls = 0;
     _videoRevealGeneration++;
+    _videoStartupTimer?.cancel();
+    _videoStartupTimer = null;
+    _lastStartupKeyframeRequest = null;
+    _videoReady = false;
     _wireCount = 0;
     _lastSeq = -1;
     _seqGaps = 0;
@@ -395,13 +432,14 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     _connectStartedAt = DateTime.now();
     _lastWireAt = DateTime.fromMillisecondsSinceEpoch(0);
     try {
+      await _bridge.shutdown();
+      _textureId = await _bridge.initialize();
+      if (_closing || serial != _connectSerial) return false;
       _frames = _listenToFrames(serial);
       // Deneme sahiplik açısından bounded olmalı: eski rust handshake'i hâlâ
       // uçarken zincir yeni deneme başlatırsa host'ta paralel accept/session
-      // fırtınası oluşur. Trusted-host ack'i normalde hızlıdır; 10sn relay
-      // gecikmesini kapsar, 35sn'lik pairing-approval timeout'u ise ilk connect
-      // watchdog'unun konusudur.
-      for (var poll = 0; poll < 20; poll++) {
+      // A reconnect can also require consent; allow the entire host ACK window.
+      for (var poll = 0; poll < 80; poll++) {
         await Future<void>.delayed(const Duration(milliseconds: 500));
         if (_closing || serial != _connectSerial) return false;
         if (await sessionIsActive()) return true;
@@ -439,13 +477,16 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   }
 
   Future<void> _pollStats() async {
-    if (!mounted || _closing) return;
+    if (!mounted || _closing || _failed) return;
+    final serial = _connectSerial;
     final reconnecting = _reconnect.active || _reconnect.inFlight;
     // İlk connect'te stream nesnesi bağlantı kanıtı değildir; host ack'i
     // session slot'una düşünce chrome ve session katmanları başlar.
     if (!_started) {
       try {
-        if (await sessionIsActive()) _markSessionStarted();
+        if (await sessionIsActive() && serial == _connectSerial) {
+          _markSessionStarted();
+        }
       } catch (_) {}
     }
 
@@ -457,6 +498,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     if (!_started && !reconnecting && !_failed) {
       try {
         final connectError = await sessionConnectError();
+        if (!mounted || _closing || serial != _connectSerial) return;
         if (connectError.isNotEmpty) {
           final kind = classifyReconnectError(connectError);
           if (kind == ReconnectFailureKind.network) {
@@ -467,7 +509,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
               setState(() {
                 _failed = true;
                 _untrusted = kind == ReconnectFailureKind.untrusted;
-                _status = _untrusted ? S.untrustedHost : S.connectionFailed;
+                _status = _connectionFailureText(kind);
               });
             }
             return;
@@ -481,6 +523,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
       // close sinyali yalnizca daha once wire kurulmus oturumda drop kaniti.
       dropped = dropped || (_wireCount > 0 && await sessionIsClosed());
     } catch (_) {}
+    if (!mounted || _closing || serial != _connectSerial) return;
     final now = DateTime.now();
     final geometrySettling =
         now.difference(_lastGeometryChange) < _geometrySettlingGrace;
@@ -499,13 +542,37 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     }
     // Terminal failure gerçekten terminaldir: stats timer yaşamaya devam etse
     // bile kapalı oturum her poll'de yeni reconnect zinciri doğuramaz.
-    if (dropped && !_failed && !reconnecting) {
+    if (dropped && !_failed && !reconnecting && (!_started || _videoReady)) {
       _reconnect.connectionDropped();
     }
     try {
-      final counters = await _bridge.readCounters();
+      DecodeCounters? counters;
+      try {
+        counters = await _bridge.readCounters();
+      } catch (_) {
+        // A missing renderer response still counts against the startup deadline.
+      }
+      if (!mounted || _closing || serial != _connectSerial) return;
+      if (counters != null) _sampler.sample(counters);
+      if (!_failed && !reconnecting && _started && !_videoReady) {
+        if (_wireCount > 0 &&
+            _textureId != null &&
+            counters != null &&
+            counters.decoded > 0 &&
+            counters.width > 0 &&
+            counters.height > 0) {
+          _videoReady = true;
+          _videoStartupTimer?.cancel();
+          _videoStartupTimer = null;
+          widget.onVideoReadyChanged?.call(true);
+        } else if (_lastStartupKeyframeRequest == null ||
+            now.difference(_lastStartupKeyframeRequest!) >=
+                const Duration(seconds: 2)) {
+          _lastStartupKeyframeRequest = now;
+          unawaited(requestKeyframe().catchError((_) {}));
+        }
+      }
       if (counters == null) return;
-      _sampler.sample(counters);
 
       // Stall tespiti: wire akiyorken decode uretimi durdu — decoder akisi
       // yutuyor olabilir. Reconnect/terminal failure ve geometry settling
@@ -585,6 +652,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     _connectSerial++;
     _statsTimer?.cancel();
     _firstVideoStatsTimer?.cancel();
+    _videoStartupTimer?.cancel();
     if (_windowFullscreen.isFullscreen) {
       unawaited(_windowFullscreen.exitFullscreen());
     }
@@ -750,7 +818,17 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   /// ayni kart yuzeyini kullanir; boylece ilk baglanti ve hata sunumu bir
   /// birinden gorsel olarak kopmaz.
   Widget _buildStatusCard(DecodeCounters? counters) {
-    final detail = widget.device.isOnline
+    final detail = _started
+        ? sessionText(
+            'Ekran akışı başlatılıyor.',
+            'Starting the screen stream.',
+          )
+        : widget.device.isPaired
+        ? sessionText(
+            'Onay istenirse karşı cihazda İzin Ver’i seçin.',
+            'If prompted, select Allow on the other device.',
+          )
+        : widget.device.isOnline
         ? sessionText('Yerel ağ', 'Local network')
         : sessionText(
             'İnternet üzerinden — biraz sürebilir',
@@ -859,6 +937,8 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   Widget build(BuildContext context) {
     final counters = _sampler.latest;
     final hasVideo =
+        _videoReady &&
+        !_failed &&
         _textureId != null &&
         counters != null &&
         counters.width > 0 &&
@@ -875,7 +955,8 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
         onFocusChange: (focused) {
           if (!focused) _session.releaseAllInputs();
         },
-        onKeyEvent: (node, event) => _handleKeyEvent(event),
+        onKeyEvent: (node, event) =>
+            hasVideo ? _handleKeyEvent(event) : KeyEventResult.ignored,
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -900,7 +981,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
             ),
             // slice B chrome: cihaz adi + canli istatistik + kalite secici +
             // monitor picker + sohbet + baglantiyi kes.
-            if (_started)
+            if (hasVideo)
               Positioned.fill(
                 child: SessionChromeAutoHide(
                   enabled: _started,
@@ -944,8 +1025,12 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         StatusDot(
-                          color: sessionPhaseDotColor(_session.phase),
-                          pulsing: _session.phase == SessionPhase.connecting,
+                          color: sessionPhaseDotColor(
+                            _failed
+                                ? SessionPhase.failed
+                                : SessionPhase.connecting,
+                          ),
+                          pulsing: !_failed,
                         ),
                         const SizedBox(width: 8),
                         Text(
@@ -1035,6 +1120,12 @@ bool _looksUntrusted(Object error) {
       text.contains('auth') ||
       text.contains('trust');
 }
+
+String _connectionFailureText(ReconnectFailureKind kind) => switch (kind) {
+  ReconnectFailureKind.untrusted => S.untrustedHost,
+  ReconnectFailureKind.approvalNotGranted => S.approvalNotGranted,
+  _ => S.connectionFailed,
+};
 
 /// Oturum chrome'unun native auto-hide davranisi: 4sn hareketsizlikte gizlenir,
 /// pointer ust 64px bolgeye girince geri gelir; connecting fazinda ve popover

@@ -3,10 +3,13 @@ import 'dart:async';
 
 /// Baglanti kopmasi sinifi. auth/superseded retry edilmez; digerleri
 /// gecici network varsayilir.
-enum ReconnectFailureKind { network, untrusted, superseded }
+enum ReconnectFailureKind { network, untrusted, approvalNotGranted, superseded }
 
 ReconnectFailureKind classifyReconnectError(String errorText) {
   final text = errorText.toLowerCase();
+  if (text.contains('host approval not granted')) {
+    return ReconnectFailureKind.approvalNotGranted;
+  }
   if (text.contains('untrusted') ||
       text.contains('auth_failure') ||
       text.contains('not trusted')) {

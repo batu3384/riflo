@@ -7,11 +7,10 @@ struct MainWindow: View {
     // dil değişiminde sidebar ve alt ağacın tazelenmesi için body'de okunur
     @AppStorage(L10n.defaultsKey) private var appLanguage = "system"
     @State private var section: Section = .devices
-    /// Görünen sayfa. Seçim kapsülü kayar; içerik tek sayfa olarak değişir.
-    @State private var page: Section = .devices
     @Environment(\.openWindow) private var openWindow
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var sidebarSelection
+    @State private var hoveredSection: Section?
 
     enum Section: Hashable {
         case devices, thisMac, settings
@@ -84,10 +83,11 @@ struct MainWindow: View {
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background {
-            ZStack {
-                Color(red: 0.07, green: 0.09, blue: 0.12)
-                LinearGradient(colors: [Riflo.accent.opacity(0.16), .clear], startPoint: .top, endPoint: .center)
-            }
+            LinearGradient(
+                stops: [.init(color: Riflo.workspacePanelTop, location: 0),
+                        .init(color: Riflo.workspaceRail, location: 0.32)],
+                startPoint: .top, endPoint: .bottom
+            )
             .ignoresSafeArea()
         }
         .animation(reduceMotion ? nil : .spring(duration: 0.34, bounce: 0.16), value: section)
@@ -97,10 +97,9 @@ struct MainWindow: View {
         let selected = section == item
         return Button { reveal(item) } label: {
             HStack(spacing: 10) {
-                Image(systemName: selected ? "\(item.symbol).fill" : item.symbol)
+                Image(systemName: item.symbol)
                     .font(.system(size: 15, weight: .semibold))
                     .frame(width: 22)
-                    .symbolEffect(.bounce, value: selected)
                     .foregroundStyle(selected ? AnyShapeStyle(Riflo.brand) : AnyShapeStyle(.secondary))
                 Text(item.title)
                     .font(.callout.weight(selected ? .semibold : .medium))
@@ -120,6 +119,10 @@ struct MainWindow: View {
         }
         .buttonStyle(.plain)
         .keyboardShortcut(item.shortcut, modifiers: .command)
+        .onHover { hovering in
+            if hovering { hoveredSection = item }
+            else if hoveredSection == item { hoveredSection = nil }
+        }
         .background {
             if selected {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -132,6 +135,8 @@ struct MainWindow: View {
                             )
                     }
                     .matchedGeometryEffect(id: "sidebar-selection", in: sidebarSelection)
+            } else if hoveredSection == item {
+                RoundedRectangle(cornerRadius: 12).fill(.white.opacity(0.07))
             }
         }
         .accessibilityLabel(item.title)
@@ -141,11 +146,10 @@ struct MainWindow: View {
     /// Seçim kapsülü kayar. İçerik tek karede değişir; iki sayfa aynı anda çizilmez.
     private func reveal(_ next: Section) {
         section = next
-        page = next
     }
 
     @ViewBuilder private var pageContent: some View {
-        switch page {
+        switch section {
         case .devices:
             LibraryView(
                 directory: model.directory,

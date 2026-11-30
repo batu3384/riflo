@@ -197,12 +197,19 @@ public final class RemoteSession: Identifiable {
     final class VideoPause: @unchecked Sendable {
         private let lock = NSLock()
         private var value = false
+        private var active = true
+        var isActive: Bool {
+            lock.lock(); defer { lock.unlock() }; return active
+        }
         var isPaused: Bool {
             lock.lock(); defer { lock.unlock() }
             return value
         }
         func set(_ newValue: Bool) {
             lock.lock(); value = newValue; lock.unlock()
+        }
+        func invalidate() {
+            lock.lock(); active = false; lock.unlock()
         }
     }
     private let audio = AudioPlaybackEngine()
@@ -234,7 +241,9 @@ public final class RemoteSession: Identifiable {
 
     /// Bağlantı denemesinin üst sınırı. Ulaşılamayan cihazda çekirdek uzun süre
     /// bekleyebiliyor; kullanıcı sonsuz dönen gösterge yerine net bir hata görmeli.
-    static let connectTimeout: Duration = .seconds(20)
+    // The host can legitimately wait 30 seconds for consent before sending Hello.
+    static let connectTimeout: Duration = .seconds(45)
+    static let firstVideoTimeout: Duration = .seconds(12)
     private var attemptId = 0
 
     func start() {
@@ -260,6 +269,7 @@ public final class RemoteSession: Identifiable {
         let box = box
         let sink = sink
         let pause = VideoPause()
+        pause.set(videoPaused)
         self.videoPause = pause
         let cursors = CursorCoalescer { [weak self] point in
             Task { @MainActor in
@@ -278,7 +288,7 @@ public final class RemoteSession: Identifiable {
                 let session = try client.connect(
                     to: target,
                     onFrame: { pts, codec, keyframe, buffer in
-                        guard let base = buffer.baseAddress, buffer.count > 0 else { return }
+                        guard pause.isActive, let base = buffer.baseAddress, buffer.count > 0 else { return }
                         let data = Data(bytes: base, count: buffer.count)
                         if keyframe, let videoCodec = VideoCodec(wireValue: codec),
                            let sets = HevcWireFormat.extractParameterSets(data: data, codec: videoCodec) {
@@ -317,28 +327,24 @@ public final class RemoteSession: Identifiable {
                         sink.audioFrames.increment()
                     }
                 )
-                box.set(session)
-                await self?.didConnect(session)
+                guard let self else { session.close(); return }
+                await self.didConnect(session, attempt: attempt)
             } catch {
                 // asimetrik trust self-heal: host bizi tanımıyorsa stale trust kaydını
                 // düşür — sonraki deneme doğrudan connect yerine eşleştirme akışı açar.
                 // reconnect döngüsüne girmek boşuna: karşı taraf bizi tanımadıkça her
                 // deneme aynı redle biter.
-                if case .untrustedByHost = (error as? RifloError) ?? .closed {
-                    await self?.failUntrusted()
-                    return
-                }
-                let message = (error as? RifloError)?.localizedMessage ?? L10n.s("Bağlantı kurulamadı.")
-                await self?.didFail(message)
+                await self?.didFailConnect(error as? RifloError, attempt: attempt)
             }
         }
     }
 
-    private func didConnect(_ session: RifloSession) {
-        guard isAlive, state != .connected else {
+    private func didConnect(_ session: RifloSession, attempt: Int) {
+        guard attemptId == attempt, isAlive, state != .connected else {
             session.close()
             return
         }
+        box.set(session)
         reconnectAttempt = 0
         state = .connected
         audio.start()
@@ -416,6 +422,19 @@ public final class RemoteSession: Identifiable {
         teardown()
     }
 
+    private func didFailConnect(_ error: RifloError?, attempt: Int) {
+        guard attemptId == attempt, isAlive else { return }
+        switch error {
+        case .untrustedByHost:
+            failUntrusted()
+        case .approvalNotGranted:
+            state = .failed(RifloError.approvalNotGranted.localizedMessage, untrusted: false)
+            teardown()
+        default:
+            didFail(error?.localizedMessage ?? L10n.s("Bağlantı kurulamadı."))
+        }
+    }
+
     /// Host bu cihazı tanımıyor (asimetrik trust ya da pairing-armed red): stale trust
     /// kaydı düşürülür, dizin cihazı eşleşmemişe çeker — kullanıcı dokununca pairing
     /// sheet açılır. Yeniden bağlanmayı denemek boşuna olduğu için reconnect atlanır.
@@ -439,10 +458,11 @@ public final class RemoteSession: Identifiable {
         }
         reconnectAttempt += 1
         state = .reconnecting(reconnectAttempt)
+        let generation = attemptId
         let delay = Double(1 << (reconnectAttempt - 1))
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
-            guard let self, case .reconnecting = self.state else { return }
+            guard let self, self.attemptId == generation, case .reconnecting = self.state else { return }
             self.restartConnection()
         }
     }
@@ -471,6 +491,10 @@ public final class RemoteSession: Identifiable {
     }
 
     private func teardown() {
+        attemptId += 1
+        videoPause?.invalidate()
+        videoPause = nil
+        hasVideo = false
         loops.forEach { $0.cancel() }
         loops.removeAll()
         #if os(macOS)
@@ -496,14 +520,17 @@ public final class RemoteSession: Identifiable {
         pendingPullRows.removeAll()
         expectedDownloads.removeAll()
         incomingOffers.removeAll()
-        let box = box
-        Task.detached { box.close() }
+        if let session = box.take() {
+            Task.detached { session.close() }
+        }
+        _ = sink.frames.take()
     }
 
     private static let probeQueue = DispatchQueue(label: "riflo.telemetry", qos: .utility, attributes: .concurrent)
 
     private func telemetryLoop() async {
-        var lastFrames = sink.frames.take()
+        let clock = ContinuousClock()
+        var videoDeadline = clock.now + Self.firstVideoTimeout
         // QUIC, kopmayı ancak boşta kalma zaman aşımıyla (~30 sn) fark eder; bu sürede
         // görüntü donuk kalırdı. Ardışık yanıtsız ping'ler kopma sayılır.
         var everAnswered = false
@@ -538,7 +565,6 @@ public final class RemoteSession: Identifiable {
                 return
             }
             let frames = sink.frames.take()
-            lastFrames = frames
             var next = stats
             next.fps = frames * 2
             next.codec = sink.codec
@@ -546,11 +572,20 @@ public final class RemoteSession: Identifiable {
             if let rtt = probe.rtt { next.rttMs = Double(rtt) / 1000 }
             if let latency = probe.latency { next.latencyMs = max(0, Double(latency) / 1_000_000) }
             if next != stats { stats = next }
-            if frames > 0, !hasVideo { hasVideo = true }
+            if frames > 0, renderer != nil, !hasVideo { hasVideo = true }
+            if videoPaused {
+                videoDeadline = clock.now + Self.firstVideoTimeout
+            } else if !hasVideo, clock.now >= videoDeadline {
+                state = .failed(
+                    L10n.s("Görüntü alınamadı. Karşı cihazda ekran paylaşımını ve ekran kaydı izinlerini kontrol edin."),
+                    untrusted: false
+                )
+                teardown()
+                return
+            }
             let audioActive = sink.audioFrames.take() > 0
             if audioActive != receivingAudio { receivingAudio = audioActive }
         }
-        _ = lastFrames
     }
 
     // MARK: Girdi
@@ -1067,9 +1102,9 @@ final class SessionBox: @unchecked Sendable {
         lock.lock(); stored = session; lock.unlock()
     }
 
-    func close() {
+    func take() -> RifloSession? {
         lock.lock(); let session = stored; stored = nil; lock.unlock()
-        session?.close()
+        return session
     }
 }
 

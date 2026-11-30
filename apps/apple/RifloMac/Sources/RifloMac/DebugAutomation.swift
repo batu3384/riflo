@@ -14,9 +14,7 @@ enum DebugAutomation {
         if arguments.contains("-uitest-demo") { directory.loadDemoDevices() }
         // -uitest-hostmode: host + onay politikası + eşleştirme; kod /tmp/riflo-app-pin'e yazılır
         if arguments.contains("-uitest-hostmode") {
-            Preferences.shared.requireApproval = !arguments.contains("-uitest-noapproval")
             host.setEnabled(true)
-            host.applyApprovalPolicy()
             host.beginPairing()
             if let code = host.pairingCode {
                 try? code.write(toFile: "/tmp/riflo-app-pin", atomically: true, encoding: .utf8)
@@ -27,7 +25,7 @@ enum DebugAutomation {
             Task {
                 while true {
                     try? await Task.sleep(for: .milliseconds(500))
-                    if host.pendingApproval != nil { host.resolveApproval(true) }
+                    if let approval = host.pendingApproval { host.resolveApproval(true, requestId: approval.id) }
                 }
             }
         }

@@ -140,9 +140,17 @@ class RifloL10n extends ChangeNotifier {
     // -- library
     'yourDevices': 'Your devices',
     'scanningNetwork': 'Scanning the network',
+    'nearbyDevices': 'Nearby devices',
+    'discoveryStarting': 'Starting local discovery…',
+    'discoveryUnavailable': 'Local discovery is unavailable',
+    'discoveryUnavailableHint': 'Check your network connection. You can still try connecting by ID.',
+    'discoveryHint': 'Open Riflo on the computer you want to control. Turn on remote access and make sure both devices are on the same network.',
     'devicesFoundNearby': '{count} devices found nearby',
+    'deviceFoundNearby': '1 device found nearby',
     'deviceSummary': '{total} devices · {online} online',
+    'deviceSummarySingle': '1 device · {online} online',
     'connectOtherNetwork': 'Connect to a device on another network',
+    'connectById': 'Connect by ID',
     'connectOtherNetworkDetail': 'Away from home or on cellular — via QR or identity, end-to-end encrypted',
     'foundNearby': 'Found nearby',
     'tapToPair': 'Tap to pair',
@@ -228,6 +236,15 @@ class RifloL10n extends ChangeNotifier {
     'startAtBootDetail':
         'Remote access turns itself on even after the computer restarts.',
     'askApproval': 'Ask for approval on every connection',
+    'approvalRequired': 'Approval required every time',
+    'unattendedAllowed': 'Can connect without approval',
+    'allowUnattended': 'Allow connections without approval',
+    'confirmUnattended': 'Allow connections without approval?',
+    'unattendedWarning':
+        '{name} will be able to view and control this computer without asking each time.',
+    'approvalNotGranted': 'The other device did not approve the connection.',
+    'videoStartupFailed':
+        'No image was received. Check screen sharing and capture permissions on the other device.',
     'askApprovalDetail':
         'Even paired devices wait for approval here before connecting.',
     'blankDuringSessions': 'Blank the screen during sessions',
@@ -342,9 +359,17 @@ class RifloL10n extends ChangeNotifier {
     // -- library
     'yourDevices': 'Cihazlarınız',
     'scanningNetwork': 'Ağ taranıyor',
+    'nearbyDevices': 'Yakındaki cihazlar',
+    'discoveryStarting': 'Yerel ağ taraması başlatılıyor…',
+    'discoveryUnavailable': 'Yerel ağ taraması kullanılamıyor',
+    'discoveryUnavailableHint': 'Ağ bağlantınızı kontrol edin. Kimlikle bağlanmayı da deneyebilirsiniz.',
+    'discoveryHint': 'Kontrol etmek istediğiniz bilgisayarda Riflo’yu açın. Uzaktan erişimi etkinleştirin ve iki cihazın aynı ağda olduğundan emin olun.',
     'devicesFoundNearby': 'Yakında {count} cihaz bulundu',
+    'deviceFoundNearby': 'Yakında 1 cihaz bulundu',
     'deviceSummary': '{total} cihaz · {online} çevrimiçi',
+    'deviceSummarySingle': '1 cihaz · {online} çevrimiçi',
     'connectOtherNetwork': 'Başka ağdaki cihaza bağlan',
+    'connectById': 'Kimlikle bağlan',
     'connectOtherNetworkDetail': 'Evden uzaktayken veya hücresel veride — QR ya da kimlikle, uçtan uca şifreli',
     'foundNearby': 'Yakında bulundu',
     'tapToPair': 'Eşleşmek için dokunun',
@@ -430,6 +455,15 @@ class RifloL10n extends ChangeNotifier {
     'startAtBootDetail':
         'Bilgisayar yeniden başlasa da uzaktan erişim kendiliğinden açılır.',
     'askApproval': 'Her bağlantıda onay iste',
+    'approvalRequired': 'Her bağlantıda onay gerekir',
+    'unattendedAllowed': 'Onaysız bağlanabilir',
+    'allowUnattended': 'Onaysız bağlantıya izin ver',
+    'confirmUnattended': 'Onaysız bağlantıya izin verilsin mi?',
+    'unattendedWarning':
+        '{name} bu bilgisayarı bağlantı başına onay almadan görebilir ve kontrol edebilir.',
+    'approvalNotGranted': 'Karşı cihaz bağlantıyı onaylamadı.',
+    'videoStartupFailed':
+        'Görüntü alınamadı. Karşı cihazda ekran paylaşımını ve ekran kaydı izinlerini kontrol edin.',
     'askApprovalDetail':
         'Eşleşmiş cihazlar bile bağlanmadan önce burada onay bekler.',
     'blankDuringSessions': 'Bağlantı sırasında ekranı karart',

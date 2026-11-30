@@ -42,7 +42,9 @@ private struct PromptView: View {
             if let approval = host.pendingApproval {
                 header("person.badge.shield.checkmark", title: L10n.s("Bağlantı isteği"),
                        detail: L10n.f("%@ bu Mac'i görmek ve kontrol etmek istiyor.", approval.deviceName))
-                buttons(deny: L10n.s("Reddet"), allow: L10n.s("İzin Ver")) { host.resolveApproval($0) }
+                buttons(deny: L10n.s("Reddet"), allow: L10n.s("İzin Ver")) {
+                    host.resolveApproval($0, requestId: approval.id)
+                }
             } else if let file = host.pendingFile {
                 header("arrow.down.doc", title: L10n.s("Gelen dosya"),
                        detail: L10n.f("\"%@\" (%@) İndirilenler klasörüne kaydedilsin mi?", file.name, ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file)))
@@ -76,7 +78,6 @@ private struct PromptView: View {
                 .accessibilityIdentifier("riflo-approval-deny")
             Button(allow) { action(true) }
                 .buttonStyle(.glassProminent)
-                .keyboardShortcut(.defaultAction)
                 .accessibilityIdentifier("riflo-approval-allow")
         }
     }

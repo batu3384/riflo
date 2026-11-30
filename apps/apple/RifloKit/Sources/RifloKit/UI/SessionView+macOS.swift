@@ -34,6 +34,7 @@ public struct SessionWindowView: View {
                 pointerMoved(location)
             }
             .opacity(session.hasVideo ? 1 : 0)
+            .allowsHitTesting(session.state == .connected && session.hasVideo)
             .animation(.smooth(duration: 0.28), value: session.hasVideo)
             .accessibilityIdentifier("riflo-session-surface")
             .onDrop(of: [.fileURL], isTargeted: $dropTargeted, perform: drop)
@@ -57,7 +58,7 @@ public struct SessionWindowView: View {
             SessionStatusOverlay(session: session, onClose: onClose)
 
             Group {
-                if session.state == .connected && (chromeVisible || typing) {
+                if session.state == .connected && session.hasVideo && (chromeVisible || typing) {
                     toolbar
                         .padding(.top, 10)
                         .transition(.move(edge: .top).combined(with: .opacity))

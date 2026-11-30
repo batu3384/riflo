@@ -35,6 +35,11 @@ abstract final class RifloColors {
 
   /// macOS sidebar tabani — MainWindow.swift `Color(red: 0.07, green: 0.09, blue: 0.12)`.
   static const Color sidebarBase = Color(0xFF12171F);
+  static const Color workspaceRail = Color(0xFF101720);
+  static const Color workspacePanelTop = Color(0xFF1A2A38);
+  static const Color workspacePanelBottom = Color(0xFF111A24);
+  static const Color workspaceRaised = Color(0xFF24384B);
+  static const Color workspaceBorder = Color(0x337188A2);
 
   /// Oturum/video zemini — SessionView+macOS.swift `Color.black`.
   static const Color sessionBlack = Color(0xFF000000);

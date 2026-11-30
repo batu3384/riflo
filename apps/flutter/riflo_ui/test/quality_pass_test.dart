@@ -1,6 +1,4 @@
-// Flutter shell quality pass testleri — bos-durum kapisi (radar min-duration),
-// cam unutma onay dialogu, hover coverage, custom toggle, tarama
-// mikro-gostergesi, caption strip gorunurluk kontrolu.
+// Shell interaction coverage: confirmations, hover, toggles, discovery and caption controls.
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,84 +12,10 @@ import 'package:riflo_ui/src/data/device_directory.dart';
 import 'package:riflo_ui/src/data/device_model.dart';
 import 'package:riflo_ui/src/theme/riflo_theme.dart';
 
-import 'app_shell_test.dart' show FakeBackend, id64, pumpShell;
-
-Widget _gateHarness(bool empty) {
-  return MaterialApp(
-    home: Scaffold(
-      body: EmptyStateGate(
-        empty: empty,
-        emptyChild: const Text('EMPTY-CHILD'),
-        child: const Text('CONTENT-CHILD'),
-      ),
-    ),
-  );
-}
+import 'app_shell_test.dart' show FakeBackend, found, id64, pumpShell;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-
-  group('EmptyStateGate — radar minimum gorunum suresi', () {
-    testWidgets('icerik min sureden once gelirse crossfade icin bekler', (
-      tester,
-    ) async {
-      await tester.pumpWidget(_gateHarness(true));
-      await tester.pump();
-      expect(find.text('EMPTY-CHILD'), findsOneWidget);
-
-      // Icerik hemen gelir — bos durum 100ms'de flash'lanmamali.
-      await tester.pumpWidget(_gateHarness(false));
-      await tester.pump();
-      expect(find.text('EMPTY-CHILD'), findsOneWidget);
-      expect(find.text('CONTENT-CHILD'), findsNothing);
-
-      // 900ms gecti — hala minVisible (1800ms) altinda.
-      await tester.pump(const Duration(milliseconds: 900));
-      expect(find.text('EMPTY-CHILD'), findsOneWidget);
-      expect(find.text('CONTENT-CHILD'), findsNothing);
-
-      // 1800ms+ gecti — sayac gecisi tetikler, crossfade sonrasi icerik.
-      await tester.pump(const Duration(milliseconds: 1000));
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('CONTENT-CHILD'), findsOneWidget);
-      expect(find.text('EMPTY-CHILD'), findsNothing);
-    });
-
-    testWidgets('icerik min sure dolduktan sonra gelirse hemen crossfade', (
-      tester,
-    ) async {
-      await tester.pumpWidget(_gateHarness(true));
-      await tester.pump();
-      // Bos durum minVisible'i asana kadar icerik gelmez.
-      await tester.pump(const Duration(milliseconds: 2000));
-      expect(find.text('EMPTY-CHILD'), findsOneWidget);
-
-      await tester.pumpWidget(_gateHarness(false));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('CONTENT-CHILD'), findsOneWidget);
-      expect(find.text('EMPTY-CHILD'), findsNothing);
-    });
-
-    testWidgets('hic bos acilmayan sayfada kapi devreye girmez — bekleme yok', (
-      tester,
-    ) async {
-      await tester.pumpWidget(_gateHarness(false));
-      await tester.pump();
-      expect(find.text('CONTENT-CHILD'), findsOneWidget);
-      expect(find.text('EMPTY-CHILD'), findsNothing);
-    });
-
-    testWidgets('icerik -> bos gecisi gecikmesiz yapilir', (tester) async {
-      await tester.pumpWidget(_gateHarness(false));
-      await tester.pump();
-      await tester.pumpWidget(_gateHarness(true));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.text('EMPTY-CHILD'), findsOneWidget);
-      expect(find.text('CONTENT-CHILD'), findsNothing);
-    });
-  });
 
   group('unutma onay dialogu — yikici aksiyon korumasi', () {
     testWidgets('settings forget oncesi cam onay dialogu; cancel no-op', (
@@ -235,13 +159,8 @@ void main() {
   });
 
   group('hover coverage', () {
-    Future<TestGesture> hoverOver(
-      WidgetTester tester,
-      Finder target,
-    ) async {
-      final gesture = await tester.createGesture(
-        kind: PointerDeviceKind.mouse,
-      );
+    Future<TestGesture> hoverOver(WidgetTester tester, Finder target) async {
+      final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
       await gesture.addPointer(location: Offset.zero);
       addTearDown(gesture.removePointer);
       await gesture.moveTo(tester.getCenter(target));
@@ -295,7 +214,9 @@ void main() {
         MaterialApp(
           theme: buildRifloTheme(),
           home: Scaffold(
-            body: Center(child: NearbyPill(device: device, onPressed: () {})),
+            body: Center(
+              child: NearbyPill(device: device, onPressed: () {}),
+            ),
           ),
         ),
       );
@@ -321,7 +242,9 @@ void main() {
         MaterialApp(
           theme: buildRifloTheme(),
           home: Scaffold(
-            body: Center(child: FilterBar(selected: 'all', onChanged: (_) {})),
+            body: Center(
+              child: FilterBar(selected: 'all', onChanged: (_) {}),
+            ),
           ),
         ),
       );
@@ -367,10 +290,7 @@ void main() {
           matching: find.byType(AnimatedContainer),
         ),
       );
-      expect(
-        (track.decoration! as ShapeDecoration).color,
-        RifloColors.accent,
-      );
+      expect((track.decoration! as ShapeDecoration).color, RifloColors.accent);
       await tester.tap(find.byType(RifloToggle));
       expect(value, isFalse);
     });
@@ -403,32 +323,38 @@ void main() {
     });
   });
 
-  group('tarama mikro-gostergesi', () {
-    testWidgets('ilk-tarama penceresinde gorunur, sonra fade ile kaybolur', (
-      tester,
-    ) async {
-      tester.view.physicalSize = const Size(1200, 800);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      final (directory, _) = await pumpShell(tester);
-      double opacity() {
-        final widget = tester.widget<AnimatedOpacity>(
-          find.ancestor(
-            of: find.byType(ScanningPulse),
-            matching: find.byType(AnimatedOpacity),
-          ),
+  group('local discovery', () {
+    testWidgets(
+      'keeps discovery visible across time, results, and stream loss',
+      (tester) async {
+        tester.view.physicalSize = const Size(1200, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final (directory, backend) = await pumpShell(tester);
+        addTearDown(directory.dispose);
+        expect(find.byType(ScanningPulse), findsNothing);
+        expect(find.text('Starting local discovery…'), findsOneWidget);
+        backend.discovery.add(
+          const DiscoveryEvent(isFound: false, peerId: '', browserReady: true),
         );
-        return widget.opacity;
-      }
-      expect(find.byType(ScanningPulse), findsOneWidget);
-      expect(opacity(), 1);
+        await tester.pump();
+        expect(find.byType(ScanningPulse), findsOneWidget);
+        expect(find.text('Scanning the network'), findsOneWidget);
 
-      // scanWindow (4sn) bitiminde setState — fade tamamlaninca opacity 0.
-      await tester.pump(const Duration(milliseconds: 4100));
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(opacity(), 0);
-      directory.dispose();
-    });
+        backend.discovery.add(found(id64('d'), 'Office Mac'));
+        await tester.pump();
+        expect(find.text('Office Mac'), findsOneWidget);
+        await tester.pump(const Duration(seconds: 12));
+        expect(find.byType(ScanningPulse), findsOneWidget);
+
+        await backend.discovery.close();
+        await tester.pump();
+        expect(find.byType(ScanningPulse), findsNothing);
+        expect(find.text('Local discovery is unavailable'), findsOneWidget);
+        expect(find.text('Office Mac'), findsNothing);
+        expect(find.text('Connect by ID'), findsOneWidget);
+      },
+    );
   });
 
   group('caption strip gorunurluk kontrolu', () {

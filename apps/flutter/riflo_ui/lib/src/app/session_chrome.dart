@@ -72,67 +72,59 @@ class SessionChrome extends StatelessWidget {
             constraints: BoxConstraints(
               maxWidth: MediaQuery.sizeOf(context).width - 32,
             ),
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: GlassSurface(
-                shape: RifloRadius.capsule,
-                shadows: RifloGlass.cardShadow,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 8,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    StatusDot(
-                      color: sessionPhaseDotColor(controller.phase),
-                      pulsing: controller.phase == SessionPhase.connecting,
-                    ),
-                    const SizedBox(width: 8),
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 170),
-                      child: Text(
-                        deviceName,
-                        style: RifloTypography.calloutSemibold.copyWith(
-                          color: RifloColors.textBright,
-                        ),
-                        overflow: TextOverflow.ellipsis,
+            child: GlassSurface(
+              radius: RifloRadius.card,
+              shadows: RifloGlass.cardShadow,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              child: Wrap(
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      StatusDot(
+                        color: sessionPhaseDotColor(controller.phase),
+                        pulsing: controller.phase == SessionPhase.connecting,
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    StatsLabel(controller: controller),
-                    const SizedBox(width: 10),
-                    QualitySelector(controller: controller),
-                    const SizedBox(width: 10),
-                    ViewportModeSelector(viewport: controller.viewport),
-                    if (fullscreen?.isSupported ?? false) ...[
                       const SizedBox(width: 8),
-                      WindowFullscreenButton(controller: fullscreen!),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 170),
+                        child: Text(
+                          deviceName,
+                          style: RifloTypography.calloutSemibold.copyWith(
+                            color: RifloColors.textBright,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
                     ],
-                    if (controller.monitors.hasMultiple) ...[
-                      const SizedBox(width: 10),
-                      MonitorPicker(selection: controller.monitors),
-                      const SizedBox(width: 8),
-                    ],
-                    _MicButton(controller: controller.microphone),
-                    const SizedBox(width: 8),
-                    _AudioMuteButton(audio: audio),
-                    const SizedBox(width: 8),
-                    _ChromeIconButton(
-                      tooltip: S.sendFiles,
-                      icon: Icons.upload_file,
-                      onPressed: onSendFiles,
-                    ),
-                    const SizedBox(width: 8),
-                    _ChromeIconButton(
-                      tooltip: S.browseRemoteFiles,
-                      icon: Icons.folder_open,
-                      onPressed: onBrowseFiles,
-                    ),
-                    const SizedBox(width: 8),
-                    ChatButton(controller: controller),
-                    const SizedBox(width: 8),
-                    Pressable(
+                  ),
+                  StatsLabel(controller: controller),
+                  QualitySelector(controller: controller),
+                  ViewportModeSelector(viewport: controller.viewport),
+                  if (fullscreen?.isSupported ?? false)
+                    WindowFullscreenButton(controller: fullscreen!),
+                  if (controller.monitors.hasMultiple)
+                    MonitorPicker(selection: controller.monitors),
+                  _MicButton(controller: controller.microphone),
+                  _AudioMuteButton(audio: audio),
+                  _ChromeIconButton(
+                    tooltip: S.sendFiles,
+                    icon: Icons.upload_file,
+                    onPressed: onSendFiles,
+                  ),
+                  _ChromeIconButton(
+                    tooltip: S.browseRemoteFiles,
+                    icon: Icons.folder_open,
+                    onPressed: onBrowseFiles,
+                  ),
+                  ChatButton(controller: controller),
+                  Tooltip(
+                    message: S.disconnect,
+                    child: Pressable(
                       onPressed: onDisconnect,
                       child: const GlassCircle(
                         size: 32,
@@ -145,8 +137,8 @@ class SessionChrome extends StatelessWidget {
                         ),
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
             ),
           ),

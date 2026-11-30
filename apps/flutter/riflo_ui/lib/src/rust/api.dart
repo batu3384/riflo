@@ -7,9 +7,10 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `active_host_session_count`, `app_data_dir`, `audio_pcm_bus`, `blank`, `bridge_send_file`, `chat`, `client_mic_slot`, `clipboard_png`, `clipboard_text`, `close_pending_approvals`, `connect_device_inner`, `connect_error_slot`, `cursor_bitmap`, `cursor_position`, `cursor_shape`, `dbglog_path`, `dbglog`, `device_event_keepalive`, `dispatcher_slot`, `emit_audio_pcm`, `emit_host_chat`, `emit_host_event`, `emit_session_event`, `encode_bridge_file_message`, `ensure_host_accept_loop`, `ensure_spike_state`, `ensure_windows_stdio_redirected`, `file_offer`, `file_recv_progress`, `file_send_done`, `file_send_progress`, `first_ipv4`, `host_accept_loop`, `identity_path`, `input_tx_slot`, `keepalive`, `legacy_device_keepalive`, `local_peer_hex_or_empty`, `monitors`, `pair_peer`, `parse_mac_hex`, `peer_debug_hex`, `pending_file_offers`, `persist_host_bool`, `pin_status_text`, `read_bridge_file_message`, `read_wol_cache`, `remember_wol_candidate`, `require_session`, `require_state`, `reveal_main_window_for_approval`, `sanitized_device_name`, `session_event_bus`, `session_slot`, `setup_file_receiver`, `spawn_bridge_file_send`, `spawn_frame_stream_guard`, `spawn_inbound_host_session`, `spawn_input_drain`, `spike_runtime`, `spike_state`, `sync_host_presence`, `to_wire`, `trust_path`, `wait_for_host_approval`, `wol_cache_path`, `write_bridge_file_message`, `write_wol_cache`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BridgeSendFailure`, `ClientMicState`, `HostEvent`, `SpikeState`
+// These functions are ignored because they are not marked as `pub`: `active_host_session_count`, `app_data_dir`, `audio_pcm_bus`, `begin_client_connect`, `blank`, `bridge_send_file`, `chat`, `clear_client_connect_target`, `client_connect_control`, `client_connect_generation_current`, `client_mic_slot`, `clipboard_png`, `clipboard_text`, `close_pending_approvals`, `connect_device_inner`, `connect_error_slot`, `cursor_bitmap`, `cursor_position`, `cursor_shape`, `dbglog_path`, `dbglog`, `device_event_keepalive`, `dispatcher_slot`, `emit_audio_pcm`, `emit_host_chat`, `emit_host_event`, `emit_session_event`, `encode_bridge_file_message`, `ensure_host_accept_loop`, `ensure_spike_state`, `ensure_windows_stdio_redirected`, `file_offer`, `file_recv_progress`, `file_send_done`, `file_send_progress`, `first_ipv4`, `host_accept_loop`, `identity_path`, `input_tx_slot`, `invalidate_client_connect`, `keepalive`, `legacy_device_keepalive`, `local_peer_hex_or_empty`, `monitors`, `pair_peer`, `parse_mac_hex`, `peer_debug_hex`, `pending_file_offers`, `persist_host_bool`, `pin_status_text`, `read_bridge_file_message`, `read_wol_cache`, `remember_wol_candidate`, `require_session`, `require_state`, `reveal_main_window_for_approval`, `sanitized_device_name`, `session_event_bus`, `session_slot`, `set_client_connect_target`, `setup_file_receiver`, `spawn_bridge_file_send`, `spawn_frame_stream_guard`, `spawn_inbound_host_session`, `spawn_input_drain`, `spike_runtime`, `spike_state`, `sync_host_presence`, `to_wire`, `trust_path`, `wait_for_host_approval`, `wol_cache_path`, `write_bridge_file_message`, `write_wol_cache`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `BridgeSendFailure`, `ClientConnectControl`, `ClientMicState`, `HostEvent`, `SpikeState`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `from`, `from`, `from`, `from`
+// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `default`
 
 /// Spike dilim 1: crypto katmani — sync, tokio gerektirmez.
 Future<String> generatePeerIdHex() =>
@@ -160,6 +161,14 @@ Future<LocalDeviceDto> localDeviceInfo() =>
 /// Kalici trust kayitlari. Revoke edilmis kayitlar da tasinar; UI filtreler.
 Future<List<TrustedPeerDto>> trustedPeerList() =>
     RustLib.instance.api.crateApiTrustedPeerList();
+
+Future<void> setPeerUnattended({
+  required String peerHex,
+  required bool enabled,
+}) => RustLib.instance.api.crateApiSetPeerUnattended(
+  peerHex: peerHex,
+  enabled: enabled,
+);
 
 /// Trust kaydini siler ve o peer'in iki yonlu acik oturumlarini kapatir.
 Future<bool> revokeTrustedPeer({required String peerHex}) =>
@@ -749,6 +758,7 @@ class TrustedPeerDto {
   final PlatformInt64 pairedAtUnix;
   final PlatformInt64 lastUsedUnix;
   final bool revoked;
+  final bool allowsWithoutApproval;
 
   const TrustedPeerDto({
     required this.peerIdHex,
@@ -756,6 +766,7 @@ class TrustedPeerDto {
     required this.pairedAtUnix,
     required this.lastUsedUnix,
     required this.revoked,
+    required this.allowsWithoutApproval,
   });
 
   @override
@@ -764,7 +775,8 @@ class TrustedPeerDto {
       name.hashCode ^
       pairedAtUnix.hashCode ^
       lastUsedUnix.hashCode ^
-      revoked.hashCode;
+      revoked.hashCode ^
+      allowsWithoutApproval.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -775,5 +787,6 @@ class TrustedPeerDto {
           name == other.name &&
           pairedAtUnix == other.pairedAtUnix &&
           lastUsedUnix == other.lastUsedUnix &&
-          revoked == other.revoked;
+          revoked == other.revoked &&
+          allowsWithoutApproval == other.allowsWithoutApproval;
 }

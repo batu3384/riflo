@@ -25,6 +25,7 @@ const HOST_STREAM_LIVENESS_INTERVAL: std::time::Duration = std::time::Duration::
 /// Dart tarafindaki stall watchdog'unu bozardi; bunun yerine stream acikca
 /// kapatilir ve oturum olumu kabul edilip kapatilir.
 const FRAME_STREAM_IDLE_CLOSE: std::time::Duration = std::time::Duration::from_secs(5);
+const FIRST_FRAME_IDLE_CLOSE: std::time::Duration = std::time::Duration::from_secs(15);
 const FRAME_STREAM_GUARD_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
 fn spike_runtime() -> &'static tokio::runtime::Runtime {
@@ -295,6 +296,7 @@ pub struct TrustedPeerDto {
     pub paired_at_unix: i64,
     pub last_used_unix: i64,
     pub revoked: bool,
+    pub allows_without_approval: bool,
 }
 
 /// Yerel cihaz/host durumu — ThisDevice ekraninin tek veri kaynagi.
@@ -462,7 +464,7 @@ async fn ensure_spike_state(device_name: Option<String>) -> anyhow::Result<Arc<S
         host_events,
         pairing_pin: StdMutex::new(None),
         settings_store,
-        require_approval: AtomicBool::new(persisted_settings.require_approval),
+        require_approval: AtomicBool::new(true),
         privacy_shield: AtomicBool::new(persisted_settings.privacy_shield),
         keep_awake: AtomicBool::new(persisted_settings.keep_awake),
         clipboard_sync: Arc::new(AtomicBool::new(persisted_settings.clipboard_sync)),
@@ -559,6 +561,11 @@ pub fn watch_device_events(sink: StreamSink<DeviceEventDto>) {
                 return;
             }
         };
+        let mut ready = device_event_keepalive();
+        ready.kind = "ready".into();
+        if sink.add(ready).is_err() {
+            return;
+        }
         loop {
             let event =
                 match tokio::time::timeout(STREAM_LIVENESS_INTERVAL, browser.next_event()).await {
@@ -738,7 +745,6 @@ fn spawn_frame_stream_guard(
 ) {
     spike_runtime().spawn(async move {
         let started_ns = riflo_net::monotonic_time_ns();
-        let idle_close_ns = FRAME_STREAM_IDLE_CLOSE.as_nanos() as u64;
         let mut ticks = tokio::time::interval(FRAME_STREAM_GUARD_INTERVAL);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -747,6 +753,8 @@ fn spawn_frame_stream_guard(
             let connection_closed = session.connection().is_closed();
             let last = last_frame_ns.load(Ordering::Relaxed);
             let reference = if last == 0 { started_ns } else { last };
+            let idle_close_ns = if last == 0 { FIRST_FRAME_IDLE_CLOSE } else { FRAME_STREAM_IDLE_CLOSE }
+                .as_nanos() as u64;
             let idle = riflo_net::monotonic_time_ns().saturating_sub(reference) >= idle_close_ns;
             if sink_failed || connection_closed || idle {
                 // Session task'leri abort edilince frame callback icindeki sink
@@ -775,6 +783,7 @@ struct ClientConnectControl {
     cancel: tokio::sync::watch::Sender<bool>,
 }
 
+#[flutter_rust_bridge::frb(ignore)]
 impl Default for ClientConnectControl {
     fn default() -> Self {
         let (cancel, _) = tokio::sync::watch::channel(false);
@@ -1738,6 +1747,7 @@ pub async fn set_host_lan_only(enabled: bool) -> anyhow::Result<()> {
 }
 
 pub async fn set_host_require_approval(enabled: bool) -> anyhow::Result<()> {
+    anyhow::ensure!(enabled, "Use a trusted device's access settings to disable its prompt");
     let state = require_state()?;
     persist_host_bool(&state, "require_approval", enabled)?;
     state.require_approval.store(enabled, Ordering::Relaxed);
@@ -1852,17 +1862,21 @@ fn close_pending_approvals(state: &SpikeState, peer_filter: Option<riflo_net::Pe
 #[cfg(target_os = "windows")]
 fn reveal_main_window_for_approval() {
     use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, FindWindowW, IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow,
-        ShowWindow,
+        BringWindowToTop, FindWindowW, GetWindowThreadProcessId, IsIconic,
+        SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
     };
-    let title: Vec<u16> = "Riflo".encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
-        let Some(hwnd) = FindWindowW(None, windows::core::PCWSTR(title.as_ptr()))
+        let Some(hwnd) = FindWindowW(windows::core::w!("FLUTTER_RUNNER_WIN32_WINDOW"), windows::core::w!("Riflo"))
             .ok()
             .filter(|hwnd| hwnd.0 != std::ptr::null_mut())
         else {
             return;
         };
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid != std::process::id() {
+            return;
+        }
         let _ = ShowWindow(hwnd, SW_SHOW);
         if IsIconic(hwnd).as_bool() {
             let _ = ShowWindow(hwnd, SW_RESTORE);
@@ -1875,8 +1889,11 @@ fn reveal_main_window_for_approval() {
 #[cfg(not(target_os = "windows"))]
 fn reveal_main_window_for_approval() {}
 
-async fn wait_for_host_approval(state: &Arc<SpikeState>, peer: riflo_net::PeerId) -> bool {
-    if !state.require_approval.load(Ordering::Relaxed) {
+async fn wait_for_host_approval(state: &Arc<SpikeState>, candidate: &riflo_net::RifloConnection) -> bool {
+    let peer = candidate.remote_peer();
+    if riflo_crypto::DevicePublicKey::from_bytes(peer.as_bytes())
+        .is_ok_and(|key| state.trusted.allows_without_approval(&key))
+    {
         return true;
     }
     let approval_id = state.next_approval_id.fetch_add(1, Ordering::Relaxed);
@@ -1910,10 +1927,9 @@ async fn wait_for_host_approval(state: &Arc<SpikeState>, peer: riflo_net::PeerId
         text: String::new(),
         approval_id,
     });
-    let approved = match tokio::time::timeout(APPROVAL_TIMEOUT, rx).await {
-        Ok(Ok(approved)) => approved,
-        // Timeout veya UI drop = reddet. Güvenlik-varsayılanı kapalıdır.
-        _ => false,
+    let approved = tokio::select! {
+        _ = candidate.wait_closed() => false,
+        decision = tokio::time::timeout(APPROVAL_TIMEOUT, rx) => matches!(decision, Ok(Ok(true))),
     };
     state
         .approval_waiters
@@ -1925,6 +1941,13 @@ async fn wait_for_host_approval(state: &Arc<SpikeState>, peer: riflo_net::PeerId
         .lock()
         .expect("approval-requests")
         .remove(&approval_id);
+    let _ = state.host_events.send(HostEvent {
+        kind: "approval_closed",
+        peer_id_hex: String::new(),
+        name: String::new(),
+        text: String::new(),
+        approval_id,
+    });
     approved
 }
 
@@ -1970,8 +1993,20 @@ pub fn trusted_peer_list() -> anyhow::Result<Vec<TrustedPeerDto>> {
             paired_at_unix: record.metadata.paired_at as i64,
             last_used_unix: record.metadata.last_used as i64,
             revoked: record.metadata.revoked,
+            allows_without_approval: record.metadata.allow_without_approval && !record.metadata.revoked,
         })
         .collect())
+}
+
+pub fn set_peer_unattended(peer_hex: String, enabled: bool) -> anyhow::Result<()> {
+    let state = require_state()?;
+    let peer: riflo_net::PeerId = peer_hex.parse()?;
+    let key = riflo_crypto::DevicePublicKey::from_bytes(peer.as_bytes())?;
+    anyhow::ensure!(
+        state.trusted.set_allow_without_approval(&key, enabled)?,
+        "Device is not trusted"
+    );
+    Ok(())
 }
 
 /// Trust kaydini siler ve o peer'in iki yonlu acik oturumlarini kapatir.
@@ -2129,14 +2164,22 @@ fn spawn_inbound_host_session(connection: riflo_net::RifloConnection, state: Arc
     let peer = connection.remote_peer();
     let device_name = state.device_name.lock().expect("device-name").clone();
     spike_runtime().spawn(async move {
+        if !state.host_enabled.load(Ordering::Relaxed) {
+            connection.close(6, b"remote access disabled");
+            return;
+        }
         // Require-approval trusted peer için bile geçerlidir (legacy winapp/macOS
         // parity). Timeout/Hayır sessiz kabul değil auth-failure close'dur.
-        if !wait_for_host_approval(&state, peer).await {
-            connection.close(5, b"user rejected");
+        if !wait_for_host_approval(&state, &connection).await {
+            connection.close(riflo_net::CLOSE_CODE_APPROVAL_REQUIRED, b"approval not granted");
             return;
         }
         if !state.host_enabled.load(Ordering::Relaxed) {
             connection.close(6, b"remote access disabled");
+            return;
+        }
+        if !riflo_net::TrustPolicy::is_trusted(state.trusted.as_ref(), &peer) {
+            connection.close(riflo_net::CONNECTION_CLOSE_AUTH_FAILURE, b"untrusted peer");
             return;
         }
         // Windows'ta gercek DXGI/MFT host medya motoru; diger platformlarda host_media

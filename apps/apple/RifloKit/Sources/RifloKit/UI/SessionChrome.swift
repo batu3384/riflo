@@ -84,7 +84,8 @@ struct SessionStatusOverlay: View {
         case .connected where !session.hasVideo:
             card {
                 ProgressView()
-                Text(L10n.s("Görüntü bekleniyor…")).font(.callout).foregroundStyle(.secondary)
+                Text(L10n.s("Görüntü bekleniyor…")).font(.headline)
+                Button(L10n.s("Vazgeç"), action: onClose).buttonStyle(.glass)
             }
         default:
             EmptyView()

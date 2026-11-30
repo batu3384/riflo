@@ -164,9 +164,10 @@ final class HostController: NSObject, @unchecked Sendable {
     /// Host trust store yalnızca bu Mac'e bağlanmak için eşleşmiş cihazları içerir.
     /// Eskiden client store'daki her peer buraya kopyalanıyordu: bu Mac'in bağlandığı
     /// her cihaz, sorulmadan bu Mac'i kontrol etme yetkisi de kazanıyordu.
-    @MainActor func start(service: HostService) throws {
+    @MainActor func start(service: HostService, approvalHandler: @escaping @Sendable (String, UInt32) -> Void) throws {
         self.service = service
-        let handle = try RifloHostHandle()
+        let handle = try RifloHostHandle(requiringApproval: true)
+        handle.setApprovalHandler(approvalHandler)
         self.handle = handle
         peerId = (try? handle.peerId) ?? ""
 
@@ -285,13 +286,9 @@ final class HostController: NSObject, @unchecked Sendable {
         handle?.resolveApproval(requestId, approved: approved)
     }
 
-    /// SECURITY.md §7: onay politikası kurulumu — handler ana aktöre iletilir.
-    func setupApprovalPolicy(require: Bool, handler: @escaping @Sendable (String, UInt32) -> Void) {
-        guard let handle else { return }
-        handle.setRequireApproval(require)
-        if require {
-            handle.setApprovalHandler(handler)
-        }
+    func setPeerUnattended(_ peerId: String, enabled: Bool) throws {
+        guard let handle else { throw RifloError.closed }
+        try handle.setPeerUnattended(peerId, enabled: enabled)
     }
 
     private func acceptLoop() {

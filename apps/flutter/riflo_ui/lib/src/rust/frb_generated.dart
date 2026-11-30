@@ -67,7 +67,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.11.1';
 
   @override
-  int get rustContentHash => -984428238;
+  int get rustContentHash => 773642718;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -182,6 +182,11 @@ abstract class RustLibApi extends BaseApi {
   Future<void> crateApiSetHostStartAtBoot({required bool enabled});
 
   Future<bool> crateApiSetMicrophoneEnabled({required bool enabled});
+
+  Future<void> crateApiSetPeerUnattended({
+    required String peerHex,
+    required bool enabled,
+  });
 
   Future<void> crateApiSetSharingEnabled({required bool enabled});
 
@@ -1464,6 +1469,40 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<void> crateApiSetPeerUnattended({
+    required String peerHex,
+    required bool enabled,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(peerHex, serializer);
+          sse_encode_bool(enabled, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 43,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_AnyhowException,
+        ),
+        constMeta: kCrateApiSetPeerUnattendedConstMeta,
+        argValues: [peerHex, enabled],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSetPeerUnattendedConstMeta => const TaskConstMeta(
+    debugName: "set_peer_unattended",
+    argNames: ["peerHex", "enabled"],
+  );
+
+  @override
   Future<void> crateApiSetSharingEnabled({required bool enabled}) {
     return handler.executeNormal(
       NormalTask(
@@ -1473,7 +1512,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 43,
+            funcId: 44,
             port: port_,
           );
         },
@@ -1502,7 +1541,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 44,
+            funcId: 45,
             port: port_,
           );
         },
@@ -1532,7 +1571,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 45,
+            funcId: 46,
             port: port_,
           );
         },
@@ -1559,7 +1598,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 46,
+            funcId: 47,
             port: port_,
           );
         },
@@ -1586,7 +1625,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 47,
+            funcId: 48,
             port: port_,
           );
         },
@@ -1614,7 +1653,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 48,
+            funcId: 49,
             port: port_,
           );
         },
@@ -1644,7 +1683,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 49,
+              funcId: 50,
               port: port_,
             );
           },
@@ -1676,7 +1715,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 50,
+              funcId: 51,
               port: port_,
             );
           },
@@ -1708,7 +1747,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 51,
+              funcId: 52,
               port: port_,
             );
           },
@@ -1740,7 +1779,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 52,
+              funcId: 53,
               port: port_,
             );
           },
@@ -1775,7 +1814,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 53,
+              funcId: 54,
               port: port_,
             );
           },
@@ -1807,7 +1846,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 54,
+              funcId: 55,
               port: port_,
             );
           },
@@ -2149,14 +2188,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TrustedPeerDto dco_decode_trusted_peer_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5)
-      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
     return TrustedPeerDto(
       peerIdHex: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
       pairedAtUnix: dco_decode_i_64(arr[2]),
       lastUsedUnix: dco_decode_i_64(arr[3]),
       revoked: dco_decode_bool(arr[4]),
+      allowsWithoutApproval: dco_decode_bool(arr[5]),
     );
   }
 
@@ -2577,12 +2617,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_pairedAtUnix = sse_decode_i_64(deserializer);
     var var_lastUsedUnix = sse_decode_i_64(deserializer);
     var var_revoked = sse_decode_bool(deserializer);
+    var var_allowsWithoutApproval = sse_decode_bool(deserializer);
     return TrustedPeerDto(
       peerIdHex: var_peerIdHex,
       name: var_name,
       pairedAtUnix: var_pairedAtUnix,
       lastUsedUnix: var_lastUsedUnix,
       revoked: var_revoked,
+      allowsWithoutApproval: var_allowsWithoutApproval,
     );
   }
 
@@ -2992,6 +3034,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_64(self.pairedAtUnix, serializer);
     sse_encode_i_64(self.lastUsedUnix, serializer);
     sse_encode_bool(self.revoked, serializer);
+    sse_encode_bool(self.allowsWithoutApproval, serializer);
   }
 
   @protected

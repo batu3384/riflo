@@ -37,7 +37,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.11.1";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -984428238;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 773642718;
 
 // Section: executor
 
@@ -1534,6 +1534,42 @@ fn wire__crate__api__set_microphone_enabled_impl(
         },
     )
 }
+fn wire__crate__api__set_peer_unattended_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "set_peer_unattended",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_peer_hex = <String>::sse_decode(&mut deserializer);
+            let api_enabled = <bool>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, flutter_rust_bridge::for_generated::anyhow::Error>(
+                    (move || {
+                        let output_ok = crate::api::set_peer_unattended(api_peer_hex, api_enabled)?;
+                        Ok(output_ok)
+                    })(),
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__set_sharing_enabled_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -2407,12 +2443,14 @@ impl SseDecode for crate::api::TrustedPeerDto {
         let mut var_pairedAtUnix = <i64>::sse_decode(deserializer);
         let mut var_lastUsedUnix = <i64>::sse_decode(deserializer);
         let mut var_revoked = <bool>::sse_decode(deserializer);
+        let mut var_allowsWithoutApproval = <bool>::sse_decode(deserializer);
         return crate::api::TrustedPeerDto {
             peer_id_hex: var_peerIdHex,
             name: var_name,
             paired_at_unix: var_pairedAtUnix,
             last_used_unix: var_lastUsedUnix,
             revoked: var_revoked,
+            allows_without_approval: var_allowsWithoutApproval,
         };
     }
 }
@@ -2494,18 +2532,19 @@ fn pde_ffi_dispatcher_primary_impl(
         40 => wire__crate__api__set_host_require_approval_impl(port, ptr, rust_vec_len, data_len),
         41 => wire__crate__api__set_host_start_at_boot_impl(port, ptr, rust_vec_len, data_len),
         42 => wire__crate__api__set_microphone_enabled_impl(port, ptr, rust_vec_len, data_len),
-        43 => wire__crate__api__set_sharing_enabled_impl(port, ptr, rust_vec_len, data_len),
-        44 => wire__crate__api__terminate_all_host_sessions_impl(port, ptr, rust_vec_len, data_len),
-        45 => wire__crate__api__test_endpoint_bind_impl(port, ptr, rust_vec_len, data_len),
-        46 => wire__crate__api__trusted_peer_list_impl(port, ptr, rust_vec_len, data_len),
-        47 => wire__crate__api__video_frame_count_impl(port, ptr, rust_vec_len, data_len),
-        48 => wire__crate__api__wake_device_impl(port, ptr, rust_vec_len, data_len),
-        49 => wire__crate__api__watch_audio_pcm_impl(port, ptr, rust_vec_len, data_len),
-        50 => wire__crate__api__watch_device_events_impl(port, ptr, rust_vec_len, data_len),
-        51 => wire__crate__api__watch_devices_impl(port, ptr, rust_vec_len, data_len),
-        52 => wire__crate__api__watch_devices_registered_impl(port, ptr, rust_vec_len, data_len),
-        53 => wire__crate__api__watch_host_events_impl(port, ptr, rust_vec_len, data_len),
-        54 => wire__crate__api__watch_session_events_impl(port, ptr, rust_vec_len, data_len),
+        43 => wire__crate__api__set_peer_unattended_impl(port, ptr, rust_vec_len, data_len),
+        44 => wire__crate__api__set_sharing_enabled_impl(port, ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__terminate_all_host_sessions_impl(port, ptr, rust_vec_len, data_len),
+        46 => wire__crate__api__test_endpoint_bind_impl(port, ptr, rust_vec_len, data_len),
+        47 => wire__crate__api__trusted_peer_list_impl(port, ptr, rust_vec_len, data_len),
+        48 => wire__crate__api__video_frame_count_impl(port, ptr, rust_vec_len, data_len),
+        49 => wire__crate__api__wake_device_impl(port, ptr, rust_vec_len, data_len),
+        50 => wire__crate__api__watch_audio_pcm_impl(port, ptr, rust_vec_len, data_len),
+        51 => wire__crate__api__watch_device_events_impl(port, ptr, rust_vec_len, data_len),
+        52 => wire__crate__api__watch_devices_impl(port, ptr, rust_vec_len, data_len),
+        53 => wire__crate__api__watch_devices_registered_impl(port, ptr, rust_vec_len, data_len),
+        54 => wire__crate__api__watch_host_events_impl(port, ptr, rust_vec_len, data_len),
+        55 => wire__crate__api__watch_session_events_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2777,6 +2816,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::TrustedPeerDto {
             self.paired_at_unix.into_into_dart().into_dart(),
             self.last_used_unix.into_into_dart().into_dart(),
             self.revoked.into_into_dart().into_dart(),
+            self.allows_without_approval.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -3107,6 +3147,7 @@ impl SseEncode for crate::api::TrustedPeerDto {
         <i64>::sse_encode(self.paired_at_unix, serializer);
         <i64>::sse_encode(self.last_used_unix, serializer);
         <bool>::sse_encode(self.revoked, serializer);
+        <bool>::sse_encode(self.allows_without_approval, serializer);
     }
 }
 

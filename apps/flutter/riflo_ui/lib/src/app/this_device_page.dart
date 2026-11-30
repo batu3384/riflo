@@ -110,9 +110,7 @@ class _ThisDevicePageState extends State<ThisDevicePage> {
       animation: widget.directory,
       builder: (context, _) {
         final local = widget.directory.localInfo;
-        final paired = widget.directory.devices
-            .where((d) => d.isPaired)
-            .toList();
+        final paired = widget.directory.hostClients;
         return SingleChildScrollView(
           padding: const EdgeInsets.all(RifloSpacing.thisMacPadding),
           child: Center(
@@ -171,7 +169,7 @@ class _ThisDevicePageState extends State<ThisDevicePage> {
                       onCopy: () => _copy(local.peerId),
                     ),
                     const SizedBox(height: RifloSpacing.thisMacSectionSpacing),
-                    _ClientsCard(devices: paired),
+                    _ClientsCard(devices: paired, directory: widget.directory),
                     const SizedBox(height: RifloSpacing.thisMacSectionSpacing),
                     _HostChatCard(directory: widget.directory),
                   ],
@@ -424,8 +422,33 @@ class _InternetAccessCard extends StatelessWidget {
 }
 
 class _ClientsCard extends StatelessWidget {
-  const _ClientsCard({required this.devices});
+  const _ClientsCard({required this.devices, required this.directory});
   final List<RifloDevice> devices;
+  final RifloDirectory directory;
+
+  Future<void> _setAccess(
+    BuildContext context,
+    RifloDevice device,
+    bool allow,
+  ) async {
+    if (allow) {
+      final confirmed = await showRifloConfirmDialog(
+        context,
+        title: S.confirmUnattended,
+        message: S.unattendedWarning(device.displayName),
+        confirmLabel: S.allow,
+      );
+      if (confirmed != true || !context.mounted) return;
+    }
+    try {
+      await directory.setPeerUnattended(device.id, allow);
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(S.settingsSaveFailed)));
+      }
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -449,9 +472,20 @@ class _ClientsCard extends StatelessWidget {
                         Icon(device.icon, color: RifloColors.accent, size: 18),
                         const SizedBox(width: RifloSpacingX.x10),
                         Expanded(
-                          child: Text(
-                            device.displayName,
-                            style: RifloTypography.body,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                device.displayName,
+                                style: RifloTypography.body,
+                              ),
+                              Text(
+                                directory.allowsWithoutApproval(device.id)
+                                    ? S.unattendedAllowed
+                                    : S.approvalRequired,
+                                style: RifloTypography.callout,
+                              ),
+                            ],
                           ),
                         ),
                         StatusDot(
@@ -459,6 +493,24 @@ class _ClientsCard extends StatelessWidget {
                               ? RifloColors.online
                               : RifloColors.statusOff,
                           size: 6,
+                        ),
+                        PopupMenuButton<bool>(
+                          tooltip: S.deviceActions,
+                          icon: const Icon(Icons.more_horiz),
+                          onSelected: (allow) =>
+                              unawaited(_setAccess(context, device, allow)),
+                          itemBuilder: (_) => [
+                            if (directory.allowsWithoutApproval(device.id))
+                              PopupMenuItem(
+                                value: false,
+                                child: Text(S.askApproval),
+                              )
+                            else
+                              PopupMenuItem(
+                                value: true,
+                                child: Text(S.allowUnattended),
+                              ),
+                          ],
                         ),
                       ],
                     ),
@@ -512,12 +564,6 @@ class _HostOptionsCard extends StatelessWidget {
               settings.startAtBoot,
               (v) => _update(context, directory.setStartAtBoot, v),
             ),
-          _option(
-            S.askApproval,
-            S.askApprovalDetail,
-            settings.requireApproval,
-            (v) => _update(context, directory.setRequireApproval, v),
-          ),
           // lockOnSessionEnd legacy winapp'ta implemente degildi; calismayan
           // parity vaadi yerine toggle bilincli olarak kaldirildi.
           if (isWindows) ...[

@@ -1,28 +1,10 @@
-import 'dart:async';
-
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../data/device_model.dart';
 import '../theme/riflo_theme.dart';
 import '../theme/riflo_theme_ext.dart';
 import 'riflo_strings.dart';
-
-double rifloHue(String id) {
-  var sum = 0;
-  for (final scalar in id.runes) {
-    sum = (sum * 31 + scalar) & 0xFFFF;
-  }
-  return 0.50 + (sum % 1000) / 1000.0 * 0.32;
-}
-
-Color rifloDeviceAccent(RifloDevice device, {double opacity = 0.85}) {
-  return HSVColor.fromAHSV(
-    opacity,
-    rifloHue(device.id) * 360,
-    0.55,
-    device.isOnline ? 0.55 : 0.28,
-  ).toColor();
-}
 
 /// Basin animasyonu — `t` 0 idle, 1 tam hover; snappyFast easing ile
 /// surdurulur, boylece renk/kenarlik degisimleri ani degil yumusak olur.
@@ -54,6 +36,7 @@ class Pressable extends StatefulWidget {
 class _PressableState extends State<Pressable>
     with SingleTickerProviderStateMixin {
   bool _pressed = false;
+  bool _showFocus = false;
   late final AnimationController _hover = AnimationController(
     vsync: this,
     duration: RifloMotion.snappyFast,
@@ -62,6 +45,17 @@ class _PressableState extends State<Pressable>
 
   void _setPressed(bool value) {
     if (_pressed != value) setState(() => _pressed = value);
+  }
+
+  void _setHovered(bool value, bool reduceMotion) {
+    if (widget.builder == null) return;
+    if (reduceMotion) {
+      _hover.value = value ? 1 : 0;
+    } else if (value) {
+      _hover.forward();
+    } else {
+      _hover.reverse();
+    }
   }
 
   @override
@@ -73,29 +67,68 @@ class _PressableState extends State<Pressable>
   @override
   Widget build(BuildContext context) {
     final builder = widget.builder;
-    Widget child = widget.child ?? const SizedBox.shrink();
-    return MouseRegion(
-      onEnter: (_) => _hover.forward(),
-      onExit: (_) => _hover.reverse(),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: widget.onPressed,
-        onTapDown: widget.onPressed == null ? null : (_) => _setPressed(true),
-        onTapUp: widget.onPressed == null ? null : (_) => _setPressed(false),
-        onTapCancel: widget.onPressed == null
-            ? null
-            : () => _setPressed(false),
-        child: AnimatedScale(
-          scale: _pressed ? 0.97 : 1,
-          duration: RifloMotion.snappy,
-          curve: Curves.easeOutBack,
-          child: builder == null
-              ? child
-              : AnimatedBuilder(
-                  animation: _hover,
-                  builder: (context, _) => builder(context, _hover.value),
-                  child: child,
+    final enabled = widget.onPressed != null;
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final child = widget.child ?? const SizedBox.shrink();
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      child: MouseRegion(
+        onEnter: enabled ? (_) => _setHovered(true, reduceMotion) : null,
+        onExit: (_) => _setHovered(false, reduceMotion),
+        child: Shortcuts(
+          shortcuts: const {
+            SingleActivator(LogicalKeyboardKey.enter, includeRepeats: false):
+                ActivateIntent(),
+            SingleActivator(
+              LogicalKeyboardKey.numpadEnter,
+              includeRepeats: false,
+            ): ActivateIntent(),
+            SingleActivator(LogicalKeyboardKey.space, includeRepeats: false):
+                ActivateIntent(),
+          },
+          child: FocusableActionDetector(
+            enabled: enabled,
+            mouseCursor: enabled ? SystemMouseCursors.click : MouseCursor.defer,
+            onShowFocusHighlight: (value) {
+              if (_showFocus != value) setState(() => _showFocus = value);
+            },
+            actions: {
+              ActivateIntent: CallbackAction<ActivateIntent>(
+                onInvoke: (_) => widget.onPressed?.call(),
+              ),
+            },
+            child: CustomPaint(
+              foregroundPainter: _showFocus && enabled
+                  ? _ShapeStrokePainter(
+                      RifloRadius.shape(RifloRadius.control),
+                      RifloColors.cyan,
+                      2,
+                    )
+                  : null,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: widget.onPressed,
+                onTapDown: enabled ? (_) => _setPressed(true) : null,
+                onTapUp: enabled ? (_) => _setPressed(false) : null,
+                onTapCancel: enabled ? () => _setPressed(false) : null,
+                child: AnimatedScale(
+                  scale: _pressed && enabled && !reduceMotion ? 0.97 : 1,
+                  duration: reduceMotion
+                      ? Duration.zero
+                      : RifloMotion.snappyFast,
+                  curve: Curves.easeOutCubic,
+                  child: builder == null
+                      ? child
+                      : AnimatedBuilder(
+                          animation: _hover,
+                          builder: (context, _) =>
+                              builder(context, _hover.value),
+                        ),
                 ),
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -386,9 +419,7 @@ class RifloToggle extends StatelessWidget {
               child: AnimatedAlign(
                 duration: RifloMotion.snappyFast,
                 curve: Curves.easeOut,
-                alignment: value
-                    ? Alignment.centerRight
-                    : Alignment.centerLeft,
+                alignment: value ? Alignment.centerRight : Alignment.centerLeft,
                 child: Container(
                   width: thumbSize,
                   height: thumbSize,
@@ -505,314 +536,152 @@ class SectionHeader extends StatelessWidget {
   }
 }
 
-class DevicePreview extends StatelessWidget {
-  const DevicePreview({super.key, required this.device});
-  final RifloDevice device;
-
-  @override
-  Widget build(BuildContext context) {
-    return AspectRatio(
-      aspectRatio: RifloSpacingX.previewAspect,
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final side = constraints.biggest.shortestSide;
-          final glow = rifloDeviceAccent(device);
-          return Opacity(
-            opacity: device.isOnline ? 1 : 0.72,
-            child: DecoratedBox(
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [RifloColorsX.previewTop, RifloColorsX.previewBottom],
-                ),
-              ),
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: RadialGradient(
-                        center: const Alignment(0, -0.16),
-                        radius: 0.78,
-                        colors: [glow, Colors.transparent],
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    left: side * 0.19,
-                    right: side * 0.19,
-                    top: side * 0.735,
-                    height: side * 0.07,
-                    child: DecoratedBox(
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(99),
-                        color: RifloColorsX.previewShadow,
-                        boxShadow: [
-                          BoxShadow(
-                            color: RifloColorsX.previewShadow,
-                            blurRadius: side * 0.03,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  Center(
-                    child: Transform.translate(
-                      offset: Offset(0, -side * 0.02),
-                      child: ShaderMask(
-                        blendMode: BlendMode.srcIn,
-                        shaderCallback: (rect) => const LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            RifloColors.textBright,
-                            RifloColorsX.previewIconBottom,
-                          ],
-                        ).createShader(rect),
-                        child: Icon(
-                          device.icon,
-                          size: side * 0.50,
-                          weight: 100,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-}
-
-class DeviceCard extends StatefulWidget {
+class DeviceCard extends StatelessWidget {
   const DeviceCard({
     super.key,
     required this.device,
     required this.onPressed,
     this.onForget,
     this.onWake,
-    this.compact = false,
     this.inSession = false,
   });
   final RifloDevice device;
   final VoidCallback onPressed;
   final VoidCallback? onForget;
   final VoidCallback? onWake;
-  final bool compact;
   final bool inSession;
 
   @override
-  State<DeviceCard> createState() => _DeviceCardState();
-}
-
-class _DeviceCardState extends State<DeviceCard> {
-  bool _hovering = false;
-
-  @override
   Widget build(BuildContext context) {
-    final device = widget.device;
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hovering = true),
-      onExit: (_) => setState(() => _hovering = false),
-      child: AnimatedScale(
-        scale: _hovering ? 1.02 : 1,
-        duration: RifloMotion.snappy,
-        child: AnimatedContainer(
-          duration: RifloMotion.snappy,
-          decoration: ShapeDecoration(
-            shape: RifloRadius.shape(RifloRadius.card),
-            shadows: _hovering
-                ? RifloGlass.cardShadowHover
-                : RifloGlass.cardShadow,
-          ),
-          child: Pressable(
-            onPressed: widget.onPressed,
-            child: ClipPath.shape(
-              shape: RifloRadius.shape(RifloRadius.card),
-              child: CustomPaint(
-                foregroundPainter: _ShapeStrokePainter(
-                  RifloRadius.shape(RifloRadius.card),
-                  _hovering ? RifloColors.accent : RifloColors.glassBorder,
-                  _hovering ? 1.5 : 1,
-                ),
-                child: Stack(
-                  fit: StackFit.expand,
+    final status = inSession
+        ? S.active
+        : device.isOnline
+        ? S.online
+        : S.offline;
+    final statusColor = inSession
+        ? RifloColors.accent
+        : device.isOnline
+        ? RifloColors.online
+        : RifloColors.textSecondary;
+    final detail = device.statusText == status ? null : device.statusText;
+    final shape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(16),
+    );
+    return DecoratedBox(
+      decoration: ShapeDecoration(
+        shape: shape.copyWith(
+          side: const BorderSide(color: RifloColors.workspaceBorder),
+        ),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [
+            RifloColors.workspacePanelTop,
+            RifloColors.workspacePanelBottom,
+          ],
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
                   children: [
-                    DevicePreview(device: device),
-                    const DecoratedBox(
+                    Container(
+                      width: 40,
+                      height: 40,
                       decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.center,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            Colors.transparent,
-                            RifloColors.cardShadeMid,
-                            RifloColors.cardShadeBottom,
-                          ],
-                        ),
+                        color: RifloColors.workspaceRaised,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Icon(
+                        device.icon,
+                        size: 21,
+                        color: RifloColors.cyan,
                       ),
                     ),
-                    Padding(
-                      padding: const EdgeInsets.all(
-                        RifloSpacing.deviceCardPadding,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              GlassCircle(
-                                size: RifloSpacingX.deviceIconCircle,
-                                child: Icon(
-                                  device.icon,
-                                  size: 15,
-                                  color: RifloColors.textBright,
-                                ),
-                              ),
-                              const Spacer(),
-                              if (widget.inSession)
-                                GlassChip(
-                                  text: S.active,
-                                  icon: Icons.circle,
-                                  iconSize: 7,
-                                  tint: RifloColors.accent,
-                                )
-                              else if (device.isOnline)
-                                GlassChip(
-                                  text: S.online,
-                                  icon: Icons.circle,
-                                  iconSize: 7,
-                                  tint: RifloColors.online,
-                                ),
-                            ],
-                          ),
-                          const Spacer(),
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      device.displayName,
-                                      style: widget.compact
-                                          ? RifloTypography.sectionHeader
-                                          : RifloTypography.cardTitle,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                    const SizedBox(
-                                      height: RifloSpacingX.deviceTitleSpacing,
-                                    ),
-                                    Text(
-                                      device.statusText,
-                                      style: RifloTypography.caption.copyWith(
-                                        color: RifloColors.cardSubtitle,
-                                      ),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: RifloSpacingX.x12),
-                              if (widget.onWake != null)
-                                Padding(
-                                  padding: const EdgeInsets.only(right: 8),
-                                  child: Pressable(
-                                    onPressed: widget.onWake,
-                                    child: const GlassCircle(
-                                      size: 38,
-                                      tint: RifloColors.warning,
-                                      child: Icon(
-                                        Icons.bolt,
-                                        size: 17,
-                                        color: RifloColors.textBright,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              AnimatedOpacity(
-                                opacity: _hovering || widget.compact ? 1 : 0,
-                                duration: RifloMotion.snappyFast,
-                                child: AnimatedScale(
-                                  scale: _hovering || widget.compact ? 1 : 0.7,
-                                  duration: RifloMotion.snappyFast,
-                                  child: const GlassCircle(
-                                    // Brand gradyan — quality segment ve chat
-                                    // balonuyla ayni secim/aksiyon dili
-                                    // (flat accent tint yerine).
-                                    gradient: LinearGradient(
-                                      begin: Alignment.topLeft,
-                                      end: Alignment.bottomRight,
-                                      colors: RifloColors.brandGradientColors,
-                                    ),
-                                    child: Icon(
-                                      Icons.play_arrow_rounded,
-                                      size: 18,
-                                      color: RifloColors.textBright,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                              if (widget.onForget != null)
-                                Padding(
-                                  padding: const EdgeInsets.only(left: 8),
-                                  child: PopupMenuButton<String>(
-                                    tooltip: S.deviceActions,
-                                    color: RifloColorsX.menuSurface,
-                                    shape: RifloRadius.shape(
-                                      RifloRadius.control,
-                                    ),
-                                    itemBuilder: (context) => [
-                                      PopupMenuItem(
-                                        value: 'connect',
-                                        child: Text(S.connect),
-                                      ),
-                                      PopupMenuItem(
-                                        value: 'forget',
-                                        child: Text(
-                                          S.forgetDevice,
-                                          style: TextStyle(
-                                            color: RifloColors.danger,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                    onSelected: (value) {
-                                      if (value == 'connect') {
-                                        widget.onPressed();
-                                      }
-                                      if (value == 'forget') {
-                                        widget.onForget?.call();
-                                      }
-                                    },
-                                    child: const GlassCircle(
-                                      size: 44,
-                                      child: Icon(
-                                        Icons.more_horiz,
-                                        color: RifloColors.textBright,
-                                        size: 18,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ],
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        status,
+                        textAlign: TextAlign.end,
+                        style: RifloTypography.callout.copyWith(
+                          color: statusColor,
+                        ),
                       ),
                     ),
                   ],
                 ),
-              ),
+                const SizedBox(height: 12),
+                Text(
+                  device.displayName,
+                  style: RifloTypography.sectionHeader,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                if (detail != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Text(
+                      detail,
+                      style: RifloTypography.callout.copyWith(
+                        color: RifloColors.textSecondary,
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
-        ),
+          const Divider(height: 1, color: RifloColors.workspaceBorder),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 4, 8, 4),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Semantics(
+                    hint: device.displayName,
+                    child: TextButton.icon(
+                      onPressed: onPressed,
+                      icon: const Icon(Icons.arrow_forward_rounded, size: 18),
+                      label: Text(S.connect),
+                      style: TextButton.styleFrom(
+                        alignment: AlignmentDirectional.centerStart,
+                        minimumSize: const Size(0, 44),
+                        foregroundColor: RifloColors.cyan,
+                      ),
+                    ),
+                  ),
+                ),
+                if (onWake != null || onForget != null)
+                  PopupMenuButton<String>(
+                    tooltip: S.deviceActions,
+                    icon: const Icon(Icons.more_horiz),
+                    color: RifloColorsX.menuSurface,
+                    onSelected: (value) {
+                      if (value == 'wake') onWake?.call();
+                      if (value == 'forget') onForget?.call();
+                    },
+                    itemBuilder: (context) => [
+                      if (onWake != null)
+                        PopupMenuItem(value: 'wake', child: Text(S.wake)),
+                      if (onForget != null)
+                        PopupMenuItem(
+                          value: 'forget',
+                          child: Text(
+                            S.forgetDevice,
+                            style: const TextStyle(color: RifloColors.danger),
+                          ),
+                        ),
+                    ],
+                  ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -827,54 +696,42 @@ class NearbyPill extends StatelessWidget {
   Widget build(BuildContext context) {
     return GlassPressable(
       onPressed: onPressed,
-      shape: RifloRadius.capsule,
-      padding: const EdgeInsets.only(
-        left: RifloSpacingX.nearbyPaddingLeading,
-        right: RifloSpacingX.nearbyPaddingTrailing,
-        top: RifloSpacingX.nearbyPaddingV,
-        bottom: RifloSpacingX.nearbyPaddingV,
-      ),
+      radius: 12,
+      padding: const EdgeInsets.all(10),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            width: RifloSpacingX.nearbyIconCircle,
-            height: RifloSpacingX.nearbyIconCircle,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              // macOS NearbyPill parity: brand gradyan %25 — soluk tint,
-              // dolu gradyan degil.
-              gradient: LinearGradient(
-                colors: [
-                  for (final color in RifloColors.brandGradientColors)
-                    color.withValues(alpha: 0.25),
-                ],
-              ),
+            width: 36,
+            height: 36,
+            decoration: const BoxDecoration(
+              borderRadius: BorderRadius.all(Radius.circular(10)),
+              color: RifloColors.workspaceRaised,
             ),
-            child: Icon(
-              device.icon,
-              size: 19,
-              color: RifloColors.textBright.withValues(alpha: 0.92),
-            ),
+            child: Icon(device.icon, size: 19, color: RifloColors.cyan),
           ),
           const SizedBox(width: RifloSpacingX.x12),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                device.displayName,
-                style: RifloTypography.headline,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              Text(
-                '${device.platform.label} · ${S.localNetwork}',
-                style: RifloTypography.caption.copyWith(
-                  color: RifloColors.textSecondary,
+          Flexible(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  device.displayName,
+                  style: RifloTypography.headline,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
                 ),
-              ),
-            ],
+                Text(
+                  '${device.platform.label} · ${S.localNetwork}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: RifloTypography.caption.copyWith(
+                    color: RifloColors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
           ),
           const SizedBox(width: RifloSpacingX.x12),
           Container(
@@ -884,11 +741,14 @@ class NearbyPill extends StatelessWidget {
             ),
             decoration: const ShapeDecoration(
               shape: RifloRadius.capsule,
-              gradient: LinearGradient(
-                colors: RifloColors.brandGradientColors,
+              color: RifloColors.cyan,
+            ),
+            child: Text(
+              S.pair,
+              style: RifloTypography.calloutSemibold.copyWith(
+                color: RifloColors.workspaceRail,
               ),
             ),
-            child: Text(S.pair, style: RifloTypography.calloutSemibold),
           ),
         ],
       ),
@@ -896,183 +756,7 @@ class NearbyPill extends StatelessWidget {
   }
 }
 
-class RadarIcon extends StatefulWidget {
-  const RadarIcon({super.key, required this.icon});
-  final IconData icon;
-
-  @override
-  State<RadarIcon> createState() => _RadarIconState();
-}
-
-class _RadarIconState extends State<RadarIcon>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1800),
-  );
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (!MediaQuery.disableAnimationsOf(context) && !_controller.isAnimating) {
-      _controller.repeat();
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: RifloSpacingX.emptyRadarDiameter,
-      height: RifloSpacingX.emptyRadarHeight,
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, child) {
-          return Stack(
-            alignment: Alignment.topCenter,
-            clipBehavior: Clip.none,
-            children: [
-              for (var index = 0; index < 2; index++)
-                Positioned(
-                  top: 76,
-                  child: Transform.scale(
-                    scale:
-                        0.35 + ((_controller.value + index * 0.5) % 1) * 0.72,
-                    child: Opacity(
-                      opacity: 1 - ((_controller.value + index * 0.5) % 1),
-                      child: Container(
-                        width: RifloSpacingX.emptyRadarDiameter,
-                        height: RifloSpacingX.emptyRadarDiameter,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: RifloColors.cyan.withValues(alpha: 0.35),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              child!,
-            ],
-          );
-        },
-        child: Container(
-          width: RifloSpacingX.emptyIconCircle,
-          height: RifloSpacingX.emptyIconCircle,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: RifloColors.cyan.withValues(alpha: 0.14),
-            border: Border.all(color: RifloColors.cyan.withValues(alpha: 0.24)),
-          ),
-          child: Icon(widget.icon, size: 32, color: RifloColors.cyan),
-        ),
-      ),
-    );
-  }
-}
-
-/// Bos-durum kapsiyi — emptyChild'i minimum gorunum suresince tutar.
-///
-/// mDNS LAN'da ilk cihazi 100-300ms icinde dusurdugu icin bos-kutuphane
-/// radari kapi olmadan flash'lanir; kullanici taramanin gercekten calisip
-/// calismadigini algilayamaz. Kapi sozlesmesi:
-///   - Bos durum gorunurde en az [minVisible] kalir; icerik bu sure icinde
-///     gelirse gecis, sure dolunca crossfade ile yapilir.
-///   - Bos durum [minVisible]'i zaten astiysa icerik gelir gelmez crossfade.
-///   - Sayfa hic bos acilmadiysa (paired cihazlarla baslangic) kapi hic
-///     devreye girmez — icerik beklemeden dogrudan gosterilir.
-///   - Her bos-episode kendi sayacini baslatir (cihaz kaybolup geri gelme
-///     flash'i da ayni sekilde yumusatilir).
-class EmptyStateGate extends StatefulWidget {
-  const EmptyStateGate({
-    super.key,
-    required this.empty,
-    required this.emptyChild,
-    required this.child,
-    this.minVisible = RifloMotion.emptyStateMinVisible,
-    this.fadeDuration = RifloMotion.snappy,
-  });
-
-  final bool empty;
-  final Widget emptyChild;
-  final Widget child;
-  final Duration minVisible;
-  final Duration fadeDuration;
-
-  @override
-  State<EmptyStateGate> createState() => _EmptyStateGateState();
-}
-
-class _EmptyStateGateState extends State<EmptyStateGate> {
-  late bool _showingEmpty = widget.empty;
-  bool _minElapsed = false;
-  bool _exitPending = false;
-  Timer? _minTimer;
-
-  @override
-  void initState() {
-    super.initState();
-    if (_showingEmpty) _startEpisode();
-  }
-
-  void _startEpisode() {
-    _minTimer?.cancel();
-    _minElapsed = false;
-    _minTimer = Timer(widget.minVisible, () {
-      if (!mounted) return;
-      setState(() {
-        _minElapsed = true;
-        if (_exitPending) {
-          _showingEmpty = false;
-          _exitPending = false;
-        }
-      });
-    });
-  }
-
-  @override
-  void didUpdateWidget(EmptyStateGate oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.empty == _showingEmpty) return;
-    if (widget.empty) {
-      // Icerik -> bos: gecikme yok, crossfade ile bos duruma don.
-      setState(() => _showingEmpty = true);
-      _startEpisode();
-    } else if (_minElapsed) {
-      setState(() => _showingEmpty = false);
-    } else {
-      // Minimum sure dolmadi — radar gorunurde kalir, sayac ciktiyi tetikler.
-      setState(() => _exitPending = true);
-    }
-  }
-
-  @override
-  void dispose() {
-    _minTimer?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AnimatedSwitcher(
-      duration: widget.fadeDuration,
-      child: KeyedSubtree(
-        key: ValueKey(_showingEmpty ? 'empty' : 'content'),
-        child: _showingEmpty ? widget.emptyChild : widget.child,
-      ),
-    );
-  }
-}
-
-/// Kutuphane header'i tarama mikro-gostergesi — kucuk radar nabzi.
-/// Gorunurluk penceresi library_page'de zaman-kutulu kurulur (discovery
-/// hic durmadigi icin kalici sinyal yok); bu widget yalniz cizim+animasyon.
+/// Decorative pulse; the discovery section owns the status and its label.
 class ScanningPulse extends StatefulWidget {
   const ScanningPulse({super.key, this.size = 14});
 
@@ -1092,7 +776,9 @@ class _ScanningPulseState extends State<ScanningPulse>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (!MediaQuery.disableAnimationsOf(context) && !_controller.isAnimating) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _controller.reset();
+    } else if (!_controller.isAnimating) {
       _controller.repeat();
     }
   }
@@ -1144,96 +830,6 @@ class _ScanningPulseState extends State<ScanningPulse>
             color: RifloColors.cyan,
           ),
         ),
-      ),
-    );
-  }
-}
-
-class EmptyLibraryState extends StatelessWidget {
-  const EmptyLibraryState({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    final steps = [
-      (Icons.desktop_mac_outlined, S.emptyStep1),
-      (Icons.pin_outlined, S.emptyStep2),
-      (Icons.touch_app_outlined, S.emptyStep3),
-    ];
-    return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const RadarIcon(icon: Icons.desktop_windows_outlined),
-          const SizedBox(height: 8),
-          Text(S.searchingForDevices, style: RifloTypographyX.title2Semibold),
-          const SizedBox(height: RifloSpacingX.x8),
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 470),
-            child: Text(
-              S.emptyLibraryHint,
-              textAlign: TextAlign.center,
-              style: RifloTypography.body.copyWith(
-                color: RifloColors.textSecondary,
-              ),
-            ),
-          ),
-          const SizedBox(height: RifloSpacingX.x20),
-          Wrap(
-            spacing: RifloSpacingX.x10,
-            runSpacing: RifloSpacingX.x10,
-            alignment: WrapAlignment.center,
-            children: [
-              for (final (index, step) in steps.indexed)
-                ConstrainedBox(
-                  constraints: const BoxConstraints(
-                    minWidth: RifloSpacingX.emptyStepMinWidth,
-                    minHeight: RifloSpacingX.emptyStepMinHeight,
-                  ),
-                  child: GlassCard(
-                    radius: RifloRadius.stepCard,
-                    padding: const EdgeInsets.all(13),
-                    child: SizedBox(
-                      width: 150,
-                      child: Stack(
-                        children: [
-                          Center(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  step.$1,
-                                  color: RifloColors.accent,
-                                  size: 18,
-                                ),
-                                const SizedBox(height: RifloSpacingX.x8),
-                                Text(
-                                  step.$2,
-                                  textAlign: TextAlign.center,
-                                  style: RifloTypography.caption.copyWith(
-                                    color: RifloColors.textSecondary,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Positioned(
-                            top: 0,
-                            right: 0,
-                            child: Text(
-                              '${index + 1}',
-                              style: RifloTypography.captionSemibold.copyWith(
-                                color: RifloColors.textTertiary,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ],
       ),
     );
   }

@@ -149,6 +149,7 @@ class TrustedPeerInfo {
     required this.pairedAtUnix,
     required this.lastUsedUnix,
     required this.revoked,
+    this.allowsWithoutApproval = false,
   });
 
   final String id;
@@ -156,6 +157,7 @@ class TrustedPeerInfo {
   final int pairedAtUnix;
   final int lastUsedUnix;
   final bool revoked;
+  final bool allowsWithoutApproval;
 }
 
 class LocalDeviceInfo {
@@ -212,6 +214,7 @@ class DiscoveryEvent {
   const DiscoveryEvent({
     required this.isFound,
     required this.peerId,
+    this.browserReady = false,
     this.name = '',
     this.platformText = '',
     this.addresses = const [],
@@ -219,6 +222,7 @@ class DiscoveryEvent {
   });
 
   final bool isFound;
+  final bool browserReady;
   final String peerId;
   final String name;
   final String platformText;

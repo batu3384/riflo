@@ -8,6 +8,8 @@ import 'riflo_backend.dart';
 
 enum DirectoryStatus { starting, ready, failed }
 
+enum DiscoveryStatus { starting, browsing, unavailable }
+
 /// macOS DeviceDirectory semantiginin Flutter karsiligi: mDNS online kayitlari
 /// + kalici trust kayitlari tek cihaz listesinde birlesir.
 class RifloDirectory extends ChangeNotifier {
@@ -28,6 +30,7 @@ class RifloDirectory extends ChangeNotifier {
   );
 
   DirectoryStatus status = DirectoryStatus.starting;
+  DiscoveryStatus discoveryStatus = DiscoveryStatus.starting;
   String failureMessage = '';
   String localPeerId = '';
   LocalDeviceInfo localInfo = LocalDeviceInfo.empty;
@@ -69,7 +72,9 @@ class RifloDirectory extends ChangeNotifier {
       _rebuild();
       _discoverySub = backend.watchDevices().listen(
         _handleDiscovery,
-        onError: (_) {},
+        onError: (_) => _discoveryUnavailable(),
+        onDone: _discoveryUnavailable,
+        cancelOnError: true,
       );
       _hostSub = backend.watchHostEvents().listen((event) async {
         // kind="chat": trust/localinfo tazelemesi gerektirmez — mesaj dogrudan
@@ -104,7 +109,13 @@ class RifloDirectory extends ChangeNotifier {
   }
 
   void _handleDiscovery(DiscoveryEvent event) {
+    if (event.browserReady) {
+      discoveryStatus = DiscoveryStatus.browsing;
+      notifyListeners();
+      return;
+    }
     if (event.peerId == localPeerId) return;
+    discoveryStatus = DiscoveryStatus.browsing;
     if (event.isFound) {
       _online[event.peerId] = event;
       if (event.platformText.isNotEmpty) {
@@ -114,6 +125,13 @@ class RifloDirectory extends ChangeNotifier {
     } else {
       _online.remove(event.peerId);
     }
+    _rebuild();
+    notifyListeners();
+  }
+
+  void _discoveryUnavailable() {
+    discoveryStatus = DiscoveryStatus.unavailable;
+    _online.clear();
     _rebuild();
     notifyListeners();
   }
@@ -298,6 +316,29 @@ class RifloDirectory extends ChangeNotifier {
     await backend.forget(device.id);
     await refreshTrusted(notify: false);
     await refreshLocalInfo();
+  }
+
+  bool allowsWithoutApproval(String peerId) =>
+      _trusted[peerId]?.allowsWithoutApproval ?? false;
+
+  List<RifloDevice> get hostClients => [
+    for (final peer in _trusted.values)
+      if (peer.id != localPeerId)
+        RifloDevice(
+          id: peer.id,
+          name: peer.name,
+          platform: parseDevicePlatform(_platformMeta[peer.id], peer.name),
+          addresses: _online[peer.id]?.addresses ?? const [],
+          isPaired: true,
+        ),
+  ]..sort((a, b) => a.displayName.toLowerCase().compareTo(b.displayName.toLowerCase()));
+
+  Future<void> setPeerUnattended(String peerId, bool enabled) async {
+    try {
+      await backend.setPeerUnattended(peerId, enabled);
+    } finally {
+      await refreshTrusted();
+    }
   }
 
   Future<void> setSharingEnabled(bool enabled) async {

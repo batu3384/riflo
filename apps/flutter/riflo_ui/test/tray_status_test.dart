@@ -33,6 +33,9 @@ class _FakeBackend implements RifloBackend {
   Future<void> pairRemote(String peerId, String pin) async {}
   @override
   Future<void> forget(String peerId) async {}
+
+  @override
+  Future<void> setPeerUnattended(String peerId, bool enabled) async {}
   @override
   Future<void> setSharingEnabled(bool enabled) async {
     local = local.copyWith(sharingEnabled: enabled);

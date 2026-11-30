@@ -95,8 +95,15 @@ public enum L10n {
         "Başka ağdaki cihaza bağlan": "Connect to a device on another network",
         "Evden uzaktayken veya hücresel veride — QR ya da kimlikle, uçtan uca şifreli": "Away from home or on cellular — via QR or identity, end-to-end encrypted",
         "Yakında %d cihaz bulundu": "%d devices found nearby",
+        "Yakında 1 cihaz bulundu": "1 device found nearby",
         "Ağ taranıyor": "Scanning the network",
+        "Yakındaki cihazlar": "Nearby devices",
+        "Yerel ağ taraması başlatılıyor…": "Starting local discovery…",
+        "Yerel ağ taraması kullanılamıyor": "Local discovery is unavailable",
+        "Ağ bağlantınızı ve Riflo’nun Yerel Ağ iznini kontrol edin. Kimlikle bağlanmayı da deneyebilirsiniz.": "Check your network connection and Riflo’s Local Network permission. You can still try connecting by ID.",
+        "Kontrol etmek istediğiniz bilgisayarda Riflo’yu açın. Uzaktan erişimi etkinleştirin ve iki cihazın aynı ağda olduğundan emin olun.": "Open Riflo on the computer you want to control. Turn on remote access and make sure both devices are on the same network.",
         "%d cihaz · %d çevrimiçi": "%d devices · %d online",
+        "1 cihaz · %d çevrimiçi": "1 device · %d online",
         "Yakında bulundu": "Found nearby",
         "Eşleşmek için dokunun": "Tap to pair",
         "Kayıtlı cihazlar": "Saved devices",
@@ -167,6 +174,14 @@ public enum L10n {
         "Görüntü durdu": "Video paused",
         "Bağlantı ve ses sürüyor. Uygulamaya dönünce görüntü devam eder.": "Connection and audio continue. Video resumes when you return to the app.",
         "Görüntü bekleniyor…": "Waiting for video…",
+        "Görüntü alınamadı. Karşı cihazda ekran paylaşımını ve ekran kaydı izinlerini kontrol edin.": "No image was received. Check screen sharing and capture permissions on the other device.",
+        "Karşı cihaz bağlantıyı onaylamadı.": "The other device did not approve the connection.",
+        "Her bağlantıda onay gerekir": "Approval required every time",
+        "Onaysız bağlanabilir": "Can connect without approval",
+        "Onaysız bağlantıya izin ver": "Allow connections without approval",
+        "Onaysız bağlantıya izin verilsin mi?": "Allow connections without approval?",
+        "%@ bu bilgisayarı bağlantı başına onay almadan görebilir ve kontrol edebilir.": "%@ will be able to view and control this computer without asking each time.",
+        "Erişim tercihi kaydedilemedi.": "Access preference could not be saved.",
         "Bağlantı detayları": "Connection details",
         "Ağ gecikmesi %.1f ms": "Network latency %.1f ms",
         "Aktarım ilerlemesi": "Transfer progress",
@@ -274,6 +289,7 @@ public enum L10n {
         "Başlat menüsü": "Start menu",
         // -- RifloMac
         "Uzaktan erişim kapalı": "Remote access is off",
+        "Kimlikle bağlan": "Connect by ID",
         "%d cihaz bağlı": "%d devices connected",
         "İzin bekleniyor": "Waiting for permission",
         "Bağlantılara hazır": "Ready for connections",
@@ -373,6 +389,8 @@ extension RifloError {
             return L10n.s("Bağlantı karşı tarafça kapatıldı")
         case .untrustedByHost:
             return L10n.s("Karşı cihaz bu cihazı tanımıyor — yeniden eşleştirme gerekli. Eşleştirme kaydı temizlendi; cihaza dokunup yeni kod ile tekrar eşleştirin.")
+        case .approvalNotGranted:
+            return L10n.s("Karşı cihaz bağlantıyı onaylamadı.")
         case .unknown(let code):
             return L10n.f("Beklenmeyen hata (kod %d)", code)
         case .operationFailed(let message):

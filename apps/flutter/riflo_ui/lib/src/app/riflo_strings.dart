@@ -34,11 +34,21 @@ abstract final class S {
 
   static String get yourDevices => RifloL10n.t('yourDevices');
   static String get scanningNetwork => RifloL10n.t('scanningNetwork');
-  static String devicesFoundNearby(int count) =>
-      RifloL10n.f('devicesFoundNearby', {'count': count});
-  static String deviceSummary(int total, int online) =>
-      RifloL10n.f('deviceSummary', {'total': total, 'online': online});
+  static String get nearbyDevices => RifloL10n.t('nearbyDevices');
+  static String get discoveryStarting => RifloL10n.t('discoveryStarting');
+  static String get discoveryUnavailable => RifloL10n.t('discoveryUnavailable');
+  static String get discoveryUnavailableHint =>
+      RifloL10n.t('discoveryUnavailableHint');
+  static String get discoveryHint => RifloL10n.t('discoveryHint');
+  static String devicesFoundNearby(int count) => count == 1
+      ? RifloL10n.t('deviceFoundNearby')
+      : RifloL10n.f('devicesFoundNearby', {'count': count});
+  static String deviceSummary(int total, int online) => RifloL10n.f(
+    total == 1 ? 'deviceSummarySingle' : 'deviceSummary',
+    {'total': total, 'online': online},
+  );
   static String get connectOtherNetwork => RifloL10n.t('connectOtherNetwork');
+  static String get connectById => RifloL10n.t('connectById');
   static String get connectOtherNetworkDetail =>
       RifloL10n.t('connectOtherNetworkDetail');
   static String get foundNearby => RifloL10n.t('foundNearby');
@@ -134,6 +144,14 @@ abstract final class S {
   static String get startAtBoot => RifloL10n.t('startAtBoot');
   static String get startAtBootDetail => RifloL10n.t('startAtBootDetail');
   static String get askApproval => RifloL10n.t('askApproval');
+  static String get approvalRequired => RifloL10n.t('approvalRequired');
+  static String get unattendedAllowed => RifloL10n.t('unattendedAllowed');
+  static String get allowUnattended => RifloL10n.t('allowUnattended');
+  static String get confirmUnattended => RifloL10n.t('confirmUnattended');
+  static String unattendedWarning(String name) =>
+      RifloL10n.f('unattendedWarning', {'name': name});
+  static String get approvalNotGranted => RifloL10n.t('approvalNotGranted');
+  static String get videoStartupFailed => RifloL10n.t('videoStartupFailed');
   static String get askApprovalDetail => RifloL10n.t('askApprovalDetail');
   static String get blankDuringSessions => RifloL10n.t('blankDuringSessions');
   static String get blankDuringSessionsDetail =>

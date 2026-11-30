@@ -1,16 +1,61 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:riflo_ui/src/app/pairing_sheet.dart';
+import 'package:riflo_ui/src/app/riflo_l10n.dart';
 import 'package:riflo_ui/src/app/riflo_shell.dart';
 import 'package:riflo_ui/src/app/riflo_widgets.dart';
+import 'package:riflo_ui/src/app/session_page.dart';
 import 'package:riflo_ui/src/app/this_device_page.dart';
+import 'package:riflo_ui/src/app/video/video_stats.dart';
+import 'package:riflo_ui/src/app/video/video_texture_bridge.dart';
 import 'package:riflo_ui/src/data/device_directory.dart';
 import 'package:riflo_ui/src/data/device_model.dart';
 import 'package:riflo_ui/src/data/riflo_backend.dart';
+import 'package:riflo_ui/src/rust/api.dart' as frb;
+import 'package:riflo_ui/src/rust/frb_generated.dart';
 import 'package:riflo_ui/src/theme/riflo_theme.dart';
+
+class _SessionApi extends Fake implements RustLibApi {
+  bool acknowledged = false;
+  int disconnects = 0;
+  int activePolls = 0;
+
+  @override
+  Stream<frb.FrameDto> crateApiConnectDevice({required String peerHex}) =>
+      const Stream.empty();
+  @override
+  Future<void> crateApiDisconnectDevice() async => disconnects++;
+  @override
+  Future<bool> crateApiSessionIsActive() async {
+    activePolls++;
+    return acknowledged;
+  }
+
+  @override
+  Future<String> crateApiSessionConnectError() async => '';
+  @override
+  Future<void> crateApiRequestKeyframe() async {}
+  @override
+  Stream<frb.SessionEventDto> crateApiWatchSessionEvents() =>
+      const Stream.empty();
+  @override
+  Stream<frb.AudioPcmDto> crateApiWatchAudioPcm() => const Stream.empty();
+  @override
+  Future<double> crateApiSessionMeasureRttMs() async => -1;
+}
+
+class _NoImageRenderer extends Fake implements VideoTextureBridge {
+  @override
+  Future<int?> initialize() async => 1;
+  @override
+  Future<void> shutdown() async {}
+  @override
+  Future<DecodeCounters?> readCounters() async => null;
+}
 
 class FakeBackend implements RifloBackend {
   final StreamController<DiscoveryEvent> discovery =
@@ -72,6 +117,20 @@ class FakeBackend implements RifloBackend {
 
   @override
   Future<void> forget(String peerId) async => trusted.remove(peerId);
+
+  @override
+  Future<void> setPeerUnattended(String peerId, bool enabled) async {
+    final peer = trusted[peerId]!;
+    trusted[peerId] = TrustedPeerInfo(
+      id: peer.id,
+      name: peer.name,
+      pairedAtUnix: peer.pairedAtUnix,
+      lastUsedUnix: peer.lastUsedUnix,
+      revoked: peer.revoked,
+      allowsWithoutApproval: enabled,
+    );
+  }
+
   @override
   Future<void> setSharingEnabled(bool enabled) async {
     local = local.copyWith(sharingEnabled: enabled);
@@ -221,6 +280,47 @@ void main() {
     expect(find.text('Paired devices'), findsOneWidget);
   });
 
+  testWidgets('saved-device filtering keeps nearby discovery at large text', (
+    tester,
+  ) async {
+    RifloL10n.instance.debugSetPreference('tr');
+    addTearDown(() => RifloL10n.instance.debugSetPreference('system'));
+    tester.view.physicalSize = const Size(760, 800);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final (directory, backend) = await pumpShell(tester);
+    addTearDown(directory.dispose);
+    final savedId = id64('b');
+    backend.trusted[savedId] = TrustedPeerInfo(
+      id: savedId,
+      name: 'Saved computer',
+      pairedAtUnix: 1,
+      lastUsedUnix: 0,
+      revoked: false,
+    );
+    await directory.refreshTrusted();
+    backend.discovery.add(found(id64('c'), 'Nearby Mac'));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.text('Saved computer'), findsOneWidget);
+    expect(find.text('Yakındaki cihazlar'), findsOneWidget);
+    expect(find.text('Ağ taranıyor'), findsOneWidget);
+    final filter = find.byType(FilterBar);
+    final windows = find.descendant(of: filter, matching: find.text('Windows'));
+    await tester.ensureVisible(windows);
+    await tester.tap(windows);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    expect(find.text('Saved computer'), findsNothing);
+    expect(find.text('Nearby Mac'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('controlled banner disconnect-all backend terminate cagirir', (
     tester,
   ) async {
@@ -294,6 +394,123 @@ void main() {
     expect(await pumpClientDot(online: true), RifloColors.online);
   });
 
+  testWidgets('unattended access requires confirmation for the selected peer', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1200, 1100);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final backend = FakeBackend();
+    backend.local = backend.local.copyWith(sharingEnabled: true);
+    for (final (id, name) in [(id64('b'), 'Laptop'), (id64('c'), 'iPhone')]) {
+      backend.trusted[id] = TrustedPeerInfo(
+        id: id,
+        name: name,
+        pairedAtUnix: 1,
+        lastUsedUnix: 0,
+        revoked: false,
+      );
+    }
+    final directory = RifloDirectory(backend: backend, deviceName: 'Test Mac');
+    await directory.start();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildRifloTheme(),
+        home: Scaffold(body: ThisDevicePage(directory: directory)),
+      ),
+    );
+
+    expect(find.text('Approval required every time'), findsNWidgets(2));
+    final menus = find.byType(PopupMenuButton<bool>);
+    Future<void> animate() async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+    }
+
+    await tester.ensureVisible(menus.first);
+    await tester.tap(menus.first);
+    await animate();
+    await tester.tap(find.text('Allow connections without approval'));
+    await animate();
+    await tester.tap(find.text('Cancel'));
+    await animate();
+    expect(
+      backend.trusted.values.every((peer) => !peer.allowsWithoutApproval),
+      isTrue,
+    );
+
+    await tester.tap(menus.first);
+    await animate();
+    await tester.tap(find.text('Allow connections without approval'));
+    await animate();
+    await tester.tap(find.text('Allow'));
+    await animate();
+    expect(backend.trusted[id64('b')]!.allowsWithoutApproval, isFalse);
+    expect(backend.trusted[id64('c')]!.allowsWithoutApproval, isTrue);
+
+    await tester.tap(menus.first);
+    await animate();
+    await tester.tap(find.text('Ask for approval on every connection'));
+    await animate();
+    expect(find.text('Approval required every time'), findsNWidgets(2));
+    await tester.pumpWidget(const SizedBox.shrink());
+    directory.dispose();
+  });
+
+  testWidgets('session waits for approval, then fails if video never arrives', (
+    tester,
+  ) async {
+    final api = _SessionApi();
+    RustLib.initMock(api: api);
+    addTearDown(RustLib.dispose);
+    final readyChanges = <bool>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildRifloTheme(),
+        home: RemoteSessionPage(
+          device: RifloDevice(
+            id: id64('b'),
+            name: 'Test PC',
+            platform: DevicePlatform.windows,
+            isPaired: true,
+          ),
+          onClose: () {},
+          onVideoReadyChanged: readyChanges.add,
+          clipboardEnabled: false,
+          videoBridge: _NoImageRenderer(),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 25));
+    expect(
+      find.text('If prompted, select Allow on the other device.'),
+      findsOneWidget,
+    );
+    expect(readyChanges, isEmpty);
+    api.acknowledged = true;
+    for (var tick = 0; tick < 3; tick++) {
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+    }
+    expect(
+      find.text('Waiting for video…'),
+      findsOneWidget,
+      reason:
+          'Polls: ${api.activePolls}; text: '
+          '${tester.widgetList<Text>(find.byType(Text)).map((text) => text.data).toList()}',
+    );
+    expect(readyChanges, isEmpty);
+    await tester.pump(const Duration(seconds: 12));
+    await tester.pump();
+    expect(find.textContaining('No image was received.'), findsOneWidget);
+    expect(find.text('Try again'), findsOneWidget);
+    expect(readyChanges, isEmpty);
+    expect(api.disconnects, 2);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('library summary tek yuzeyde kalir ve paired-only sayar', (
     tester,
   ) async {
@@ -360,17 +577,13 @@ void main() {
     final id = id64('b');
     backend.discovery.add(found(id, 'Office Mac'));
     await tester.pump();
-    // Bos-durum kapisi radari minimum gorunum suresince tutar — icerik
-    // gecisi minVisible + crossfade sonrasi tamamlanir.
-    await tester.pump(const Duration(milliseconds: 2100));
     expect(find.text('Office Mac'), findsOneWidget);
-    expect(find.text('Found nearby'), findsOneWidget);
+    expect(find.text('1 device found nearby'), findsOneWidget);
+    expect(find.text('Nearby devices'), findsOneWidget);
     backend.discovery.add(DiscoveryEvent(isFound: false, peerId: id));
     await tester.pump();
-    // Icerik -> bos gecisi crossfade ile yapilir; fade suresi gecmeden
-    // eski icerik agacini terk etmez.
-    await tester.pump(const Duration(milliseconds: 300));
     expect(find.text('Office Mac'), findsNothing);
+    expect(find.text('Nearby devices'), findsOneWidget);
     expect(directory.devices, isEmpty);
   });
 
@@ -476,9 +689,15 @@ void main() {
       find.text('Kitchen PC wants to control this computer.'),
       findsOneWidget,
     );
-    await tester.tap(find.text('Allow'));
+    await tester.tap(find.text('Settings'), warnIfMissed: false);
     await tester.pump();
-    expect(backend.approvalResolutions, [(77, true)]);
+    expect(find.text('Connection request'), findsOneWidget);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(backend.approvalResolutions, [(77, false)]);
     expect(directory.pendingApproval, isNull);
     expect(find.text('Connection request'), findsNothing);
   });

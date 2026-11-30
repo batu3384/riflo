@@ -11,6 +11,7 @@ struct ThisMacView: View {
     var showsBackdrop: Bool = true
     @Bindable private var preferences = Preferences.shared
     @State private var copied = false
+    @State private var unattendedPeer: TrustedPeer?
 
     var body: some View {
         let _ = appLanguage
@@ -34,6 +35,14 @@ struct ThisMacView: View {
         .rifloHideScrollLine()
         .background { if showsBackdrop { AmbientBackground() } }
         .navigationTitle(L10n.s("Bu Mac"))
+        .alert(L10n.s("Onaysız bağlantıya izin verilsin mi?"), isPresented: Binding(
+            get: { unattendedPeer != nil }, set: { if !$0 { unattendedPeer = nil } }
+        ), presenting: unattendedPeer) { peer in
+            Button(L10n.s("Vazgeç"), role: .cancel) {}
+            Button(L10n.s("İzin Ver"), role: .destructive) { host.setPeerUnattended(peer, enabled: true) }
+        } message: { peer in
+            Text(L10n.f("%@ bu bilgisayarı bağlantı başına onay almadan görebilir ve kontrol edebilir.", peer.name.isEmpty ? L10n.s("Adsız cihaz") : peer.name))
+        }
         .onAppear { host.refreshPermissions(); host.refreshClients() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             host.refreshPermissions()
@@ -172,13 +181,25 @@ struct ThisMacView: View {
                     Image(systemName: "iphone.and.arrow.forward").foregroundStyle(.secondary).frame(width: 24)
                     VStack(alignment: .leading) {
                         Text(peer.name.isEmpty ? L10n.s("Adsız cihaz") : peer.name)
+                        Text(L10n.s(peer.allowsWithoutApproval ? "Onaysız bağlanabilir" : "Her bağlantıda onay gerekir"))
+                            .font(.caption).foregroundStyle(.secondary)
                         if let used = peer.lastUsed ?? peer.pairedAt {
                             Text(Riflo.relativeString(used)).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     Spacer()
-                    Button("\(L10n.s("Erişimi kaldır"))", role: .destructive) { host.revoke(peer) }
-                        .buttonStyle(.borderless)
+                    Menu {
+                        if peer.allowsWithoutApproval {
+                            Button(L10n.s("Her bağlantıda onay iste")) { host.setPeerUnattended(peer, enabled: false) }
+                        } else {
+                            Button(L10n.s("Onaysız bağlantıya izin ver")) { unattendedPeer = peer }
+                        }
+                        Button(L10n.s("Erişimi kaldır"), role: .destructive) { host.revoke(peer) }
+                    } label: {
+                        Label(L10n.s("Cihaz eylemleri"), systemImage: "ellipsis").labelStyle(.iconOnly)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
                 }
                 if peer.id != host.clients.last?.id { Divider() }
             }
@@ -189,10 +210,6 @@ struct ThisMacView: View {
         card(L10n.s("Seçenekler"), subtitle: nil) {
             SwitchRow(title: L10n.s("Mac açılınca Riflo'yu başlat"), detail: L10n.s("Mac yeniden başlasa da uzaktan erişim kendiliğinden açılır."),
                       isOn: Binding(get: { host.launchAtLogin }, set: { host.setLaunchAtLogin($0) }))
-            Divider()
-            SwitchRow(title: L10n.s("Her bağlantıda onay iste"), detail: L10n.s("Eşleşmiş cihazlar bile bağlanmadan önce burada onay bekler."),
-                      isOn: $preferences.requireApproval)
-                .onChange(of: preferences.requireApproval) { host.applyApprovalPolicy() }
             Divider()
             SwitchRow(title: L10n.s("Bağlantı bitince ekranı kilitle"), detail: nil, isOn: $preferences.lockOnSessionEnd)
             SwitchRow(title: L10n.s("Bağlantı sırasında ekranı karart"),

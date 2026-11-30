@@ -172,17 +172,6 @@ abstract final class RifloMotion {
   /// Oturum toolbar'i hareketsizlikte gizlenme suresi — `Task.sleep(seconds: 4)`.
   static const Duration chromeHideDelay = Duration(seconds: 4);
 
-  /// Bos-kutuphane radari minimum gorunum suresi. mDNS LAN'da ilk cihazi
-  /// 100-300ms icinde dusurdugu icin kapi olmadan radar flash'lanir; bos durum
-  /// en az bu kadar tutulur, icerik cikisi crossfade ile olur.
-  static const Duration emptyStateMinVisible = Duration(milliseconds: 1800);
-
-  /// Kutuphane header'i tarama mikro-gostergesinin ilk-tarama penceresi.
-  /// Discovery hic durmadigi icin "tarama aktif" kalici bir sinyal degildir;
-  /// gosterge yalniz sayfa acilisindaki ilk mDNS patlamasinin konservatif
-  /// ust sinirini temsil eder.
-  static const Duration scanWindow = Duration(seconds: 4);
-
   // Mesh arka plan drift parametreleri (Theme.swift mesh(at:)):
   // drift  = sin(t / 9)  * 0.08   — yatay/dikey kontrol noktasi kaymasi
   // drift2 = cos(t / 11) * 0.08

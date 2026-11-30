@@ -78,16 +78,16 @@ final class HostService {
         guard controller == nil else { return }
         let host = HostController()
         do {
-            try host.start(service: self)
             controller = host
+            try host.start(service: self, approvalHandler: approvalHandler(for: host))
             peerId = host.peerId
             onPeerId(peerId)
             running = true
             error = nil
             updateSleepAssertion()
-            applyApprovalPolicy()
             refreshClients()
         } catch {
+            controller = nil
             self.error = L10n.f("Uzaktan erişim başlatılamadı: %@", error.localizedDescription)
             running = false
         }
@@ -101,6 +101,7 @@ final class HostService {
         updateSleepAssertion()
         activeSessions = 0
         pendingApproval = nil
+        approvalQueue.removeAll()
     }
 
     // MARK: Uyku
@@ -121,19 +122,19 @@ final class HostService {
 
     // MARK: Onay
 
-    func applyApprovalPolicy() {
-        controller?.setupApprovalPolicy(require: preferences.requireApproval) { [weak self] peerHex, requestId in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let name = self.controller?.handleTrustedPeers.first { $0.id == peerHex }?.name
+    private func approvalHandler(for host: HostController) -> @Sendable (String, UInt32) -> Void {
+        { [weak self, weak host] peerHex, requestId in
+            Task { @MainActor [weak self, weak host] in
+                guard let self, let host, self.controller === host else { return }
+                let name = host.handleTrustedPeers.first { $0.id == peerHex }?.name
                 let approval = Approval(id: requestId, deviceName: name.flatMap { $0.isEmpty ? nil : $0 } ?? L10n.s("Bilinmeyen cihaz"))
                 // aynı anda ikinci istek gelirse ilki ezilmesin: sıraya alınır
                 if self.pendingApproval == nil { self.pendingApproval = approval } else { self.approvalQueue.append(approval) }
                 self.onPrompt()
                 // çekirdek 30 sn sonra isteği reddeder; panel ölü soruyla açık kalmasın
-                Task { [weak self] in
+                Task { [weak self, weak host] in
                     try? await Task.sleep(for: .seconds(30))
-                    guard let self else { return }
+                    guard let self, let host, self.controller === host else { return }
                     self.approvalQueue.removeAll { $0.id == requestId }
                     if self.pendingApproval?.id == requestId { self.advanceApproval() }
                 }
@@ -141,8 +142,8 @@ final class HostService {
         }
     }
 
-    func resolveApproval(_ allow: Bool) {
-        guard let pending = pendingApproval else { return }
+    func resolveApproval(_ allow: Bool, requestId: UInt32) {
+        guard let pending = pendingApproval, pending.id == requestId else { return }
         controller?.resolveApproval(pending.id, approved: allow)
         advanceApproval()
     }
@@ -260,6 +261,15 @@ final class HostService {
 
     func refreshClients() {
         clients = controller?.handleTrustedPeers ?? []
+    }
+
+    func setPeerUnattended(_ peer: TrustedPeer, enabled: Bool) {
+        do {
+            try controller?.setPeerUnattended(peer.id, enabled: enabled)
+        } catch {
+            self.error = L10n.s("Erişim tercihi kaydedilemedi.")
+        }
+        refreshClients()
     }
 
     /// Erişimi kaldırılan cihaz açık oturumda kalmasın: yalnızca o cihazın oturumu
