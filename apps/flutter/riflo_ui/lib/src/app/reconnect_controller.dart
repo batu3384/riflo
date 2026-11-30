@@ -54,32 +54,39 @@ class ReconnectController {
   final void Function(String error)? _classifyErrorText;
 
   int _attempt = 0;
+  int _generation = 0;
   bool _active = false;
   bool _inFlight = false;
   bool _userDisconnected = false;
+  bool _terminal = false;
 
   int get attempt => _attempt;
   bool get active => _active;
   bool get inFlight => _inFlight;
   bool get userDisconnected => _userDisconnected;
+  bool get terminal => _terminal;
 
   static Future<void> _defaultSleep(Duration delay) =>
       Future<void>.delayed(delay);
+
+  bool _isCurrent(int generation) =>
+      generation == _generation && _active && !_userDisconnected && !_terminal;
 
   /// Baglanti koptugu tespit edilince cagrilir. Zaten reconnect zinciri
   /// aktifse veya connect denemesi ucar ken no-op — webui'de kanitlanan
   /// paralel 1/4->2/4->1/4 zincir bug'inin yapisal karsisidir.
   void connectionDropped() {
-    if (_userDisconnected || _active || _inFlight) return;
+    if (_userDisconnected || _terminal || _active || _inFlight) return;
     _active = true;
     _attempt = 0;
-    unawaited(_run());
+    final generation = ++_generation;
+    unawaited(_run(generation));
   }
 
-  Future<void> _run() async {
-    while (_active && !_userDisconnected && _attempt < maxAttempts) {
+  Future<void> _run(int generation) async {
+    while (_isCurrent(generation) && _attempt < maxAttempts) {
       await _sleeper(backoff[_attempt]);
-      if (!_active || _userDisconnected) return;
+      if (!_isCurrent(generation)) return;
       _attempt++;
       _inFlight = true;
       _onAttempt?.call(_attempt);
@@ -89,9 +96,9 @@ class ReconnectController {
       } catch (_) {
         connected = false;
       } finally {
-        _inFlight = false;
+        if (generation == _generation) _inFlight = false;
       }
-      if (!_active || _userDisconnected) return;
+      if (!_isCurrent(generation)) return;
       if (connected) {
         _active = false;
         _attempt = 0;
@@ -99,8 +106,9 @@ class ReconnectController {
         return;
       }
     }
-    if (_active && !_userDisconnected) {
+    if (_isCurrent(generation)) {
       _active = false;
+      _terminal = true;
       _onFailed?.call(ReconnectFailureKind.network);
     }
   }
@@ -109,21 +117,25 @@ class ReconnectController {
   /// zinciri bekletmeden bitirir. Error text'i rust bridge'den pollanir —
   /// FRB stream API bootstrap hatasini normal stream error olarak tasimiyor.
   void failFastIfTerminal(String errorText) {
-    if (errorText.isEmpty) return;
+    if (errorText.isEmpty || _terminal) return;
     _classifyErrorText?.call(errorText);
     final kind = classifyReconnectError(errorText);
-    if (kind != ReconnectFailureKind.network) {
+    if (kind != ReconnectFailureKind.network && _active) {
       _active = false;
+      _terminal = true;
+      _inFlight = false;
+      _generation++;
       _onFailed?.call(kind);
     }
   }
 
   /// Kullanici disconnect'i — tum timer zincirlerini oldurur ve sonraki drop
-  /// bildirimlerini yoksayar. Manual try-again yeni controller/page akisina
-  /// aittir; mevcut zincir kullanici iptalinden dirilmez.
+  /// bildirimlerini yoksayar. Generation artisi, iptal edilmeden once baslamis
+  /// async denemenin gec completion'inin zinciri diriltmesini de engeller.
   void cancel({required bool userInitiated}) {
     if (userInitiated) _userDisconnected = true;
     _active = false;
+    _generation++;
   }
 
   /// Manual reconnect/onConnected sonrasi watchdog'un tekrar devreye
@@ -133,5 +145,7 @@ class ReconnectController {
     _attempt = 0;
     _inFlight = false;
     _userDisconnected = false;
+    _terminal = false;
+    _generation++;
   }
 }

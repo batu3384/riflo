@@ -137,7 +137,9 @@ async fn untrusted_rejection_is_distinguishable_for_self_heal() {
             // doğrula (close frame'in ulaştığının kanıtı)
             let text = format!("{err}");
             assert!(
-                text.contains("untrusted") || text.contains("1380319233") || text.contains("closed"),
+                text.contains("untrusted")
+                    || text.contains("1380319233")
+                    || text.contains("closed"),
                 "connect hatası auth rejection izi taşımıyor: {text}"
             );
         }
@@ -936,7 +938,11 @@ async fn full_session_video_input_cursor_and_telemetry() {
             .flatten();
         let Some(datagram) = datagram else { continue };
         speaker.insert_datagram(&datagram, 0).expect("insert mic");
-        if speaker.pop_playout().iter().any(|sample| sample.abs() > 200) {
+        if speaker
+            .pop_playout()
+            .iter()
+            .any(|sample| sample.abs() > 200)
+        {
             heard = true;
             break;
         }
@@ -1227,7 +1233,12 @@ async fn file_browser_lists_places_and_pulls() {
     let host_endpoint = pair.host;
     let host_accept = tokio::spawn(async move {
         let conn = host_endpoint.accept().await.expect("accept conn");
-        file_accept_loop(conn, std::sync::Arc::new(|_| {}), std::sync::Arc::new(|_, _, _, _| {})).await;
+        file_accept_loop(
+            conn,
+            std::sync::Arc::new(|_| {}),
+            std::sync::Arc::new(|_, _, _, _| {}),
+        )
+        .await;
     });
 
     let client_conn = timeout(Duration::from_secs(5), pair.client.connect(&pair.host_peer))
@@ -1264,7 +1275,9 @@ async fn file_browser_lists_places_and_pulls() {
     let names: Vec<_> = entries.iter().map(|entry| entry.name.as_str()).collect();
     assert!(names.contains(&"notes.txt"), "listede dosya yok: {names:?}");
     assert!(
-        entries.iter().any(|entry| entry.name == "alt" && entry.is_dir),
+        entries
+            .iter()
+            .any(|entry| entry.name == "alt" && entry.is_dir),
         "listede klasör yok: {names:?}"
     );
 
@@ -1280,10 +1293,13 @@ async fn file_browser_lists_places_and_pulls() {
     let placed = std::fs::read(dir.join("yukleme.bin")).unwrap_or_default();
     assert_eq!(placed, b"yuklendi");
 
-    timeout(Duration::from_secs(5), request_pull(&client_conn, notes.to_str().unwrap()))
-        .await
-        .expect("pull timeout")
-        .expect("pull");
+    timeout(
+        Duration::from_secs(5),
+        request_pull(&client_conn, notes.to_str().unwrap()),
+    )
+    .await
+    .expect("pull timeout")
+    .expect("pull");
     let mut waited = 0;
     while waited < 5000 && std::fs::read(&pulled).unwrap_or_default() != b"riflo-not" {
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -2218,19 +2234,19 @@ async fn reverse_asymmetry_trusted_client_can_still_pair() {
                 .map(|key| host_peers.contains(&key))
                 .unwrap_or(false);
             assert!(is_trusted, "senaryo geregi host client'i trusted bilmeli");
-            let probe = timeout(
-                Duration::from_millis(2000),
-                conn.accept_bi_stream(),
-            )
-            .await;
+            let probe = timeout(Duration::from_millis(2000), conn.accept_bi_stream()).await;
             match probe {
-                Ok(Ok((StreamKind::Pairing, send, recv))) => {
-                    handle_pairing_stream(
-                        &conn, &pairing, &host_peers, &host_pub, "test-host", send, recv,
-                    )
-                    .await
-                    .expect("handle pairing stream")
-                }
+                Ok(Ok((StreamKind::Pairing, send, recv))) => handle_pairing_stream(
+                    &conn,
+                    &pairing,
+                    &host_peers,
+                    &host_pub,
+                    "test-host",
+                    send,
+                    recv,
+                )
+                .await
+                .expect("handle pairing stream"),
                 Ok(Ok((kind, send, recv))) => {
                     conn.pushback_bi_stream(kind, send, recv).await;
                     panic!("pairing senaryosunda session stream'i gelmemeli");
@@ -2262,7 +2278,10 @@ async fn reverse_asymmetry_trusted_client_can_still_pair() {
         .expect("join");
     assert!(host_outcome, "host pairing'i kabul etmeli");
     assert!(
-        host_peers.records().expect("records").iter()
+        host_peers
+            .records()
+            .expect("records")
+            .iter()
             .any(|rec| rec.public_key == client_identity.public_key()
                 && rec.metadata.name == "test-client"),
         "pairing ismi trust kaydina yazilmali"
@@ -2307,7 +2326,11 @@ async fn pushback_stream_survives_to_session_accept() {
         .await
         .expect("reaccept timeout")
         .expect("reaccept");
-    assert_eq!(kind2, StreamKind::Control, "pushback stream ayni kind ile donmeli");
+    assert_eq!(
+        kind2,
+        StreamKind::Control,
+        "pushback stream ayni kind ile donmeli"
+    );
     // stream canli mi — client tarafina frame yazilabilmeli
     write_frame(&mut send2, 1, 0, b"ping").await.expect("write");
     let _ = send2.finish();
@@ -2452,8 +2475,7 @@ async fn client_session_succeeds_with_host_hello_ack() {
 
     let (hv_tx, _hv) = tokio::sync::mpsc::channel(64);
     let (ha_tx, _ha) = tokio::sync::mpsc::channel(64);
-    let _host_dispatch =
-        riflo_net::DatagramDispatcher::start(host_conn.clone(), hv_tx, ha_tx);
+    let _host_dispatch = riflo_net::DatagramDispatcher::start(host_conn.clone(), hv_tx, ha_tx);
     let (cv_tx, cv_rx) = tokio::sync::mpsc::channel(64);
     let (ca_tx, ca_rx) = tokio::sync::mpsc::channel(64);
     let client_dispatch = Arc::new(riflo_net::DatagramDispatcher::start(
@@ -2533,8 +2555,7 @@ async fn early_control_messages_survive_ack_wait() {
 
     let (hv_tx, _hv) = tokio::sync::mpsc::channel(64);
     let (ha_tx, _ha) = tokio::sync::mpsc::channel(64);
-    let _host_dispatch =
-        riflo_net::DatagramDispatcher::start(host_conn.clone(), hv_tx, ha_tx);
+    let _host_dispatch = riflo_net::DatagramDispatcher::start(host_conn.clone(), hv_tx, ha_tx);
     let (cv_tx, cv_rx) = tokio::sync::mpsc::channel(64);
     let (ca_tx, ca_rx) = tokio::sync::mpsc::channel(64);
     let client_dispatch = Arc::new(riflo_net::DatagramDispatcher::start(
@@ -2546,7 +2567,11 @@ async fn early_control_messages_survive_ack_wait() {
     // host: stream'leri accept edip Hello + MonitorList'i arka arkaya basar —
     // client ack beklerken MonitorList de gelir, düşürülmemeli
     tokio::spawn(async move {
-        for expected in [StreamKind::Control, StreamKind::Input, StreamKind::Clipboard] {
+        for expected in [
+            StreamKind::Control,
+            StreamKind::Input,
+            StreamKind::Clipboard,
+        ] {
             let Ok((kind, send, _recv)) = host_conn.accept_bi_stream().await else {
                 return;
             };
@@ -2559,7 +2584,9 @@ async fn early_control_messages_survive_ack_wait() {
                 };
                 let mut wire = BytesMut::new();
                 encode_control_frame(&hello, &mut wire).expect("encode hello");
-                write_encoded_frame(&mut send, &wire).await.expect("write hello");
+                write_encoded_frame(&mut send, &wire)
+                    .await
+                    .expect("write hello");
                 let list = ControlMessage::MonitorList {
                     monitors: vec![riflo_protocol::MonitorInfo {
                         monitor_id: 0,
@@ -2574,7 +2601,9 @@ async fn early_control_messages_survive_ack_wait() {
                 };
                 let mut wire2 = BytesMut::new();
                 encode_control_frame(&list, &mut wire2).expect("encode list");
-                write_encoded_frame(&mut send, &wire2).await.expect("write list");
+                write_encoded_frame(&mut send, &wire2)
+                    .await
+                    .expect("write list");
                 // send stream'i test sonuna dek canlı tut — düşerse client recv error'üne düşer
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 drop(send);
@@ -2664,10 +2693,14 @@ async fn client_session_never_succeeds_against_pairing_armed_untrusted_host() {
     tokio::spawn({
         let pairing = Arc::clone(&pairing);
         async move {
-            let conn = host_accept.accept().await.expect("accept — armed policy geçirir");
-            let paired = handle_pairing_connection(&conn, &pairing, &host_peers, &host_pub, "test-host")
+            let conn = host_accept
+                .accept()
                 .await
-                .unwrap_or(false);
+                .expect("accept — armed policy geçirir");
+            let paired =
+                handle_pairing_connection(&conn, &pairing, &host_peers, &host_pub, "test-host")
+                    .await
+                    .unwrap_or(false);
             if !paired {
                 conn.close(riflo_net::CONNECTION_CLOSE_AUTH_FAILURE, b"untrusted peer");
             }
@@ -2677,7 +2710,10 @@ async fn client_session_never_succeeds_against_pairing_armed_untrusted_host() {
         }
     });
 
-    let client_conn = client.connect(&host_peer).await.expect("connect — client host'u trusted biliyor");
+    let client_conn = client
+        .connect(&host_peer)
+        .await
+        .expect("connect — client host'u trusted biliyor");
     let (cv_tx, cv_rx) = tokio::sync::mpsc::channel(64);
     let (ca_tx, ca_rx) = tokio::sync::mpsc::channel(64);
     let client_dispatch = Arc::new(riflo_net::DatagramDispatcher::start(
@@ -2708,7 +2744,10 @@ async fn client_session_never_succeeds_against_pairing_armed_untrusted_host() {
     );
     // close inmişken kurulum hatası da typed olmalı — yeniden sınıflandırma aynı
     // hatayı üretmeli (uygulama katmanının self-heal probe'u bu sinyale dayanır)
-    if matches!(err, NetError::HostRejectedUntrusted | NetError::ClosedBeforeAck(_)) {
+    if matches!(
+        err,
+        NetError::HostRejectedUntrusted | NetError::ClosedBeforeAck(_)
+    ) {
         // ideal: typed close-aware error
     } else {
         eprintln!("not: close inmeden yakalanan erken-stage hata: {err}");
@@ -3215,6 +3254,94 @@ async fn abandoned_connect_attempt_closes_connection_deterministically() {
     .expect("retry timeout")
     .expect("retry connect");
     assert!(!retry.session.connection().is_closed());
+}
+
+/// User-disconnect regression: cancelling an in-flight attempt completes it as
+/// `ConnectSuperseded` and closes the half-open host connection deterministically.
+/// Without an explicit cancellation path the application could only abandon the
+/// future; a late ack could still create a zombie session after disconnect.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_attempt_terminates_inflight_handshake_without_zombie() {
+    use riflo_net::{ClientConnector, NetError};
+
+    let pair = endpoint_pair().await;
+    let (_host_task, mut events) = spawn_test_host_selective(&pair.host, |_| None);
+    let connector = ClientConnector::new(pair.client.clone());
+
+    let attempt = tokio::spawn({
+        let connector = connector.clone();
+        let peer = pair.host_peer.clone();
+        let (video_tx, audio_tx, pipeline) = null_connect_parts();
+        async move {
+            connector
+                .connect(
+                    &peer,
+                    video_tx,
+                    audio_tx,
+                    pipeline,
+                    riflo_core::ReassemblerConfig::default(),
+                )
+                .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(
+        connector.cancel_attempt(&pair.host_peer.peer_id),
+        "in-flight attempt cancellation should be acknowledged"
+    );
+
+    let result = timeout(Duration::from_secs(3), attempt)
+        .await
+        .expect("cancelled attempt join timeout")
+        .expect("cancelled attempt join");
+    assert!(
+        matches!(result, Err(NetError::ConnectSuperseded)),
+        "cancelled attempt must terminate as typed superseded"
+    );
+    assert!(
+        wait_closed_event(&mut events, 1, Duration::from_secs(2))
+            .await
+            .is_some(),
+        "cancelled half-open connection must close on the host — zombie session"
+    );
+}
+
+/// External cancellation regression: a token already cancelled before connector
+/// registration must win the biased select. This is the fire-and-forget bridge
+/// race — user disconnect can land before the peer attempt entry exists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn external_cancellation_before_registration_wins_without_attempt() {
+    use riflo_net::{ClientConnector, NetError};
+
+    let pair = endpoint_pair().await;
+    let (_host_task, mut events) = spawn_test_host(&pair.host, Duration::ZERO);
+    let connector = ClientConnector::new(pair.client.clone());
+    let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+    cancel_tx.send(true).expect("external cancel receiver");
+
+    let (video_tx, audio_tx, pipeline) = null_connect_parts();
+    let result = timeout(
+        Duration::from_secs(2),
+        connector.connect_with_cancellation(
+            &pair.host_peer,
+            video_tx,
+            audio_tx,
+            pipeline,
+            riflo_core::ReassemblerConfig::default(),
+            cancel_rx,
+        ),
+    )
+    .await
+    .expect("external cancellation should not wait for ack timeout");
+    assert!(
+        matches!(result, Err(NetError::ConnectSuperseded)),
+        "pre-cancelled external token must produce typed superseded"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        events.try_recv().is_err(),
+        "biased cancellation should prevent even the first host accept"
+    );
 }
 
 /// Item 3: canlı oturum varken ikinci connect coalesce-by-refusal — typed

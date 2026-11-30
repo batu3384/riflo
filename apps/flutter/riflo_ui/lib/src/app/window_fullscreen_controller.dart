@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -30,10 +32,18 @@ bool isFullscreenShortcut(
 
 /// `riflo/window` fullscreen durum kontroloru.
 ///
-/// Kanal method-call handler'i WindowsCaptionController'a aittir; bu controller
-/// handler'i ezmez. Fullscreen transition'lari yalnizca bu API uzerinden
-/// baslatildigi icin method sonuclari authoritative state tasir; acilista da
-/// `getFullscreenState` ile native taraf sorgulanir.
+/// Pencere durumu herhangi bir session widget'indan uzun omurludur; bu
+/// yuzden production'da [shared] instance kullanilir. Session-page bazli
+/// instance'lar reconnect churn'unda dispose/exit yarışı yaratıyordu:
+/// dispose() icindeki unawaited exit, `_disposed` bayragi await sonrasi
+/// erken-return'a yol actigi icin native'e hic ulasmiyordu ve kullanici
+/// F11 yakalayicisi olmayan borderless fullscreen'de kalabiliyordu.
+///
+/// Transition'lar serialize edilir: her istek zincire biner, target
+/// execution aninda cozulur (toggle icin kritik — cagri anindaki bayat
+/// state yerine zincirin o noktasindaki gercek state kullanilir). Hicbir
+/// kullanici niyeti sessizce dusurulmez; busy-drop yoktur. Zaten hedef
+/// state'teysek native round-trip atlanir.
 class WindowFullscreenController extends ChangeNotifier {
   WindowFullscreenController({bool? supported, WindowMethodInvoker? invoker})
     : _supportedOverride = supported,
@@ -42,17 +52,20 @@ class WindowFullscreenController extends ChangeNotifier {
 
   static const MethodChannel channel = MethodChannel('riflo/window');
 
+  /// Production instance'i — pencere omru boyunca tek. Testler kendi
+  /// instance'larini invoker override ile kurar; bu alana dokunmaz.
+  static final WindowFullscreenController shared = WindowFullscreenController();
+
   final bool? _supportedOverride;
   final WindowMethodInvoker? _invoker;
 
   bool _isFullscreen = false;
-  bool _busy = false;
   bool _disposed = false;
   Future<void>? _startQuery;
+  Future<void> _transitionChain = Future<void>.value();
 
   bool get isSupported => _supportedOverride ?? defaultFullscreenSupported();
   bool get isFullscreen => _isFullscreen;
-  bool get busy => _busy;
 
   Future<void> start() {
     if (!isSupported || _disposed) return Future<void>.value();
@@ -71,29 +84,52 @@ class WindowFullscreenController extends ChangeNotifier {
     }
   }
 
-  Future<bool> enterFullscreen() => _setFullscreen(true);
-  Future<bool> exitFullscreen() => _setFullscreen(false);
-  Future<bool> toggleFullscreen() => _setFullscreen(!_isFullscreen);
+  Future<bool> enterFullscreen() => _scheduleTransition(() => true);
+  Future<bool> exitFullscreen() => _scheduleTransition(() => false);
 
-  Future<bool> _setFullscreen(bool target) async {
+  /// Toggle target'i execution aninda cozulur — zincirde oncesinde baska
+  /// transition varsa onun sonucu baz alinir, cagri anindaki bayat state
+  /// degil. Ard arda hizli F11'ler enter+exit cifti olarak dogru sirayla
+  /// isler.
+  Future<bool> toggleFullscreen() => _scheduleTransition(() => !_isFullscreen);
+
+  /// Her transition zincire biner ve sirayla calisir. Zincir hicbir zaman
+  /// hata ile kirilmaz; tek transition'in failure'i sonrakileri engellemez.
+  Future<bool> _scheduleTransition(bool Function() resolveTarget) {
+    final completer = Completer<bool>();
+    _transitionChain = _transitionChain.then((_) async {
+      try {
+        completer.complete(await _runTransition(resolveTarget));
+      } catch (error) {
+        debugPrint('window fullscreen transition scheduling failed: $error');
+        completer.complete(_isFullscreen);
+      }
+    });
+    return completer.future;
+  }
+
+  Future<bool> _runTransition(bool Function() resolveTarget) async {
     if (!isSupported || _disposed) return _isFullscreen;
     final initialQuery = _startQuery;
     if (initialQuery != null) await initialQuery;
-    if (_busy || _disposed) return _isFullscreen;
-    _busy = true;
-    var next = _isFullscreen;
+    if (_disposed) return _isFullscreen;
+    final target = resolveTarget();
+    if (target == _isFullscreen) {
+      // Zaten hedef state'teyiz — native round-trip israf; ustelik native
+      // taraf da ayni sekilde no-op donerdi.
+      return _isFullscreen;
+    }
     try {
       final result = await _invoke(
         target ? 'enterFullscreen' : 'exitFullscreen',
       );
-      next = fullscreenStateFromResult(result) ?? target;
+      final next = fullscreenStateFromResult(result) ?? target;
       _apply(next);
+      return next;
     } catch (error) {
       debugPrint('window fullscreen transition failed: $error');
-    } finally {
-      _busy = false;
+      return _isFullscreen;
     }
-    return next;
   }
 
   Future<Object?> _invoke(String method) {
@@ -125,3 +161,4 @@ class WindowFullscreenController extends ChangeNotifier {
     super.dispose();
   }
 }
+

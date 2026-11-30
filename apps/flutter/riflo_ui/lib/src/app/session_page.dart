@@ -102,9 +102,11 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
 
   /// Windows borderless fullscreen koprusu. MethodChannel yalniz Windows
   /// runner'da vardir; diger platformlarda controller unsupported kalir ve
-  /// hicbir UI/klavye davranisi degismez.
-  late final WindowFullscreenController _windowFullscreen =
-      WindowFullscreenController();
+  /// hicbir UI/klavye davranisi degismez. Pencere durumu session widget'indan
+  /// uzun omurludur — shared instance kullanilir; reconnect/session churn'unda
+  /// dispose yarisi olusmaz ve exit her zaman native'e ulasir.
+  final WindowFullscreenController _windowFullscreen =
+      WindowFullscreenController.shared;
 
   /// Down'i yerel yakalanan shortcut tuslarinin up/repeat eventleri de uzaga
   /// kacmaz; aksi halde host yarim key-pair gorur.
@@ -121,6 +123,12 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   late final ReconnectController _reconnect;
   DateTime _connectStartedAt = DateTime.now();
   DateTime _lastWireAt = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _lastGeometryChange = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// Connect/reconnect generation'ı. FRB cancellation event loop timing'ine
+  /// bağlı olduğundan eski subscription bir süre daha event teslim edebilir;
+  /// stale teslimat yeni oturumun sequence/backpressure state'ini kirletmez.
+  int _connectSerial = 0;
 
   StreamSubscription<FrameDto>? _frames;
   Timer? _statsTimer;
@@ -152,6 +160,11 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   /// Bu esik uzerinde recovery: delta zincirini decode etmeye devam etmek
   /// hem israf hem bellek birikimi — ilk keyframe'e kadar drop etmek dogru.
   static const int _congestionThreshold = 8;
+
+  /// Resize/fullscreen sırasında raster ve input geometry kısa süreliğine
+  /// yeniden oturur. Bu pencerede video sessizliği/decoder stall'ı bağlantı
+  /// kopması sayılmaz; QUIC close sinyali grace'den etkilenmez.
+  static const Duration _geometrySettlingGrace = Duration(seconds: 3);
 
   /// Decode stall sayaci: wire akiyor ama decoded artmiyorsa decoder akisi
   /// yutmus olabilir (windows webui'de kanitlanan bug sinifi) — ardisik 3
@@ -189,7 +202,42 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     unawaited(_connect());
   }
 
+  /// Önceki wire bağlantısını sahiplik sırasıyla söndürür: önce rust handshake/
+  /// session invalidate edilir, sonra Dart subscription kapatılır. Ters sırada
+  /// sessiz bir stream'de cancel, rust tarafı close postlayana kadar asılı
+  /// kalabilir. Timeout yalnızca son çaredir; serial gate stale eventleri yine
+  /// de güvenli şekilde yok sayar.
+  Future<void> _teardownWireConnection() async {
+    try {
+      await disconnectDevice().timeout(const Duration(seconds: 2));
+    } catch (_) {}
+    final subscription = _frames;
+    _frames = null;
+    if (subscription != null) {
+      try {
+        await subscription.cancel().timeout(const Duration(seconds: 2));
+      } catch (_) {}
+    }
+  }
+
+  StreamSubscription<FrameDto> _listenToFrames(
+    int serial, {
+    void Function(Object error)? onError,
+  }) {
+    return connectDevice(peerHex: widget.device.id).listen(
+      (frame) {
+        if (serial == _connectSerial && !_closing) _onWireFrame(frame);
+      },
+      onError: onError == null
+          ? null
+          : (Object error) {
+              if (serial == _connectSerial && !_closing) onError(error);
+            },
+    );
+  }
+
   Future<void> _connect() async {
+    final serial = ++_connectSerial;
     _connectStartedAt = DateTime.now();
     _lastWireAt = DateTime.fromMillisecondsSinceEpoch(0);
     _statsTimer?.cancel();
@@ -211,14 +259,17 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     _inFlightSends = 0;
     _stalledPolls = 0;
     _lastDecodedSample = -1;
+    await _teardownWireConnection();
+    if (_closing || serial != _connectSerial) return;
     try {
       _textureId = await _bridge.initialize();
     } catch (_) {
       // Native renderer plugin'i olmayan test target'inda wire sayimi yine calisir.
     }
+    if (_closing || serial != _connectSerial) return;
     try {
-      _frames = connectDevice(peerHex: widget.device.id).listen(
-        _onWireFrame,
+      _frames = _listenToFrames(
+        serial,
         onError: (Object error) {
           debugPrint('session stream error: $error');
           _session.markFailed();
@@ -328,11 +379,9 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   /// tazelenir. FRB connect stream'i bootstrap hatasini dondurmedigi icin
   /// kisa ack penceresi sonrasi rust slotundaki active/error durumu pollanir.
   Future<bool> _attemptReconnect() async {
-    await _frames?.cancel();
-    _frames = null;
-    try {
-      await disconnectDevice();
-    } catch (_) {}
+    final serial = ++_connectSerial;
+    await _teardownWireConnection();
+    if (_closing) return false;
     _controller.reset();
     _sampler.reset();
     _firstVideoStatsTimer?.cancel();
@@ -346,14 +395,24 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     _connectStartedAt = DateTime.now();
     _lastWireAt = DateTime.fromMillisecondsSinceEpoch(0);
     try {
-      _frames = connectDevice(peerHex: widget.device.id).listen(_onWireFrame);
-      // Relay/internet path'i LAN'dan yavas olabilir; tek kisa bekleme gecerli
-      // connect'i yanlis negative sayar. 2.5sn icinde 500ms aralikla ack poll.
-      for (var poll = 0; poll < 5; poll++) {
+      _frames = _listenToFrames(serial);
+      // Deneme sahiplik açısından bounded olmalı: eski rust handshake'i hâlâ
+      // uçarken zincir yeni deneme başlatırsa host'ta paralel accept/session
+      // fırtınası oluşur. Trusted-host ack'i normalde hızlıdır; 10sn relay
+      // gecikmesini kapsar, 35sn'lik pairing-approval timeout'u ise ilk connect
+      // watchdog'unun konusudur.
+      for (var poll = 0; poll < 20; poll++) {
         await Future<void>.delayed(const Duration(milliseconds: 500));
+        if (_closing || serial != _connectSerial) return false;
         if (await sessionIsActive()) return true;
+        final connectError = await sessionConnectError();
+        if (connectError.isNotEmpty) {
+          _reconnect.failFastIfTerminal(connectError);
+          await _teardownWireConnection();
+          return false;
+        }
       }
-      _reconnect.failFastIfTerminal(await sessionConnectError());
+      await _teardownWireConnection();
     } catch (_) {}
     return false;
   }
@@ -381,6 +440,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
 
   Future<void> _pollStats() async {
     if (!mounted || _closing) return;
+    final reconnecting = _reconnect.active || _reconnect.inFlight;
     // İlk connect'te stream nesnesi bağlantı kanıtı değildir; host ack'i
     // session slot'una düşünce chrome ve session katmanları başlar.
     if (!_started) {
@@ -388,35 +448,72 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
         if (await sessionIsActive()) _markSessionStarted();
       } catch (_) {}
     }
-    // QUIC close + 5sn video-stall watchdog. Statik ekran capture'i bile
-    // production encoderda periyodik kare akar; wire'in 5sn susmasi kopmadir.
-    // İlk connect henüz ack almamışken de çalışır — aksi halde offline cihaz
-    // watchdog penceresine hiç girmez.
+
     var dropped = false;
+    // FRB stream bootstrap hatasını Dart error callback'ine taşımaz; rust
+    // error slot'u ilk connect'in offline/untrusted sonucunu burada görünür
+    // kılar. Network hatası reconnect zincirine, terminal auth hatası ise
+    // retry edilmeyen failure UI'ya gider.
+    if (!_started && !reconnecting && !_failed) {
+      try {
+        final connectError = await sessionConnectError();
+        if (connectError.isNotEmpty) {
+          final kind = classifyReconnectError(connectError);
+          if (kind == ReconnectFailureKind.network) {
+            dropped = true;
+          } else {
+            _session.markFailed();
+            if (mounted) {
+              setState(() {
+                _failed = true;
+                _untrusted = kind == ReconnectFailureKind.untrusted;
+                _status = _untrusted ? S.untrustedHost : S.connectionFailed;
+              });
+            }
+            return;
+          }
+        }
+      } catch (_) {}
+    }
+
     try {
       // Slot henuz kurulmamisken ilk connect'in gecikmesi kopma sayilmaz;
       // close sinyali yalnizca daha once wire kurulmus oturumda drop kaniti.
-      dropped = _wireCount > 0 && await sessionIsClosed();
+      dropped = dropped || (_wireCount > 0 && await sessionIsClosed());
     } catch (_) {}
-    final silentFor = DateTime.now().difference(_lastWireAt);
+    final now = DateTime.now();
+    final geometrySettling =
+        now.difference(_lastGeometryChange) < _geometrySettlingGrace;
+    final silentFor = now.difference(_lastWireAt);
+    // Host ack timeout'u rust tarafında 35sn (approval akışı). 8sn'lik eski
+    // eşik meşru onay bekleyen connect'i yanlış negative sayıp zincirin
+    // parallel attempt üretmesine zemin hazırlıyordu.
     final initialTimeout =
         _wireCount == 0 &&
-        DateTime.now().difference(_connectStartedAt) >
-            const Duration(seconds: 8);
-    if ((_wireCount > 0 && silentFor > const Duration(seconds: 5)) ||
+        now.difference(_connectStartedAt) > const Duration(seconds: 40);
+    if ((_wireCount > 0 &&
+            silentFor > const Duration(seconds: 5) &&
+            !geometrySettling) ||
         initialTimeout) {
       dropped = true;
     }
-    if (dropped) _reconnect.connectionDropped();
+    // Terminal failure gerçekten terminaldir: stats timer yaşamaya devam etse
+    // bile kapalı oturum her poll'de yeni reconnect zinciri doğuramaz.
+    if (dropped && !_failed && !reconnecting) {
+      _reconnect.connectionDropped();
+    }
     try {
       final counters = await _bridge.readCounters();
       if (counters == null) return;
       _sampler.sample(counters);
 
       // Stall tespiti: wire akiyorken decode uretimi durdu — decoder akisi
-      // yutuyor olabilir. Keyframe istegiyle recovery dener; host zaten
-      // periyodik keyframe uretir, istek recovery latency'sini kisaltir.
-      if (_wireCount > 0 && counters.decoded == _lastDecodedSample) {
+      // yutuyor olabilir. Reconnect/terminal failure ve geometry settling
+      // sırasında sayaç beslenmez; aksi halde recovery watchdog'u ölü oturumu
+      // tekrar tekrar canlandırmaya çalışır.
+      final stallEligible =
+          _wireCount > 0 && !reconnecting && !_failed && !geometrySettling;
+      if (stallEligible && counters.decoded == _lastDecodedSample) {
         _stalledPolls++;
         if (_stalledPolls >= 3) {
           _stalledPolls = 0;
@@ -463,6 +560,7 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
   Future<void> _close() async {
     if (_closing) return;
     _closing = true;
+    _connectSerial++;
     _reconnect.cancel(userInitiated: true);
     // host'ta basili tus/dugme kalmamali — kapanis once release gonderir
     _session.releaseAllInputs();
@@ -471,23 +569,20 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     if (_windowFullscreen.isFullscreen) {
       await _windowFullscreen.exitFullscreen();
     }
-    await _frames?.cancel();
     _statsTimer?.cancel();
     _firstVideoStatsTimer?.cancel();
     try {
       await _bridge.shutdown();
     } catch (_) {}
     unawaited(_audio.dispose());
-    try {
-      await disconnectDevice();
-    } catch (_) {}
+    await _teardownWireConnection();
     widget.onClose();
   }
 
   @override
   void dispose() {
     _closing = true;
-    unawaited(_frames?.cancel() ?? Future<void>.value());
+    _connectSerial++;
     _statsTimer?.cancel();
     _firstVideoStatsTimer?.cancel();
     if (_windowFullscreen.isFullscreen) {
@@ -495,12 +590,11 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
     }
     _windowFullscreen.removeListener(_syncCaptionStripVisibility);
     windowsCaptionStripVisible.value = true;
-    _windowFullscreen.dispose();
     _keyFocus.dispose();
     _session.dispose();
     unawaited(_bridge.shutdown().catchError((_) {}));
     unawaited(_audio.dispose());
-    unawaited(disconnectDevice().catchError((_) {}));
+    unawaited(_teardownWireConnection());
     super.dispose();
   }
 
@@ -582,7 +676,11 @@ class _RemoteSessionPageState extends State<RemoteSessionPage> {
       animation: _session.viewport,
       builder: (context, _) => LayoutBuilder(
         builder: (context, constraints) {
-          _surfaceSize = constraints.biggest;
+          final newSurfaceSize = constraints.biggest;
+          if (newSurfaceSize != _surfaceSize) {
+            _surfaceSize = newSurfaceSize;
+            _lastGeometryChange = DateTime.now();
+          }
           _syncInputGeometry();
           final viewport = _session.viewport.transform;
           if (!viewport.isValid) return const SizedBox.shrink();

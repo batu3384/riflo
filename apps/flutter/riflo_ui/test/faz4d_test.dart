@@ -120,6 +120,74 @@ void main() {
       );
       expect(classifyReconnectError('timeout'), ReconnectFailureKind.network);
     });
+
+    test('terminal failure sonrasi watchdog zinciri diriltemez', () async {
+      var attempts = 0;
+      var failures = 0;
+      final controller = ReconnectController(
+        attemptConnect: () async {
+          attempts++;
+          return false;
+        },
+        sleeper: (_) async {},
+        onFailed: (_) => failures++,
+      );
+      controller.connectionDropped();
+      await pumpEventQueue();
+      expect(attempts, 4);
+      expect(failures, 1);
+      expect(controller.terminal, isTrue);
+
+      controller.connectionDropped();
+      await pumpEventQueue();
+      expect(attempts, 4, reason: 'terminal failure yeni zincir baslatmamali');
+      expect(failures, 1);
+    });
+
+    test(
+      'cancel edilen denemenin gec completion i zinciri diriltmez',
+      () async {
+        final completer = Completer<bool>();
+        var connected = 0;
+        final controller = ReconnectController(
+          attemptConnect: () => completer.future,
+          sleeper: (_) async {},
+          onConnected: () => connected++,
+        );
+        controller.connectionDropped();
+        await pumpEventQueue();
+        controller.cancel(userInitiated: true);
+        completer.complete(true);
+        await pumpEventQueue();
+        expect(connected, 0);
+        expect(controller.active, isFalse);
+      },
+    );
+
+    test('terminal fail-fast tek failure uretir ve zinciri oldurur', () async {
+      final completer = Completer<bool>();
+      var attempts = 0;
+      var failures = 0;
+      final controller = ReconnectController(
+        attemptConnect: () {
+          attempts++;
+          return completer.future;
+        },
+        sleeper: (_) async {},
+        onFailed: (_) => failures++,
+      );
+      controller.connectionDropped();
+      await pumpEventQueue();
+      expect(attempts, 1);
+      controller.failFastIfTerminal('host rejected untrusted peer');
+      completer.complete(false);
+      await pumpEventQueue();
+      expect(failures, 1);
+      expect(controller.terminal, isTrue);
+      controller.connectionDropped();
+      await pumpEventQueue();
+      expect(attempts, 1);
+    });
   });
 
   group('FileTransferController', () {

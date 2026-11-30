@@ -1,7 +1,7 @@
 use crate::frb_generated::StreamSink;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 // Dahili medya koprusu dart'a acilmaz — ignore olmadan codegen pub(super)
 // tipleri opaque wrapper'lara donusturup bozuk binding uretir.
@@ -66,10 +66,10 @@ fn ensure_windows_stdio_redirected() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         use windows::Win32::Storage::FileSystem::{
-            CreateFileW, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE, FILE_SHARE_MODE,
+            CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE, FILE_SHARE_MODE,
             FILE_SHARE_READ, FILE_SHARE_WRITE,
         };
-        use windows::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+        use windows::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
 
         let path = app_data_dir().join("riflo-flutter-stdio.log");
         if let Some(parent) = path.parent() {
@@ -233,6 +233,7 @@ struct HostEvent {
 
 struct SpikeState {
     endpoint: riflo_net::RifloEndpoint,
+    client_connector: riflo_net::ClientConnector,
     identity: riflo_crypto::DeviceIdentity,
     trusted: Arc<riflo_crypto::TrustedPeers>,
     pairing: Arc<riflo_net::PairingState>,
@@ -439,10 +440,12 @@ async fn ensure_spike_state(device_name: Option<String>) -> anyhow::Result<Arc<S
     };
     let config = riflo_net::EndpointConfig::new(identity.clone(), network_mode, policy);
     let endpoint = riflo_net::RifloEndpoint::bind(config).await?;
+    let client_connector = riflo_net::ClientConnector::new(endpoint.clone());
     let peer_hex = peer_debug_hex(&endpoint.local_peer());
     let (host_events, _) = tokio::sync::broadcast::channel(64);
     let state = Arc::new(SpikeState {
         endpoint,
+        client_connector,
         identity,
         trusted,
         pairing,
@@ -759,6 +762,79 @@ fn spawn_frame_stream_guard(
 
 static FRAME_COUNT: AtomicU32 = AtomicU32::new(0);
 
+/// Ownership state for the single client-connect chain owned by this bridge.
+///
+/// FRB stream calls are fire-and-forget from Dart's perspective: cancelling the
+/// Dart subscription cannot cancel the Rust handshake future. The generation is
+/// therefore the terminal cancellation token. `disconnect_device` invalidates it,
+/// and a late handshake completion must shutdown instead of installing a zombie
+/// session into the global slot.
+struct ClientConnectControl {
+    generation: u64,
+    target: Option<riflo_net::PeerId>,
+    cancel: tokio::sync::watch::Sender<bool>,
+}
+
+impl Default for ClientConnectControl {
+    fn default() -> Self {
+        let (cancel, _) = tokio::sync::watch::channel(false);
+        Self {
+            generation: 0,
+            target: None,
+            cancel,
+        }
+    }
+}
+
+fn client_connect_control() -> &'static StdMutex<ClientConnectControl> {
+    use std::sync::OnceLock;
+    static CONTROL: OnceLock<StdMutex<ClientConnectControl>> = OnceLock::new();
+    CONTROL.get_or_init(|| StdMutex::new(ClientConnectControl::default()))
+}
+
+fn begin_client_connect() -> (u64, tokio::sync::watch::Receiver<bool>) {
+    let mut control = client_connect_control().lock().expect("connect-control");
+    // Supersede semantics apply even before peer resolution: the previous
+    // attempt's application token must not survive a newer connect call.
+    let _ = control.cancel.send(true);
+    let (cancel, cancel_rx) = tokio::sync::watch::channel(false);
+    control.cancel = cancel;
+    control.generation += 1;
+    control.target = None;
+    (control.generation, cancel_rx)
+}
+
+fn set_client_connect_target(generation: u64, peer: riflo_net::PeerId) -> bool {
+    let mut control = client_connect_control().lock().expect("connect-control");
+    if control.generation != generation {
+        return false;
+    }
+    control.target = Some(peer);
+    true
+}
+
+fn client_connect_generation_current(generation: u64) -> bool {
+    client_connect_control()
+        .lock()
+        .expect("connect-control")
+        .generation
+        == generation
+}
+
+fn invalidate_client_connect() -> Option<riflo_net::PeerId> {
+    let mut control = client_connect_control().lock().expect("connect-control");
+    control.generation += 1;
+    let _ = control.cancel.send(true);
+    control.target.take()
+}
+
+fn clear_client_connect_target(generation: u64) {
+    let mut control = client_connect_control().lock().expect("connect-control");
+    if control.generation == generation {
+        control.target = None;
+    }
+}
+
 /// Bagli oturumdan bugune kadar alinan video frame sayisi.
 pub fn video_frame_count() -> u32 {
     FRAME_COUNT.load(Ordering::Relaxed)
@@ -772,9 +848,17 @@ pub async fn connect_device(
     sink: StreamSink<FrameDto>,
 ) -> anyhow::Result<String> {
     *connect_error_slot().lock().expect("connect-error") = None;
-    let result = connect_device_inner(peer_hex, sink).await;
+    let (generation, cancel_rx) = begin_client_connect();
+    let result = connect_device_inner(peer_hex, sink, generation, cancel_rx).await;
+    if result.is_ok() {
+        clear_client_connect_target(generation);
+    }
     if let Err(error) = &result {
-        *connect_error_slot().lock().expect("connect-error") = Some(format!("{error}"));
+        // A superseded attempt must not overwrite the diagnostic of the newer
+        // chain. FRB stream errors are otherwise invisible to Dart.
+        if client_connect_generation_current(generation) {
+            *connect_error_slot().lock().expect("connect-error") = Some(format!("{error}"));
+        }
     }
     result
 }
@@ -782,6 +866,8 @@ pub async fn connect_device(
 async fn connect_device_inner(
     peer_hex: String,
     sink: StreamSink<FrameDto>,
+    connect_generation: u64,
+    cancel_rx: tokio::sync::watch::Receiver<bool>,
 ) -> anyhow::Result<String> {
     let state = spike_state()
         .lock()
@@ -802,22 +888,26 @@ async fn connect_device_inner(
                 .map(riflo_net::DiscoveredPeer::remote)
         })
         .ok_or_else(|| anyhow::anyhow!("peer kesfedilmedi ve kimlik gecersiz"))?;
-    let connection = state
-        .endpoint
-        .connect(&peer)
-        .await
-        .map_err(|e| anyhow::anyhow!("connect: {e}"))?;
-    dbglog("connect_device: baglanti kuruldu");
+    if !set_client_connect_target(connect_generation, peer.peer_id) {
+        return Err(anyhow::anyhow!("connect superseded"));
+    }
+
+    // The bridge owns exactly one client session. A dead slot is cleanup, a live
+    // slot is a hard refusal — replacing it behind the owner's back is how
+    // zombie sessions used to accumulate.
+    let existing = session_slot().lock().expect("l").clone();
+    if let Some(existing) = existing {
+        if !existing.connection().is_closed() {
+            return Err(anyhow::anyhow!("already connected"));
+        }
+        existing.shutdown();
+        *session_slot().lock().expect("l") = None;
+        *input_tx_slot().lock().expect("input-tx") = None;
+        *dispatcher_slot().lock().expect("disp") = None;
+    }
 
     let (video_tx, video_rx) = tokio::sync::mpsc::channel(64);
     let (audio_tx, audio_rx) = tokio::sync::mpsc::channel(64);
-    let dispatcher = Arc::new(riflo_net::DatagramDispatcher::start(
-        connection.clone(),
-        video_tx,
-        audio_tx,
-    ));
-    // SLICE-B: rtt olcumu icin dispatcher kopyasi slot'a alinir
-    *dispatcher_slot().lock().expect("disp") = Some(Arc::clone(&dispatcher));
 
     let sink_open = Arc::new(AtomicBool::new(true));
     let last_frame_ns = Arc::new(AtomicU64::new(0));
@@ -857,49 +947,61 @@ async fn connect_device_inner(
         emit_session_event(SessionEventDto::monitors(monitors));
     });
 
-    let session = riflo_net::ClientSession::new(
-        connection,
-        dispatcher,
-        riflo_net::ClientMediaPipeline {
-            video_rx,
-            audio_rx,
-            frame_callback: frame_cb,
-            cursor_callback: Box::new(|message| {
-                use riflo_protocol::InputMessage;
-                match message {
-                    InputMessage::CursorPosition { x, y } => {
-                        emit_session_event(SessionEventDto::cursor_position(x, y));
-                    }
-                    InputMessage::CursorShapeRef { hash } => {
-                        emit_session_event(SessionEventDto::cursor_shape(hash));
-                    }
-                    InputMessage::CursorBitmap {
-                        hash,
-                        hotspot_x,
-                        hotspot_y,
-                        width,
-                        height,
-                        rgba,
-                    } => {
-                        emit_session_event(SessionEventDto::cursor_bitmap(
-                            hash, hotspot_x, hotspot_y, width, height, rgba,
-                        ));
-                    }
-                    _ => {}
+    let pipeline = riflo_net::ClientMediaPipeline {
+        video_rx,
+        audio_rx,
+        frame_callback: frame_cb,
+        cursor_callback: Box::new(|message| {
+            use riflo_protocol::InputMessage;
+            match message {
+                InputMessage::CursorPosition { x, y } => {
+                    emit_session_event(SessionEventDto::cursor_position(x, y));
                 }
-            }),
-            clipboard_callback: clipboard_cb,
-            // Playout zaten riflo-net icinde jitter-buffer + 20ms pacing ile
-            // yapiliyor; burada yalnizca dart stream'ine fan-out var. Native
-            // render halkasi dart tarafinda beslenir (riflo/audio channel).
-            audio_pcm_callback: Box::new(|pcm| emit_audio_pcm(pcm)),
-            monitor_list_callback: monitor_cb,
-        },
-        riflo_core::ReassemblerConfig::default(),
-    )
-    .await
-    .map_err(|e| anyhow::anyhow!("session: {e}"))?;
+                InputMessage::CursorShapeRef { hash } => {
+                    emit_session_event(SessionEventDto::cursor_shape(hash));
+                }
+                InputMessage::CursorBitmap {
+                    hash,
+                    hotspot_x,
+                    hotspot_y,
+                    width,
+                    height,
+                    rgba,
+                } => {
+                    emit_session_event(SessionEventDto::cursor_bitmap(
+                        hash, hotspot_x, hotspot_y, width, height, rgba,
+                    ));
+                }
+                _ => {}
+            }
+        }),
+        clipboard_callback: clipboard_cb,
+        // Playout zaten riflo-net icinde jitter-buffer + 20ms pacing ile
+        // yapiliyor; burada yalnizca dart stream'ine fan-out var. Native
+        // render halkasi dart tarafinda beslenir (riflo/audio channel).
+        audio_pcm_callback: Box::new(|pcm| emit_audio_pcm(pcm)),
+        monitor_list_callback: monitor_cb,
+    };
+    let connected = state
+        .client_connector
+        .connect_with_cancellation(
+            &peer,
+            video_tx,
+            audio_tx,
+            pipeline,
+            riflo_core::ReassemblerConfig::default(),
+            cancel_rx,
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("connect: {e}"))?;
     dbglog("connect_device: session kuruldu");
+
+    if !client_connect_generation_current(connect_generation) {
+        connected.session.shutdown();
+        return Err(anyhow::anyhow!("connect superseded"));
+    }
+    *dispatcher_slot().lock().expect("disp") = Some(Arc::clone(&connected.dispatcher));
+    let session = connected.session;
     if let Ok(key) =
         riflo_crypto::DevicePublicKey::from_bytes(session.connection().remote_peer().as_bytes())
     {
@@ -923,6 +1025,14 @@ async fn connect_device_inner(
 
 /// Aktif client oturumunu kapatir — session sayfasindan cikis ve unutma akisi.
 pub async fn disconnect_device() -> anyhow::Result<()> {
+    // FRB cancellation cannot reach an in-flight handshake. Invalidate the
+    // bridge generation first, then cancel the connector attempt so a late ack
+    // cannot install a zombie session after the user has disconnected.
+    if let Some(peer) = invalidate_client_connect() {
+        if let Some(state) = spike_state().lock().expect("state").clone() {
+            let _ = state.client_connector.cancel_attempt(&peer);
+        }
+    }
     if let Some(session) = session_slot().lock().expect("l").take() {
         session.shutdown();
     }
@@ -1109,8 +1219,8 @@ impl InputEventDto {
 /// Sirali input kanalinin gonderici ucu — connect_device her oturumda yeniler.
 /// Kanal FIFO: dart tarafi zincirleme (chained) gonderimle cagri sirasini korur,
 /// kanal icinde de batch sirasi korunur — uctan uca input ordering garantisi.
-fn input_tx_slot(
-) -> &'static StdMutex<Option<tokio::sync::mpsc::UnboundedSender<riflo_protocol::InputMessage>>> {
+fn input_tx_slot()
+-> &'static StdMutex<Option<tokio::sync::mpsc::UnboundedSender<riflo_protocol::InputMessage>>> {
     use std::sync::OnceLock;
     static TX: OnceLock<
         StdMutex<Option<tokio::sync::mpsc::UnboundedSender<riflo_protocol::InputMessage>>>,
@@ -1742,8 +1852,8 @@ fn close_pending_approvals(state: &SpikeState, peer_filter: Option<riflo_net::Pe
 #[cfg(target_os = "windows")]
 fn reveal_main_window_for_approval() {
     use windows::Win32::UI::WindowsAndMessaging::{
-        BringWindowToTop, FindWindowW, IsIconic, SetForegroundWindow, ShowWindow, SW_RESTORE,
-        SW_SHOW,
+        BringWindowToTop, FindWindowW, IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow,
+        ShowWindow,
     };
     let title: Vec<u16> = "Riflo".encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
@@ -2393,9 +2503,7 @@ pub fn set_microphone_enabled(enabled: bool) -> bool {
                         return;
                     }
                 };
-                while !stop_thread.load(Ordering::Relaxed)
-                    && !session.connection().is_closed()
-                {
+                while !stop_thread.load(Ordering::Relaxed) && !session.connection().is_closed() {
                     match capture.read_pending() {
                         Ok(pcm) if !pcm.is_empty() => {
                             let _ = session.send_audio_pcm(&pcm);
@@ -2614,7 +2722,7 @@ async fn bridge_send_file(
         _ => {
             return Err(BridgeSendFailure::Failed(anyhow::anyhow!(
                 "unexpected file transfer response"
-            )))
+            )));
         }
     };
 

@@ -153,4 +153,64 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('windows-caption-close')));
     expect(controller.calls, ['minimize', 'maximizeOrRestore', 'close']);
   });
+
+  testWidgets(
+    'visibility toggle child subtreeyi unmount etmez (fullscreen revert regression)',
+    (tester) async {
+      // PC-kanitli bug: bare-child <-> Stack gecisi session page'i unmount
+      // ediyor, dispose fullscreen exit cagirip pencereyi 10-40ms icinde
+      // windowed'a dusuruyordu. Agac sekli artik sabit — child state korunur.
+      final visibility = ValueNotifier<bool>(true);
+      final states = <String>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: WindowsCaptionOverlay(
+            enabled: true,
+            visibility: visibility,
+            child: _LifecycleProbe(states: states),
+          ),
+        ),
+      );
+      expect(states, ['init']);
+      visibility.value = false;
+      await tester.pump();
+      expect(states, ['init'], reason: 'hide must not dispose child');
+      visibility.value = true;
+      await tester.pump();
+      expect(states, ['init'], reason: 'show must not remount child');
+      // strip overlay visibility davranisi da dogru: gizliyken strip yok
+      visibility.value = false;
+      await tester.pump();
+      expect(find.byType(WindowsCaptionStrip), findsNothing);
+      visibility.value = true;
+      await tester.pump();
+      expect(find.byType(WindowsCaptionStrip), findsOneWidget);
+    },
+  );
+}
+
+class _LifecycleProbe extends StatefulWidget {
+  const _LifecycleProbe({required this.states});
+
+  final List<String> states;
+
+  @override
+  State<_LifecycleProbe> createState() => _LifecycleProbeState();
+}
+
+class _LifecycleProbeState extends State<_LifecycleProbe> {
+  @override
+  void initState() {
+    super.initState();
+    widget.states.add('init');
+  }
+
+  @override
+  void dispose() {
+    widget.states.add('dispose');
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => const SizedBox.expand();
 }

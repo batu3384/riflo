@@ -93,6 +93,32 @@ impl ClientConnector {
         pipeline: ClientMediaPipeline,
         reassembler_config: ReassemblerConfig,
     ) -> Result<ConnectedSession> {
+        let (_external_tx, external_rx) = watch::channel(false);
+        self.connect_with_cancellation(
+            peer,
+            video_tx,
+            audio_tx,
+            pipeline,
+            reassembler_config,
+            external_rx,
+        )
+        .await
+    }
+
+    /// `connect` plus an application-owned cancellation token. This closes the
+    /// registration race in fire-and-forget bridges: user disconnect can occur
+    /// after the bridge validates its generation but before connector attempt
+    /// registration exists. The external token is independent of peer supersede
+    /// and terminates the handshake as `ConnectSuperseded` either way.
+    pub async fn connect_with_cancellation(
+        &self,
+        peer: &DiscoveredPeer,
+        video_tx: mpsc::Sender<Bytes>,
+        audio_tx: mpsc::Sender<Bytes>,
+        pipeline: ClientMediaPipeline,
+        reassembler_config: ReassemblerConfig,
+        mut external_cancel: watch::Receiver<bool>,
+    ) -> Result<ConnectedSession> {
         let (generation, mut cancel_rx) = self.begin_attempt(peer)?;
         let attempt = run_attempt(
             self.endpoint.clone(),
@@ -109,6 +135,7 @@ impl ClientConnector {
             // superseded deneme asla success dönmemeli (duplicate önlemi)
             biased;
             _ = wait_cancelled(&mut cancel_rx) => Err(NetError::ConnectSuperseded),
+            _ = wait_cancelled(&mut external_cancel) => Err(NetError::ConnectSuperseded),
             outcome = attempt => outcome,
         }
     }
@@ -124,6 +151,27 @@ impl ClientConnector {
             .peers
             .get(peer)
             .is_some_and(|entry| entry.live.is_some())
+    }
+
+    /// Cancel the currently in-flight attempt for `peer`, if one exists.
+    ///
+    /// A completed live session is deliberately not cancelled here: ownership of
+    /// an established session belongs to the application session slot, while this
+    /// method exists for user-disconnect/reconnect teardown of a handshake that
+    /// has not produced a session yet. The attempt future observes the watch
+    /// cancellation and its `AttemptGuard` closes any half-open connection.
+    pub fn cancel_attempt(&self, peer: &PeerId) -> bool {
+        let Ok(mut inner) = self.inner.lock() else {
+            return false;
+        };
+        prune_dead_witness(&mut inner, peer);
+        let Some(entry) = inner.peers.get(&peer) else {
+            return false;
+        };
+        if entry.live.is_some() {
+            return false;
+        }
+        entry.cancel.send(true).is_ok()
     }
 
     /// Deneme kaydı açar: canlı oturum varsa reddeder, in-flight varsa

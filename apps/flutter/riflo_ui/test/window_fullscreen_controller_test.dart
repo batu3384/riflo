@@ -119,8 +119,11 @@ void main() {
     );
 
     test(
-      'busy transition sirasinda ikinci method cagrisi koalesce edilir',
+      'in-flight transition sirasinda ikinci istek dusurulmez, sirayla isler',
       () async {
+        // Regression: eski busy-drop semantigi ikinci F11'i sessizce yutuyor
+        // ve bayat state donuyordu — deserialize olmus state makinesi hem
+        // caption strip desync'ine hem intermittent exit failure'a yol aciyordu.
         final calls = <String>[];
         final completer = Completer<Object?>();
         final controller = WindowFullscreenController(
@@ -132,10 +135,69 @@ void main() {
         );
         final first = controller.enterFullscreen();
         final second = controller.enterFullscreen();
+        // Serialize zincir microtask ile baslar — ilk invocation'in native'e
+        // ulastigini gormek icin bir microtask flush yeterli.
+        await Future<void>.delayed(Duration.zero);
         expect(calls, ['enterFullscreen']);
         completer.complete({'fullscreen': true});
+        // Ikinci enter execution aninda zaten fullscreen — native round-trip
+        // atlanir ama kullanici niyeti dogru state ile tamamlanir.
+        expect(await first, isTrue);
+        expect(await second, isTrue);
+        expect(calls, ['enterFullscreen']);
+        controller.dispose();
+      },
+    );
+
+    test(
+      'ardisik toggle cifti enter+exit olarak serialize isler',
+      () async {
+        // Toggle target'i cagri aninda degil execution aninda cozulur:
+        // hizli F11+F11 enter sonra exit uretmeli, bayat state ile iki enter
+        // degil.
+        final calls = <String>[];
+        var nativeFullscreen = false;
+        final controller = WindowFullscreenController(
+          supported: true,
+          invoker: (method) async {
+            calls.add(method);
+            if (method == 'enterFullscreen') nativeFullscreen = true;
+            if (method == 'exitFullscreen') nativeFullscreen = false;
+            return {'fullscreen': nativeFullscreen};
+          },
+        );
+        final first = controller.toggleFullscreen();
+        final second = controller.toggleFullscreen();
         expect(await first, isTrue);
         expect(await second, isFalse);
+        expect(controller.isFullscreen, isFalse);
+        expect(calls, ['enterFullscreen', 'exitFullscreen']);
+        controller.dispose();
+      },
+    );
+
+    test(
+      'transition invoke failure zinciri kirilmaz, sonraki istek calisir',
+      () async {
+        final calls = <String>[];
+        var failNext = true;
+        var nativeFullscreen = false;
+        final controller = WindowFullscreenController(
+          supported: true,
+          invoker: (method) async {
+            calls.add(method);
+            if (failNext && method == 'enterFullscreen') {
+              failNext = false;
+              throw PlatformException(code: 'boom');
+            }
+            if (method == 'enterFullscreen') nativeFullscreen = true;
+            return {'fullscreen': nativeFullscreen};
+          },
+        );
+        expect(await controller.enterFullscreen(), isFalse);
+        expect(controller.isFullscreen, isFalse);
+        expect(await controller.enterFullscreen(), isTrue);
+        expect(controller.isFullscreen, isTrue);
         controller.dispose();
       },
     );

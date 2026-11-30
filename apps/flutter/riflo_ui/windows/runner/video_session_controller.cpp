@@ -25,23 +25,26 @@ void ConvertNv12ToRgbaRows(const uint8_t* nv12, int width, int height,
     const uint8_t* uv_px = uv_plane + static_cast<size_t>(row / 2) * width;
     uint8_t* out_px = rgba_out + static_cast<size_t>(row) * width * 4;
     for (int col = 0; col < width; ++col) {
-      // BT.709 limited -> full range RGB, 8-bit fixed point (<<8). 4:2:0
-      // decode output type'i her iki platformda video/limited range istenir
-      // (Apple DecodeEngine VideoRange, Windows MFT nominal range); buradaki
-      // 459/55/136/541 katsayilari BT.709 matrisi + 255/224 chroma genislemesi
-      // birlesimidir. Eski BT.601 katsayilari yesil/kirmizi kanallari kayiriyor,
-      // ozellikle masaustu metin ve vurgu renklerinde gozle gorulur sapma
-      // uretiyordu. Debug Windows build'inde /Od yuzunden multiply/assignment
-      // sayisi da kritik — y/uv/out pointer'lari iterator gibi ilerletilir.
-      const int c = static_cast<int>(*y_px++) - 16;
+      // BT.709 FULL range NV12 -> RGB, 8-bit fixed point (<<8). Wire formati
+      // full-range'dir: macOS host capture'i BiPlanarFullRange uretir ve
+      // encoder yeniden olceklemeden gecirir (riflo-host-win render.rs de
+      // full-range varsayimiyla cizer — "limited varsayimi renkleri soluk/kayik
+      // gosteriyordu" dersi). Limited-range expansion (y-16, 255/219) full-range
+      // akista siyahlanlari ezer, beyazlari klipler ve chroma'i oversature eder.
+      // 403/48/120/475 katsayilari BT.709 full-range matrisidir:
+      // r = y + 1.5748v, g = y - 0.1873u - 0.4681v, b = y + 1.8556u.
+      // Bilinen borc: Windows host VideoProcessor ciktisinin nominal range'i
+      // dogrulanmadi; wire canonicalization (host tarafinda normalize) ayri
+      // bir wave'de yapilacak — ledger'a bak.
+      const int y = static_cast<int>(*y_px++);
       const int d = static_cast<int>(uv_px[0]) - 128;
       const int e = static_cast<int>(uv_px[1]) - 128;
       if ((col & 1) != 0) {
         uv_px += 2;
       }
-      const int r = (298 * c + 459 * e + 128) >> 8;
-      const int g = (298 * c - 55 * d - 136 * e + 128) >> 8;
-      const int b = (298 * c + 541 * d + 128) >> 8;
+      const int r = (256 * y + 403 * e + 128) >> 8;
+      const int g = (256 * y - 48 * d - 120 * e + 128) >> 8;
+      const int b = (256 * y + 475 * d + 128) >> 8;
       out_px[0] = Clamp8(r);
       out_px[1] = Clamp8(g);
       out_px[2] = Clamp8(b);

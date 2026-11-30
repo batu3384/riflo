@@ -191,26 +191,33 @@ class WindowsCaptionOverlay extends StatelessWidget {
     return ValueListenableBuilder<bool>(
       valueListenable: visibility ?? windowsCaptionStripVisible,
       builder: (context, visible, _) {
-        // Fullscreen gibi overlay modlarinda strip ve padding tamamen kalkar —
-        // child tam yukseklige genisler.
-        if (!visible) return child;
+        // Agac sekli visibility'den bagimsiz olarak AYNI kalir: bare-child ile
+        // Stack>Padding>child arasinda gecis, Flutter element reconciliation'in
+        // child subtree'yi unmount/mount etmesine yol aciyordu — session page
+        // dispose'u fullscreen exit cagiriyor ve pencere 10-40ms icinde
+        // windowed'a donuyordu (PC'de fs-debug log ile kanitli). Padding 0
+        // olunca child tam yukseklige genisler; Positioned strip index 1'de
+        // eklenip cikarilir — index 0'daki child element kimligi korunur.
         return Stack(
           fit: StackFit.expand,
           children: [
             Padding(
-              padding: const EdgeInsets.only(top: kWindowsCaptionHeight),
+              padding: EdgeInsets.only(
+                top: visible ? kWindowsCaptionHeight : 0,
+              ),
               child: child,
             ),
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              height: kWindowsCaptionHeight,
-              child: ColoredBox(
-                color: stripColor,
-                child: WindowsCaptionStrip(controller: controller),
+            if (visible)
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: kWindowsCaptionHeight,
+                child: ColoredBox(
+                  color: stripColor,
+                  child: WindowsCaptionStrip(controller: controller),
+                ),
               ),
-            ),
           ],
         );
       },
