@@ -25,6 +25,7 @@ pub struct PeerMetadata {
     pub paired_at: u64,
     pub last_used: u64,
     pub revoked: bool,
+    pub allow_without_approval: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -183,17 +184,21 @@ impl TrustedPeers {
 
     fn persist(&self) -> Result<()> {
         let peers = self.peers.read().map_err(|_| CryptoError::StorePoisoned)?;
+        self.persist_records(&peers)
+    }
+
+    fn persist_records(&self, peers: &HashMap<DevicePublicKey, PeerMetadata>) -> Result<()> {
         if let Some(path) = self.file_path() {
             // parent dizin yoksa write fail eder — harness ilk trust yazımında patlıyordu
             if let Some(parent) = path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            return std::fs::write(path, serialize_peers(&peers).as_bytes())
+            return std::fs::write(path, serialize_peers(peers).as_bytes())
                 .map_err(|err| CryptoError::Keyring(err.to_string()));
         }
         let Some(entry) = self.entry() else { return Ok(()) };
         let entry = entry?;
-        let data = serialize_peers(&peers);
+        let data = serialize_peers(peers);
         // mirror her iki backend'e de yazılır — yalnızca keyring fail'inde dosyaya
         // yazmak iki store'u diverge ediyordu (keyring'de A, dosyada B; sonraki
         // startup hangisini okuyacağı nondeterministic). mirror sonrası hangi
@@ -281,6 +286,7 @@ impl TrustedPeers {
                         paired_at: now,
                         last_used: now,
                         revoked: false,
+                        allow_without_approval: false,
                     },
                 );
                 true
@@ -328,6 +334,7 @@ impl TrustedPeers {
             let mut peers = self.peers.write().map_err(|_| CryptoError::StorePoisoned)?;
             if let Some(meta) = peers.get_mut(peer) {
                 meta.revoked = true;
+                meta.allow_without_approval = false;
                 true
             } else {
                 false
@@ -369,6 +376,28 @@ impl TrustedPeers {
             .unwrap_or(false)
     }
 
+    pub fn allows_without_approval(&self, peer: &DevicePublicKey) -> bool {
+        self.peers.read().is_ok_and(|peers| {
+            peers.get(peer).is_some_and(|meta| !meta.revoked && meta.allow_without_approval)
+        })
+    }
+
+    pub fn set_allow_without_approval(&self, peer: &DevicePublicKey, enabled: bool) -> Result<bool> {
+        let mut peers = self.peers.write().map_err(|_| CryptoError::StorePoisoned)?;
+        let Some(meta) = peers.get_mut(peer).filter(|meta| !meta.revoked) else {
+            return Ok(false);
+        };
+        let prior = meta.allow_without_approval;
+        meta.allow_without_approval = enabled;
+        if let Err(error) = self.persist_records(&peers) {
+            if enabled {
+                peers.get_mut(peer).expect("peer is locked").allow_without_approval = prior;
+            }
+            return Err(error);
+        }
+        Ok(true)
+    }
+
     /// Aktif (revoke edilmemiş) peer anahtarları — trust policy kontrolü için.
     pub fn snapshot(&self) -> Result<Vec<DevicePublicKey>> {
         let peers = self.peers.read().map_err(|_| CryptoError::StorePoisoned)?;
@@ -387,12 +416,13 @@ fn serialize_peers(peers: &HashMap<DevicePublicKey, PeerMetadata>) -> String {
         .map(|(key, meta)| {
             let flags = if meta.revoked { "revoked" } else { "" };
             format!(
-                "{}\t{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}\t{}",
                 hex_encode(key.as_bytes()),
                 sanitize_name(&meta.name),
                 meta.paired_at,
                 meta.last_used,
-                flags
+                flags,
+                if meta.allow_without_approval && !meta.revoked { "unattended" } else { "" }
             )
         })
         .collect();
@@ -423,6 +453,7 @@ fn parse_peers(text: &str) -> HashMap<DevicePublicKey, PeerMetadata> {
             paired_at: fields.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             last_used: fields.next().and_then(|v| v.parse().ok()).unwrap_or(0),
             revoked: fields.next().is_some_and(|v| v == "revoked"),
+            allow_without_approval: fields.next() == Some("unattended"),
         };
         loaded.insert(key, metadata);
     }
@@ -461,6 +492,7 @@ mod tests {
                 paired_at: 1_700_000_000,
                 last_used: 1_700_100_000,
                 revoked: false,
+                allow_without_approval: true,
             },
         );
         peers.insert(
@@ -470,6 +502,7 @@ mod tests {
                 paired_at: 1_600_000_000,
                 last_used: 1_600_000_000,
                 revoked: true,
+                allow_without_approval: false,
             },
         );
         let text = serialize_peers(&peers);
@@ -480,6 +513,7 @@ mod tests {
         assert_eq!(rec1.paired_at, 1_700_000_000);
         assert_eq!(rec1.last_used, 1_700_100_000);
         assert!(!rec1.revoked);
+        assert!(rec1.allow_without_approval);
         let rec2 = parsed.get(&id2.public_key()).expect("id2");
         assert!(rec2.revoked, "revoked flag roundtrip korunmalı");
     }
@@ -556,6 +590,8 @@ mod tests {
         let first = TrustedPeers::persistent_file(path.clone());
         first.load().expect("load empty");
         first.trust_with_name(key, "determinism-test").expect("trust");
+        assert!(!first.allows_without_approval(&key));
+        assert!(first.set_allow_without_approval(&key, true).expect("grant"));
         drop(first);
 
         let second = TrustedPeers::persistent_file(path.clone());
@@ -566,6 +602,7 @@ mod tests {
         );
         let rec = second.records().expect("records");
         assert_eq!(rec[0].metadata.name, "determinism-test");
+        assert!(second.allows_without_approval(&key));
 
         // revoke da persist edilmeli — üçüncü instance kaydı görmemeli
         second.revoke(&key).expect("revoke");
@@ -573,6 +610,8 @@ mod tests {
         let third = TrustedPeers::persistent_file(path.clone());
         third.load().expect("load after revoke");
         assert!(!third.contains(&key), "revoke file backend'de kalıcı olmalı");
+        third.trust(key).expect("re-pair");
+        assert!(!third.allows_without_approval(&key));
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
     }

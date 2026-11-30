@@ -122,6 +122,8 @@ int32_t riflo_client_set_device_name(RifloClient* client, const char* name);
  * karar riflo_host_resolve_approval ile döner. 30s içinde karar gelmezse ret. */
 typedef void (*RifloApprovalCallback)(void* user_data, const char* peer_hex, uint32_t request_id);
 int32_t riflo_host_set_require_approval(RifloHost* host, int32_t require);
+int32_t riflo_host_create_with_approval(RifloHost** out_host);
+int32_t riflo_host_set_peer_unattended(RifloHost* host, const char* peer_id, int32_t enabled);
 int32_t riflo_host_set_approval_callback(RifloHost* host, RifloApprovalCallback callback, void* user_data);
 int32_t riflo_host_resolve_approval(RifloHost* host, uint32_t request_id, int32_t approved);
 

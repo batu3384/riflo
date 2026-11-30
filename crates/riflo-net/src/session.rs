@@ -705,6 +705,9 @@ fn close_aware_error(connection: &RifloConnection, err: NetError) -> NetError {
     if connection.closed_as_untrusted() {
         return NetError::HostRejectedUntrusted;
     }
+    if connection.closed_without_approval() {
+        return NetError::HostApprovalNotGranted;
+    }
     if connection.is_closed() {
         return NetError::ClosedBeforeAck(connection.close_reason_text());
     }

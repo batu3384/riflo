@@ -572,18 +572,7 @@ fn endpoint_with_identity(role: TrustRole) -> Option<(
     if let Err(err) = trusted.load() {
         log_line!("riflo-ffi: trusted peer kayıtları yüklenemedi: {err}");
     }
-    // tek seferlik geçiş: ayrı host listesi yoksa eski ortak listedeki eşleşmeler
-    // korunur (mevcut kullanıcılar yeniden eşleşmek zorunda kalmaz)
-    if role == TrustRole::Host && trusted.records().map(|r| r.is_empty()).unwrap_or(false) {
-        let legacy = riflo_crypto::TrustedPeers::persistent(&shared);
-        if legacy.load().is_ok() {
-            for record in legacy.records().unwrap_or_default() {
-                if !record.metadata.revoked {
-                    let _ = trusted.trust_with_name(record.public_key, &record.metadata.name);
-                }
-            }
-        }
-    }
+    // An empty inbound list is intentional; outbound trust cannot restore revoked access.
     let pairing = Arc::new(riflo_net::PairingState::new());
     let policy: Arc<dyn TrustPolicy> = Arc::new({
         let trusted = Arc::clone(&trusted);
@@ -657,46 +646,54 @@ async fn process_host_candidate(
             candidate.pushback_bi_stream(kind, send, recv).await;
         }
         // SECURITY.md §7: require-approval politikası — kullanıcı onayı beklenir
-        let approved = {
-            let needs_approval = approval
-                .lock()
-                .map(|guard| guard.policy == AcceptPolicy::RequireApproval)
-                .unwrap_or(false);
-            if !needs_approval {
-                true
-            } else {
-                let (_request_id, receiver) = {
-                    let Ok(mut guard) = approval.lock() else {
-                        candidate.close(4, b"approval unavailable");
-                        return;
-                    };
-                    let id = guard.next_id;
-                    guard.next_id += 1;
-                    let (tx, rx) = tokio::sync::oneshot::channel();
-                    guard.pending.insert(id, tx);
-                    // kullanıcıya onay isteği — UI thread'inde alert gösterilir
-                    if let Some((callback, user_data)) = guard.callback {
-                        if let Ok(hex) = std::ffi::CString::new(
-                            peer.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>(),
-                        ) {
-                            callback(user_data.ptr(), hex.as_ptr(), id);
-                        }
-                    }
-                    (id, rx)
+        let request = {
+            let Ok(mut guard) = approval.lock() else {
+                candidate.close(riflo_net::CLOSE_CODE_APPROVAL_REQUIRED, b"approval unavailable");
+                return;
+            };
+            let Ok(key) = riflo_crypto::DevicePublicKey::from_bytes(peer.as_bytes()) else {
+                candidate.close(riflo_net::CONNECTION_CLOSE_AUTH_FAILURE, b"untrusted peer");
+                return;
+            };
+            if guard.policy == AcceptPolicy::RequireApproval
+                && !trusted.allows_without_approval(&key)
+            {
+                let Some((callback, user_data)) = guard.callback else {
+                    candidate.close(riflo_net::CLOSE_CODE_APPROVAL_REQUIRED, b"approval unavailable");
+                    return;
                 };
-                // onay bekleme — 30s timeout, yanıt gelmezse ret
-                matches!(
-                    tokio::time::timeout(
-                        std::time::Duration::from_secs(30),
-                        receiver,
-                    )
-                    .await,
-                    Ok(Ok(true))
-                )
+                let id = guard.next_id;
+                guard.next_id += 1;
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                guard.pending.insert(id, tx);
+                let hex = std::ffi::CString::new(key.to_hex()).expect("hex contains no NUL");
+                callback(user_data.ptr(), hex.as_ptr(), id);
+                Some((id, rx))
+            } else {
+                None
             }
         };
-        if !approved || *shutdown_rx.borrow() {
-            candidate.close(5, b"connection rejected by user");
+        if let Some((id, receiver)) = request {
+            let approved = tokio::select! {
+                _ = candidate.wait_closed() => false,
+                decision = tokio::time::timeout(std::time::Duration::from_secs(30), receiver) => {
+                    matches!(decision, Ok(Ok(true)))
+                }
+            };
+            if let Ok(mut guard) = approval.lock() {
+                guard.pending.remove(&id);
+            }
+            if !approved {
+                candidate.close(riflo_net::CLOSE_CODE_APPROVAL_REQUIRED, b"approval not granted");
+                return;
+            }
+        }
+        if *shutdown_rx.borrow() {
+            candidate.close(6, b"host shutdown");
+            return;
+        }
+        if !riflo_net::TrustPolicy::is_trusted(trusted.as_ref(), &peer) {
+            candidate.close(riflo_net::CONNECTION_CLOSE_AUTH_FAILURE, b"untrusted peer");
             return;
         }
         if conn_tx.send(candidate).await.is_err() {
@@ -730,6 +727,17 @@ async fn process_host_candidate(
 /// `riflo_host_create` requires valid non-null handles obtained from the corresponding create function;
 /// out pointers must be writable, input pointers readable for their documented length.
 pub unsafe extern "C" fn riflo_host_create(out_host: *mut *mut RifloHost) -> i32 {
+    unsafe { create_host(out_host, AcceptPolicy::AutoAccept) }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
+/// `out_host` must be writable as documented for `riflo_host_create`.
+pub unsafe extern "C" fn riflo_host_create_with_approval(out_host: *mut *mut RifloHost) -> i32 {
+    unsafe { create_host(out_host, AcceptPolicy::RequireApproval) }
+}
+
+unsafe fn create_host(out_host: *mut *mut RifloHost, policy: AcceptPolicy) -> i32 {
     if out_host.is_null() {
         return -1;
     }
@@ -743,7 +751,7 @@ pub unsafe extern "C" fn riflo_host_create(out_host: *mut *mut RifloHost) -> i32
                 callback: None,
                 pending: std::collections::HashMap::new(),
                 next_id: 1,
-                policy: AcceptPolicy::AutoAccept,
+                policy,
             }));
             let (shutdown_tx, shutdown_rx) = watch::channel(false);
             let setup_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>> =
@@ -1059,13 +1067,15 @@ fn trusted_peers_impl(trusted: &TrustedPeers, buf: *mut c_char, buf_len: usize) 
     };
     let mut lines: Vec<String> = records
         .iter()
+        .filter(|rec| !rec.metadata.revoked)
         .map(|rec| {
             format!(
-                "{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}",
                 rec.public_key.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>(),
                 rec.metadata.name,
                 rec.metadata.paired_at,
-                rec.metadata.last_used
+                rec.metadata.last_used,
+                u8::from(rec.metadata.allow_without_approval && !rec.metadata.revoked)
             )
         })
         .collect();
@@ -1165,6 +1175,30 @@ pub unsafe extern "C" fn riflo_host_set_require_approval(host: *mut RifloHost, r
 
 #[unsafe(no_mangle)]
 /// # Safety
+/// `host` must be valid and `peer_id` must point to a NUL-terminated peer ID.
+pub unsafe extern "C" fn riflo_host_set_peer_unattended(
+    host: *mut RifloHost,
+    peer_id: *const c_char,
+    enabled: i32,
+) -> i32 {
+    if host.is_null() {
+        return -1;
+    }
+    let Some(peer) = (unsafe { c_str(peer_id) }).and_then(|text| text.parse::<PeerId>().ok()) else {
+        return -1;
+    };
+    let Ok(key) = riflo_crypto::DevicePublicKey::from_bytes(peer.as_bytes()) else {
+        return -1;
+    };
+    match unsafe { &*host }.trusted.set_allow_without_approval(&key, enabled != 0) {
+        Ok(true) => 0,
+        Ok(false) => -1,
+        Err(_) => -2,
+    }
+}
+
+#[unsafe(no_mangle)]
+/// # Safety
 /// `riflo_host_set_approval_callback` requires a valid host handle.
 /// Callback(peer_hex, request_id) UI thread'inden çağrılır; karar
 /// `riflo_host_resolve_approval` ile döner.
@@ -1197,8 +1231,7 @@ pub unsafe extern "C" fn riflo_host_resolve_approval(
     }
     if let Ok(mut guard) = unsafe { &*host }.approval.lock() {
         if let Some(sender) = guard.pending.remove(&request_id) {
-            let _ = sender.send(approved != 0);
-            0
+            if sender.send(approved != 0).is_ok() { 0 } else { -3 }
         } else {
             -3
         }
@@ -1570,7 +1603,12 @@ pub unsafe extern "C" fn riflo_host_accept(
                 candidate = guard.recv() => candidate,
             };
             match next {
-                Some(candidate) if !candidate.is_closed() => break Some(candidate),
+                Some(candidate) if !candidate.is_closed() => {
+                    if riflo_net::TrustPolicy::is_trusted(host_ref.trusted.as_ref(), &candidate.remote_peer()) {
+                        break Some(candidate);
+                    }
+                    candidate.close(riflo_net::CONNECTION_CLOSE_AUTH_FAILURE, b"untrusted peer");
+                }
                 Some(_) => continue,
                 None => break None,
             }
@@ -1851,7 +1889,7 @@ unsafe fn connect_impl(
         })
     };
 
-    let untrusted_probe = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let connect_failure = std::sync::atomic::AtomicI32::new(-3);
     let result = block_on_anywhere(async {
         let connection = unsafe { (*client).endpoint.connect(&discovered) }
             .await
@@ -1923,7 +1961,7 @@ unsafe fn connect_impl(
                 // roundtrip sürdüğünden close çoğunlukla çoktan inmiş olur; zero-cost
                 // kontrol. in-flight race'inde kaçar — kabul edilebilir residual risk.
                 if conn_probe.closed_as_untrusted() {
-                    untrusted_probe.store(true, std::sync::atomic::Ordering::Relaxed);
+                    connect_failure.store(-10, std::sync::atomic::Ordering::Relaxed);
                     return None;
                 }
                 session
@@ -1932,9 +1970,13 @@ unsafe fn connect_impl(
                 // asimetrik trust self-heal: host bizi untrusted close'uyla reddettiyse
                 // generic hata yerine ayırt edilebilir sinyal — client stale trust'ını
                 // düşürüp re-pair akışı açabilir
-                if conn_probe.closed_as_untrusted() {
-                    untrusted_probe.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
+                let code = match err {
+                    riflo_net::NetError::HostRejectedUntrusted => -10,
+                    riflo_net::NetError::HostApprovalNotGranted => -11,
+                    _ if conn_probe.closed_as_untrusted() => -10,
+                    _ => -3,
+                };
+                connect_failure.store(code, std::sync::atomic::Ordering::Relaxed);
                 log_line!("riflo-ffi: client session kurulumu başarısız: {err}");
                 return None;
             }
@@ -1964,10 +2006,7 @@ unsafe fn connect_impl(
             unsafe { *out_session = Box::into_raw(boxed) };
             0
         }
-        // -10: host bizi untrusted reddetti — client stale trust kaydını düşürüp
-        // yeniden eşleştirme akışı açmalı (asimetrik trust self-heal)
-        None if untrusted_probe.load(std::sync::atomic::Ordering::Relaxed) => -10,
-        None => -3,
+        None => connect_failure.load(std::sync::atomic::Ordering::Relaxed),
     }
 }
 

@@ -51,6 +51,8 @@ pub enum NetError {
     Timeout,
     #[error("host rejected session: untrusted")]
     HostRejectedUntrusted,
+    #[error("host approval not granted")]
+    HostApprovalNotGranted,
     #[error("session acknowledgement timed out — host hello not received")]
     SessionAckTimeout,
     #[error("connection closed before session ack: {0}")]
