@@ -81,16 +81,22 @@ A trusted peer record contains at least:
 - the user-visible device name,
 - pairing time,
 - last-used time,
-- revoked/inactive status.
+- revoked/inactive status,
+- the host user's optional permission to connect without per-session approval.
 
 Records are kept in platform-protected storage. A peer whose record integrity is broken cannot connect. The user can delete a peer from the host interface; after deletion any active session is also terminated.
 
 ## 7. Authorization and Session Approval
 
-The host supports the following policies:
+The macOS and Windows apps require host approval on every new connection by
+default, including connections from paired devices. Pairing alone does not
+authorize screen viewing or control. Only the host user can explicitly enable
+unattended access for an individual paired device. Existing records without
+that permission require approval. Denial or expiry ends the attempt without
+removing the pairing; turning off the exception applies to future attempts.
 
-- automatic acceptance for trusted peers,
-- ask for user approval on every connection,
+The host also supports:
+
 - allow connections only from the local network,
 - lock the screen when the remote session ends,
 - terminate all active sessions with an emergency disconnect shortcut.

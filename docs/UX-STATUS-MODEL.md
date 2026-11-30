@@ -303,7 +303,7 @@ For each state, exactly these surfaces render. Everything else stays silent.
 | Fact | Surface |
 |------|---------|
 | Paired total + online count | S1 header summary — once |
-| Scanning in progress (library empty) | S13 empty state text ("Ağ taranıyor" as the summary word only when there is nothing else to say) |
+| Local discovery starting, active, or unavailable | A persistent labeled status in the Nearby devices section, independent of result count and saved-device filters |
 | Backend starting/failed | S1 area shows starting/failed instead of summary — Flutter currently lacks this entirely (dead keys `rifloStarting`/`rifloCouldNotStart` in `riflo_l10n.dart:168-169`; `DirectoryStatus.failed` has no UI) |
 | Per-device state | S3 chip (state) + S2 subtitle (path or last-connected) |
 | Active session to a device | S3 chip variant "Etkin" (D5) — macOS has it (`LibraryView.swift:332-333`), Flutter does not — parity gap |

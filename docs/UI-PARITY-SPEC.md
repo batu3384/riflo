@@ -1,5 +1,22 @@
 # Riflo UI Parity Spec — wave-2 implementation target
 
+## Desktop workspace
+
+This revision supersedes the desktop library preview and remote-entry
+card targets below. The status-surface model still applies.
+
+- Windows and macOS share the same information hierarchy: sidebar navigation,
+  a library title and a single summary, a prominent Connect by ID command,
+  and saved devices with a separate nearby-discovery section. Platform-native
+  window controls and session window ownership stay unchanged.
+- Desktop device cards use a restrained graphite-blue surface, one platform
+  icon, a textual state, and an always-visible Connect action. Secondary
+  actions (including Wake and Forget) live in the separate action menu.
+  Filtering applies to saved devices, not to nearby discovery.
+- Validate keyboard activation, narrow/large-text layouts, confirmation
+  isolation, and real device behavior independently. A passing build is
+  not evidence of visual parity or a passing physical-device session.
+
 Status: implementation contract for wave-2 agents. Companion document:
 `docs/UX-STATUS-MODEL.md` (status surface rules; this spec references it as
 **SM §n**). Design direction: `design-system/riflo/MASTER.md` (v5).
@@ -124,13 +141,11 @@ native structure, using `GlassCard` not a native-looking Apple
 ContentUnavailableView clone.
 
 ### 3.4 Empty library state — minor alignment
-Files: `riflo_widgets.dart:793-861` vs `LibraryView.swift:464-546`.
-Before: Flutter step cards have no step numbers and use different icons;
-radar rings differ slightly from native (native: 3 expanding circles +
-rotating angular-gradient sweep + glass circle icon).
-After: add the step number (1/2/3) caption at the card top-right like
-native `Step`; keep Flutter's existing radar (close enough — do not
-rebuild the sweep animation unless cheap; **[decision]** default: keep).
+The Nearby devices section remains in place with or without results.
+Its labeled indicator follows local discovery startup and availability,
+not a page timer. Show results immediately below it and use a static
+indicator with reduced motion. When discovery is unavailable, keep saved
+devices and Connect by ID usable.
 
 ### 3.5 Sharing prompt (already parity — freeze)
 `SharingPromptCard` (`library_page.dart:411-450`) matches native

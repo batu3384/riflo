@@ -1,5 +1,41 @@
 # Execution Ledger — Flutter Pivot + Full Remediation Program
 
+## Per-device consent and video startup
+
+- Windows and macOS require host approval for paired devices by default.
+  The host can explicitly allow one paired device to connect unattended.
+  Denial or timeout ends the attempt without discarding the pairing.
+- Clients separate connection approval from first-frame readiness.
+  Missing video produces a bounded error with recovery guidance instead
+  of a permanent loading state. The synthetic video test decoded all 60
+  frames; the physical-device report was not reproduced end to end.
+- A signed macOS test build and an unsigned Windows x64 Release were
+  installed and launched, with rollback copies preserved. The Windows
+  package matched the build SHA-256 locally and after transfer. ClamAV
+  found no detections across the 20 files; no antivirus policy changed.
+
+## Local discovery and bilingual device layout
+
+- Replaced the timed library radar and empty-state result delay with a
+  persistent Nearby devices panel on Windows and macOS. The status
+  is distinct from the saved-device summary and does not depend on result
+  count. New results appear without waiting for an animation.
+- The Flutter bridge signals when the browser has started and the
+  directory handles stream closure. macOS detects native browser startup
+  success or failure. Saved devices
+  and Connect by ID remain available when local discovery cannot start.
+
+## Workspace redesign verification
+
+- Windows and macOS now use a shared library hierarchy, graphite navigation
+  and compact device cards. Connect and the secondary actions are separate
+  controls; the saved-device filter no longer hides nearby devices. Native
+  window controls and session ownership are unchanged.
+- Windows approval blocks keyboard, pointer, and accessibility focus in
+  the underlying workspace. Initial keyboard focus is on Deny.
+- Flutter widget coverage includes 150% text scale in a narrow window,
+  per-device access confirmation, and a connection with no first frame.
+
 ## Checkpoint — PC VALIDATION WAVE CLOSED (2026-11-30, commit eeb9da9)
 
 PC erisim duzeltmesi: host **192.168.1.107** (.146 eski/kapali). ssh -i ~/.ssh/riflo-pc-test batuhan@192.168.1.107.
